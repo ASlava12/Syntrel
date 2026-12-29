@@ -11,6 +11,7 @@ for source, names in {
     "edge/http/http2/fragments": "Priority",
     "edge/http/http2/frame": "Header Wire",
     "edge/http/http2/settings": "Setting",
+    "edge/http/websocket/check": "Packet",
     "edge/http/websocket/registry_check": "Tag",
     "protocol/batch": "Reading",
     "protocol/header_bench": "Record",
@@ -18,7 +19,7 @@ for source, names in {
     "protocol/read_frames": "Packet",
     "protocol/standards/arp": "Packet",
     "protocol/standards/dhcpv6": "Header RelayHeader",
-    "protocol/standards/dns": "Header QuestionFields RecordHeader SoaTimes",
+    "protocol/standards/dns": "Header LabelHead QuestionFields RecordHeader SoaTimes",
     "protocol/standards/ethernet": "Tag",
     "protocol/standards/ipv6": "Header Packet",
     "protocol/standards/ntp": "Timestamp",
@@ -67,7 +68,10 @@ function main():
     (Path(work) / "arp.lsyn").write_bytes((examples / "protocol/standards/arp.lsyn").read_bytes())
     addresses = Path(work) / "addresses.lsyn"
     addresses.write_bytes((Path(__file__).parent / "fixtures/header_arp.lsyn").read_bytes())
-    for case in (src, addresses):
+    conditional = Path(__file__).parent / "fixtures/header_when.lsyn"
+    proof = subprocess.check_output([cli, "prove", conditional, "Record"])
+    assert b"2 or 4 bytes + payload" in proof and b"conditional presence and arbitrary input bytes" in proof
+    for case in (src, addresses, conditional):
         subprocess.run([cli, "build", "-O2", case, app], check=True)
         for command in ([cli, "start", case], [cli, "start-jit", case], [app]):
             subprocess.run(command, check=True)
@@ -80,4 +84,32 @@ function main():
     addresses.write_text(source.replace(lengths, "range(0 as UInt[64], 256 as UInt[64])")
                          .replace(cuts, "range(n - 1, n)"))
     subprocess.run([cli, "build", "-O2", addresses, app], check=True)
+    subprocess.run([app], check=True)
+
+    # LabelHead is private. Exercise the actual declaration in a temporary
+    # copy of its module, without exposing it through the public DNS API.
+    dns = Path(work) / "dns.lsyn"
+    dns.write_text((examples / "protocol/standards/dns.lsyn").read_text() + """
+@entry
+function main():
+    for i in range(0 as UInt[64], 65536 as UInt[64]):
+        val word = i.try_as::[UInt[16]]().ok().value_or(0)
+        val raw = word.to_be_bytes()
+        val form = (i // 16384).try_as::[UInt[2]]().ok().value_or(0)
+        val value = ((i // 256) % 64).try_as::[UInt[6]]().ok().value_or(0)
+        val low = (i % 256).try_as::[UInt[8]]().ok().value_or(0)
+        val short = LabelHead(form, value, None)
+        val long = LabelHead(form, value, Some(low))
+        if i >= 49152:
+            assert scan_LabelHead(raw[:1]) == Ok(None)
+            assert scan_LabelHead(raw) == Ok(Some((long, 2)))
+            assert encode_LabelHead(short) == None
+            assert encode_LabelHead(long) == Some(raw)
+        else:
+            assert scan_LabelHead(raw[:1]) == Ok(Some((short, 1)))
+            assert scan_LabelHead(raw) == Ok(Some((short, 1)))
+            assert encode_LabelHead(long) == None
+            assert encode_LabelHead(short) == Some(raw[:1])
+""")
+    subprocess.run([cli, "build", "-O2", dns, app], check=True)
     subprocess.run([app], check=True)

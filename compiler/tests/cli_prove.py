@@ -1534,6 +1534,20 @@ struct Record:
     check(direct + "    marker: UInt[8]\n    @length(UInt[16])\n    other: Bytes\n",
           "Wire", "PROVED", "length overflow, length mismatch")
     check(direct + "    @length(kind + 1)\n    other: Bytes\n", "Wire", "E_PROOF_UNKNOWN")
+    conditional = """@derive(BinaryHeader)
+struct Record:
+    flags: UInt[8]
+    @when(flags & 8, 8)
+    id: Option[UInt[16]]
+    tail: UInt[8]
+"""
+    for test in ("flags & 8, 8", "flags & 8, 0", "flags, 3", "flags, 0", "flags, 255"):
+        check(conditional.replace("flags & 8, 8", test), "Record", "PROVED",
+              "conditional presence and arbitrary input bytes")
+    check(conditional + "    @when(flags, 1)\n    other: Option[UInt[8]]\n",
+          "Record", "E_PROOF_UNKNOWN", "one conditional integer")
+    check(conditional.replace("    @when", "    @length(flags)\n    data: Bytes\n    @when"),
+          "Record", "E_PROOF_UNKNOWN", "one conditional integer")
     indexed = """function marker(data: Bytes, other: Bytes) -> UInt[64]:
     requires data.byte_length() >= 2
     requires other.byte_length() >= data.byte_length()

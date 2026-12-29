@@ -13,10 +13,11 @@ struct HeaderProof {
     bool prefixed,direct;
     bool subtracts;
     bool raw_input;
+    std::size_t present_bytes{};
 };
 
-inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,const std::string& identity,
-                                                       const std::string& name,frontend::Limits limits) {
+inline std::optional<HeaderProof> prepare_header_case(hir::Program& program,const std::string& identity,
+                                                     const std::string& name,frontend::Limits limits,bool present) {
     for (const auto& decl:program.structures) {
         if (decl.name!=identity || !decl.header_layout) continue;
         std::string parameters,checks,encoded_extra,raw_extra;
@@ -39,6 +40,11 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         std::vector<std::size_t> field_ends;
         std::map<std::size_t,std::string> signatures;
         std::optional<std::size_t> sign_byte;
+        struct Conditional {
+            std::size_t offset,argument_start,argument_length;
+            std::string guard,raw_guard,opposite;
+        };
+        std::optional<Conditional> conditional;
         auto position=[&](std::size_t byte) {
             return std::to_string(byte)+encoded_extra;
         };
@@ -68,13 +74,16 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
             std::string arguments,raw_arguments;
             for (std::size_t i=0;i<record.fields.size();++i) {
                 const auto& field=record.fields[i];
-                const auto& type=field.type;
                 const auto& opt=layout.fields.at(i);
                 auto unsupported=[&] {
                     return Diagnostic("E_PROOF_UNKNOWN","not proved: expected fixed integer fields, local headers or sized Bytes fields",field.span);
                 };
                 if (opt.extended || opt.uleb128 || opt.prefix_int || opt.until || opt.count ||
-                    opt.rest || opt.when || opt.mask || !opt.discriminator.empty()) throw unsupported();
+                    opt.rest || (opt.mask && !opt.when) || !opt.discriminator.empty()) throw unsupported();
+                if (opt.when && (depth || conditional || !segments.empty() || bits%8 ||
+                    field.type.type_arguments.size()!=1 || !field.type.type_arguments.front().is_fixed_integer()))
+                    throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected one conditional integer before variable data",field.span);
+                const auto& type=opt.when?field.type.type_arguments.front():field.type;
                 if (i) { arguments+=", "; raw_arguments+=", "; }
                 if (type.kind==TypeKind::Named && !opt.length) {
                     if (!segments.empty() || depth>=16 || bits%8 || !type.type_arguments.empty()) throw unsupported();
@@ -92,8 +101,29 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                     throw Diagnostic("E_PROOF_UNKNOWN","not proved: expected at most 16 header fields",field.span);
                 auto arg=fresh("field"+std::to_string(inputs++));
                 if (!parameters.empty()) parameters+=", ";
-                arguments+=arg;
                 parameters+=arg+": "+type.display();
+                if (opt.when) {
+                    auto tag=sizes.find(opt.when->first);
+                    if (tag==sizes.end() || type.bits%8) throw unsupported();
+                    auto condition=[&](std::string value) {
+                        if (opt.mask) value="("+value+" & "+std::to_string(*opt.mask)+")";
+                        // A single flag has exactly two possible masked values.
+                        // Express its complement directly, avoiding an infeasible
+                        // ordering branch in the integer solver.
+                        if (!present && opt.mask && *opt.mask && !(*opt.mask & (*opt.mask-1)))
+                            return "    requires "+value+" == "+std::to_string(opt.when->second ^ *opt.mask)+"\n";
+                        return "    requires "+value+(present?" == ":" != ")+std::to_string(opt.when->second)+"\n";
+                    };
+                    auto some="Some("+arg+")";
+                    auto current=present?some:"None";
+                    conditional=Conditional{bits/8,arguments.size(),current.size(),
+                        condition(tag->second.argument),condition(tag->second.read),present?"None":some};
+                    arguments+=current;
+                    if (!present) {
+                        raw_arguments+="None";
+                        continue;
+                    }
+                } else arguments+=arg;
                 if (type.kind==TypeKind::Bytes) {
                     const auto& n=opt.length;
                     std::string length;
@@ -164,7 +194,7 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                         if (sign_byte || !segments.empty()) raw_layout=false;
                         sign_byte=bits/8+(opt.little?type.bits/8-1:0);
                     }
-                    raw_arguments+=read;
+                    raw_arguments+=opt.when?"Some("+read+")":read;
                     field_end((bits+type.bits)/8);
                 } else {
                     std::string packed;
@@ -189,7 +219,7 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
                     read="("+packed+").try_as::["+type.display()+"]().ok().value_or(0)";
                     raw_arguments+=read;
                 }
-                if (type.kind==TypeKind::Unsigned && type.bits<=64)
+                if (!opt.when && type.kind==TypeKind::Unsigned && type.bits<=64)
                     sizes[path+field.name]={arg,read,type.bits};
                 bits+=type.bits;
             }
@@ -202,16 +232,25 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         const auto size=position(bits/8);
         const auto encode="encode_"+name+"("+value+")";
         HeaderProof proof{{},bits/8,decl.span,segments.size(),prefixed,direct,!minimum.empty(),raw_layout};
+        if (conditional) proof.present_bytes=bits/8;
         auto root_for=[&](std::string label,const std::string& clauses,bool raw=false) {
-            const auto source="function verify_header("+(raw?input+": Bytes":parameters)+") -> Bytes:\n"+clauses;
+            const auto source="function verify_header("+(raw?input+": Bytes":parameters)+") -> Bytes:\n"+
+                (!raw && conditional?conditional->guard:"")+clauses;
             auto probe=frontend::parse(source,decl.span.file,limits);
             auto& root=probe.functions.at(0);
-            root.name="<prove:"+identity+":"+std::to_string(proof.obligations.size())+">";
+            root.name="<prove:"+identity+(present?":present:":":")+std::to_string(proof.obligations.size())+">";
             root.span=decl.span;
             root.source_extent.reset();
             proof.obligations.emplace_back(root.name,std::move(label));
             program.functions.push_back(std::move(root));
         };
+        if (conditional) {
+            // Keep the candidate value as an independent input on the absent path.
+            auto wrong=args;
+            wrong.replace(conditional->argument_start,conditional->argument_length,conditional->opposite);
+            root_for(present?"missing conditional field":"unexpected conditional field",
+                     "    ensures encode_"+name+"("+name+"("+wrong+")) == None\n    return b\"\"\n");
+        }
         const auto guard=minimum.empty()?"":"    requires "+declared+" >= "+minimum+"\n";
         // A bad input has a first failing length. Leave later fields free.
         std::string requires_size=guard;
@@ -259,7 +298,10 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
             const auto available=input+".byte_length()";
             std::size_t begin=0;
             auto scan=[&](std::string label,const std::string& pre,const std::string& expected) {
-                auto post="    ensures scan_"+name+"(result) == "+expected+"\n    return "+input+"\n";
+                // A short input before the optional field need not contain
+                // the tag. Read it only after the fixed prefix is available.
+                auto post=conditional && begin>=conditional->offset?conditional->raw_guard:"";
+                post+="    ensures scan_"+name+"(result) == "+expected+"\n    return "+input+"\n";
                 if (sign_byte && *sign_byte<begin) {
                     auto sign=pre+"    requires ("+input+"["+std::to_string(*sign_byte)+"] as UInt[64])";
                     root_for(label+" (nonnegative)",sign+" < 128\n"+post,true);
@@ -313,5 +355,17 @@ inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,con
         return proof;
     }
     return {};
+}
+inline std::optional<HeaderProof> prepare_header_proof(hir::Program& program,const std::string& identity,
+                                                       const std::string& name,frontend::Limits limits) {
+    auto proof=prepare_header_case(program,identity,name,limits,false);
+    if (!proof || !proof->present_bytes) return proof;
+    auto present=prepare_header_case(program,identity,name,limits,true);
+    proof->present_bytes=present->bytes;
+    proof->raw_input=proof->raw_input && present->raw_input;
+    for (auto& [target,label]:proof->obligations) label="absent: "+label;
+    for (auto& [target,label]:present->obligations)
+        proof->obligations.emplace_back(std::move(target),"present: "+label);
+    return proof;
 }
 } // namespace lang

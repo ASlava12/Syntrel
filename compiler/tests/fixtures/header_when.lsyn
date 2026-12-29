@@ -1,0 +1,39 @@
+@derive(BinaryHeader)
+struct Info:
+    flags: UInt[8]
+    size: UInt[8]
+
+@derive(BinaryHeader)
+struct Record:
+    header: Info
+    @when(header.flags & 8, 8)
+    @little_endian
+    delta: Option[Int[16]]
+    @length(header.size)
+    data: Bytes
+
+@entry
+function main():
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val flags = i.try_as::[UInt[8]]().ok().value_or(0)
+        val info = Info(flags, 2)
+        val head = flags.to_be_bytes() + b"\x02"
+        val missing = Record(info, None, b"AB")
+        val present = Record(info, Some(-2), b"AB")
+        val enabled = (i // 8) % 2 == 1
+        val raw = if enabled:
+            head + b"\xfe\xffAB"
+        else:
+            head + b"AB"
+        val n = raw.byte_length()
+        if enabled:
+            assert encode_Record(missing) == None
+            assert encode_Record(present) == Some(raw)
+            assert scan_Record(raw + b"!") == Ok(Some((present, n)))
+        else:
+            assert encode_Record(present) == None
+            assert encode_Record(missing) == Some(raw)
+            assert scan_Record(raw + b"!") == Ok(Some((missing, n)))
+        for cut in range(0 as UInt[64], n):
+            assert scan_Record(raw[:cut]) == Ok(None)
+            assert scan_Record(raw, 0, cut) == Err(RecordReadError.TooLarge)
