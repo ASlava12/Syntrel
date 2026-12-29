@@ -343,6 +343,23 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
         if (opt.count && !list) reject("@count requires a list");
         if (list && !opt.rest && !opt.until && bool(opt.count)==bool(opt.length))
             reject("List[T] requires @count, @length, @until or @rest");
+        if (type.is_array()) {
+            if (type.sequence_element()!=Type::natural(8) || free!=8 || opt.little || opt.length)
+                reject("fixed byte fields require byte-aligned Array[UInt[8], N] without a length or byte order");
+            // @i in this private template refers to the field's type. Never
+            // splice a length expression or its identifiers into generated code.
+            const auto width="@"+id;
+            const std::string indent=optional?"        ":"    ";
+            if (optional) begin_optional();
+            budget(width,indent);
+            read+=indent+"if "+width+" > data.byte_length() - cursor:\n"+
+                  indent+"    return Ok(None)\n";
+            extract(optional?"field":v,"data[cursor:cursor + "+width+"].to_array("+width+")",indent);
+            read+=indent+"cursor += "+width+"\n";
+            if (optional) end_optional(member+"?.to_bytes()");
+            else part(member+".to_bytes()");
+            continue;
+        }
         if (list || type.kind==TypeKind::Named) {
             if (optional && list) reject("optional lists are not supported");
             if (free!=8) reject("nested fields and lists must be byte-aligned");
@@ -387,6 +404,12 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                            "        "+chunks+".append(chunk)\n"
                            "    if not value."+decl.fields.back().name+".is_empty():\n"
                            "        "+chunks+".append(("+marker+" as UInt[8]).to_be_bytes())\n";
+                } else if (nested) {
+                    // A zero-byte child has no boundary on the wire. The count
+                    // preflight also assumes at least one byte per item.
+                    write+="        val chunk = "+encoded+"\n"
+                           "        if chunk.is_empty():\n            return None\n"
+                           "        "+chunks+".append(chunk)\n";
                 } else write+="        "+chunks+".append("+encoded+")\n";
                 write+="    val "+body+" = b\"\".join("+chunks+")\n";
                 const auto stride=std::to_string(nested?1:item.bits/8);
@@ -424,6 +447,9 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 read+=scan_nested(codec,indent,dest,bounded?end+" - cursor":limit+" - (cursor - start)",bounded);
                 if (bounded)
                     read+=indent+"if next"+id+" <= cursor or next"+id+" > "+end+":\n"+
+                          indent+"    return Err("+error+".InvalidSize)\n";
+                else if (list)
+                    read+=indent+"if next"+id+" <= cursor:\n"+
                           indent+"    return Err("+error+".InvalidSize)\n";
                 read+=indent+"cursor = next"+id+"\n";
                 if (!list) {

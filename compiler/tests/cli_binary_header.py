@@ -141,7 +141,65 @@ function main() -> Result[ExitStatus, ConsoleError]:
                       bytes([192, 0, 2, 1]), bytes(6), bytes([198, 51, 100, 2]))
     rtp = struct.pack("!BBHIIIIHHI", 0xb2, 0xe0, 65535, 0x01020304, 42,
                       0x11223344, 0x55667788, 0x1234, 1, 0xdeadbeef) + b"test\x00\x02"
-    modes(examples / "protocol/standards/sizes_check.lsyn", arp + rtp)
+    ethernet = struct.pack("!6s6sH", bytes([255]) * 6, bytes.fromhex("020000000001"), 0x0806)
+    modes(examples / "protocol/standards/sizes_check.lsyn", ethernet + arp + rtp)
+    # The size name overlaps a generated local. Resolve it in module scope.
+    case.write_text(r'''const cursor: UInt[64] = 4097
+
+@derive(BinaryHeader)
+struct Wide:
+    prefix: Array[UInt[8], cursor]
+    tail: UInt[8]
+
+val packet = Wide(array.fill(97), 42)
+val raw = encode_Wide(packet).value_or(b"")
+assert raw.byte_length() == 4098
+assert raw[4096] == 97
+assert raw[4097] == 42
+assert scan_Wide(b"", max_bytes = 4096) == Err(WideReadError.TooLarge)
+assert scan_Wide(raw[:4096]) == Ok(None)
+assert read_Wide(raw) == Some((packet, 4098))
+''')
+    modes(case)
+    case.write_text(r'''@derive(BinaryHeader)
+struct Empty:
+    data: Array[UInt[8], 0]
+
+@derive(BinaryHeader)
+struct Group:
+    @count(UInt[8])
+    elements: List[Empty]
+
+val blank = Empty(array.fill(0))
+assert read_Empty(b"") == Some((blank, 0))
+assert encode_Group(Group([blank])) == None
+assert scan_Group(b"\x01") == Err(GroupReadError.InvalidSize)
+assert encode_Group(Group([])) == Some(b"\x00")
+assert scan_Group(b"\x01x") == Err(GroupReadError.InvalidSize)
+''')
+    modes(case)
+    case.write_text(r'''const WIDTH = 2
+@derive(BinaryHeader)
+struct Test:
+    flags: UInt[8]
+    @when(flags, 1)
+    tag: Option[Array[UInt[8], WIDTH + 1]]
+    empty: Array[UInt[8], 0]
+    @rest
+    rest: Bytes
+val yes = Test(1, Some(Array(1, 2, 3)), array.fill(0), b"X")
+val no = Test(0, None, array.fill(0), b"X")
+assert encode_Test(yes) == Some(b"\x01\x01\x02\x03X")
+assert encode_Test(no) == Some(b"\x00X")
+assert encode_Test(Test(1, None, array.fill(0), b"X")) == None
+assert encode_Test(Test(0, yes.tag, array.fill(0), b"")) == None
+assert read_Test(b"\x01\x01\x02\x03X") == Some((yes, 5))
+assert read_Test(b"\x00X") == Some((no, 2))
+assert scan_Test(b"\x01ab", 0, 3) == Err(TestReadError.TooLarge)
+assert scan_Test(b"\x01ab", 0, 4) == Ok(None)
+assert scan_Test(b"\x01abc", 0, 4, 3) == Err(TestReadError.TooLarge)
+''')
+    modes(case)
     case.write_text(r'''from inner import Value as Sample
 
 @derive(BinaryHeader)
@@ -191,6 +249,12 @@ function main() -> Result[ExitStatus, ConsoleError]:
     result = subprocess.run([cli, "check", case], capture_output=True)
     assert result.returncode and b"E_DERIVE" in result.stderr, result.stderr
     for fields in [
+        "x: Array[UInt[16], 2]", "x: Array[Int[8], 3]",
+        "a: UInt[4]\nx: Array[UInt[8], 4]\nb: UInt[4]",
+        "@length(UInt[8])\nx: Array[UInt[8], 4]",
+        "@little_endian\nx: Array[UInt[8], 4]",
+        "@count(UInt[8])\nx: Array[UInt[8], 4]",
+        "@rest\nx: Array[UInt[8], 4]",
         "@length(x)\nx: Bytes", "@count(n)\nitems: List[UInt[16]]\nn: UInt[8]",
         "n: Int[8]\n@length(n)\nx: Text", "n: UInt[8]\n@count(n)\nx: Bytes",
         "n: UInt[8]\n@length(n)\n@length(UInt[16])\nx: Text",

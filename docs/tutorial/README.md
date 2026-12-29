@@ -1989,6 +1989,25 @@ function number(inout state: Counter, message: Message) -> Action:
 
 Эффект `mutate` разрешает менять переданное состояние. Ввод-вывод по-прежнему выполняет сервер. Действие `Action.Skip` сохраняет изменения без отправки ответа. Если счётчик или другое состояние не нужны, используйте прежний вызов `ws_server.serve(args, handle)`.
 
+### Как прочитать поле фиксированной длины
+
+Пусть сообщение начинается с четырёх байтов идентификатора и двух байтов номера. Размер идентификатора известен заранее, поэтому в пакете не нужно выделять место под длину.
+
+```syntrel
+@derive(BinaryHeader)
+struct Label:
+    device: Array[UInt[8], 4]
+    number: UInt[16]
+
+val label = Label(Array(65, 66, 67, 68), 42)
+assert encode_Label(label) == Some(b"ABCD\x00\x2a")
+assert read_Label(b"ABCD\x00\x2atail") == Some((label, 6))
+assert scan_Label(b"ABC") == Ok(None)
+assert scan_Label(b"ABCD", max_bytes = 3) == Err(LabelReadError.TooLarge)
+```
+
+Значение `6` указывает, с какой позиции читать следующие данные. Если пакет ещё не пришёл целиком, `scan_Label` вернёт `Ok(None)`. Если поле выходит за заданный бюджет, результатом будет ошибка `TooLarge`. Найти пример с двумя MAC-адресами можно командой `syntrel find "Ethernet II"`.
+
 ### Как принять бинарное сообщение по контракту
 
 В [примере CoAP](../../examples/edge/src/coap.lsyn) первые четыре бита задают поле длины, следующие четыре задают размер токена. Возьмите структуру `Field` из примера и опишите расположение полей прямо в Syntrel.

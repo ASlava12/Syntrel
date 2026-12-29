@@ -1974,6 +1974,13 @@ class TypeResolver {
         stack_.check();
         if (nesting>expression_capacity_) fail("E_LIMIT","HIR nesting budget exceeded",e.span);
         if (e.target) e.target=type(*e.target,e.span,params);
+        // BinaryHeader field widths become literals after constant resolution.
+        // No temporary array is materialized to query its length.
+        if (e.kind==ExprKind::ArrayLength && e.target && e.args.empty()) {
+            if (!e.target->is_array()) fail("E_HIR","expected fixed array field",e.span);
+            auto count=Value::integer(Type::natural(64),llvm::APInt(64,e.target->extent));
+            e=Expr{ExprKind::Literal,{},{},std::move(count),e.span};
+        }
         resolve_arguments(e.specialization,e.span,params);
         resolve_arguments(e.owner_specialization,e.span,params);
         for (auto& child:e.args) expression(child,nesting+1,params);

@@ -4,6 +4,7 @@
 
 | Стандарт | Что можно прочитать и записать | Что остаётся за пределами примера |
 | --- | --- | --- |
+| [Ethernet II, RFC 2464 §3](https://www.rfc-editor.org/rfc/rfc2464.html#section-3) | [Заголовок Ethernet](ethernet.lsyn) с двумя MAC-адресами по шесть байтов и полем EtherType. [Пример с ARP](sizes_check.lsyn) оставляет полезную нагрузку для следующего обработчика | Проверка значения EtherType, разбор VLAN, преамбула и контрольная сумма кадра |
 | [ARP, RFC 826](https://www.rfc-editor.org/rfc/rfc826.html) | [Пакет ARP](arp.lsyn) с двумя общими длинами адресов. `read_ipv4` проверяет профиль Ethernet/IPv4 и оставляет дополнение канального уровня в буфере | Заголовок Ethernet, передача пакетов и таблица соседей |
 | [IPv6, RFC 8200 §3](https://www.rfc-editor.org/rfc/rfc8200.html#section-3) | [Пакет IPv6](ipv6.lsyn) с заголовком 40 байт и проверкой длины данных, [преобразование адресов через std.ip](paths_check.lsyn) | Разбор заголовков расширений, сборка фрагментов, джамбограммы |
 | [IPv4, RFC 791 §3.1](https://www.rfc-editor.org/rfc/rfc791.html#section-3.1) | [Пакет](ipv4.lsyn) с переменной длиной заголовка, опциями и данными | Содержимое опций, проверка контрольной суммы и сборка фрагментов |
@@ -46,7 +47,7 @@ build-lsyn/compiler/syntrel start examples/protocol/standards/rtsp_check.lsyn
 ctest --test-dir build-lsyn -R '^cli_(binary_header|dns|fieldgen|edge_contract|edge_http)$' --output-on-failure
 ```
 
-[Первая программа](check.lsyn) записывает в stdout подряд 48 байт NTP, 12 байт DNS, 4 байта приветствия SOCKS5 и 2 байта выбора метода. Это искусственная последовательность для сверки с [независимой упаковкой](../../../compiler/tests/cli_binary_header.py) на Python. [Вторая программа](sizes_check.lsyn) записывает 28 байт ARP и 34 байта RTP. [Третья программа](paths_check.lsyn) записывает пакет IPv6 длиной 44 байта и два отчёта RTCP длиной 52 и 8 байт. Все проверки используют локальные данные.
+[Первая программа](check.lsyn) записывает в stdout подряд 48 байт NTP, 12 байт DNS, 4 байта приветствия SOCKS5 и 2 байта выбора метода. Это искусственная последовательность для сверки с [независимой упаковкой](../../../compiler/tests/cli_binary_header.py) на Python. [Вторая программа](sizes_check.lsyn) записывает 14 байт заголовка Ethernet, 28 байт ARP и 34 байта RTP. [Третья программа](paths_check.lsyn) записывает пакет IPv6 длиной 44 байта и два отчёта RTCP длиной 52 и 8 байт. Все проверки используют локальные данные.
 
 ## Пример SDP
 

@@ -1,0 +1,10 @@
+module ethernet
+
+# Ethernet II, starting at the destination address. See RFC 2464 section 3.
+public const ADDRESS_BYTES: UInt[64] = 6
+
+@derive(BinaryHeader)
+public struct Header:
+    destination: Array[UInt[8], ADDRESS_BYTES]
+    source: Array[UInt[8], ADDRESS_BYTES]
+    ether_type: UInt[16]

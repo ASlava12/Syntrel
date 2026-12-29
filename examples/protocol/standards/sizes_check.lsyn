@@ -1,4 +1,5 @@
 import arp
+import ethernet
 import rtp
 
 @entry
@@ -22,7 +23,21 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val bytes = arp.encode_Packet(other).value_or(b"")
     assert arp.read_Packet(bytes) == Some((other, 14))
     assert arp.read_ipv4(bytes) == None
-    stdout.write_bytes(raw)?
+    val link = ethernet.Header(array.fill(255), Array(2, 0, 0, 0, 0, 1), 0x0806)
+    val prefix = ethernet.encode_Header(link).value_or(b"")
+    assert prefix.byte_length() == 14
+    val frame = prefix + raw + b"pad"
+    match ethernet.read_Header(frame):
+        case Some((decoded, offset)):
+            assert decoded == link and offset == 14
+            assert arp.read_ipv4(frame[offset:]) == Some((request, 28))
+        case None:
+            assert false
+    assert ethernet.scan_Header(b"xx" + frame, 2, 14) == Ok(Some((link, 16)))
+    for i in range(0 as UInt[64], 14 as UInt[64]):
+        assert ethernet.scan_Header(prefix[:i]) == Ok(None)
+        assert ethernet.scan_Header(frame, max_bytes = i) == Err(ethernet.HeaderReadError.TooLarge)
+    stdout.write_bytes(prefix + raw)?
 
     val ids: List[UInt[32]] = [0x11223344, 0x55667788]
     val extension = rtp.Extension(0x1234, [0xdeadbeef])

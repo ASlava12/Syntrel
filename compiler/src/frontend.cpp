@@ -484,6 +484,7 @@ class Parser {
     compiler_stack::Guard stack_;
     std::optional<Span> map_literal_;
     std::vector<hir::Constant> array_lengths_;
+    const hir::StructureDefinition* generated_header_=nullptr;
     std::string file_;
     Limits limits_;
     std::vector<Token> tokens_;
@@ -846,6 +847,13 @@ class Parser {
         auto token=peek();
         if (min<=1 && ((token.kind==Kind::Name && (token.text=="_" || !reserved.contains(token.text)) && peek(1).text=="=>") || parenthesized_lambda()))
             return lambda(at("("));
+        if (generated_header_ && take("@")) {
+            auto index=require(Kind::Number,"expected generated field index");
+            auto i=numeric::parse_integer(index.text,64,span(index)).bits.getLimitedValue();
+            const auto& field=generated_header_->fields.at(i);
+            const auto& type=field.type.is_array()?field.type:field.type.type_arguments.at(0);
+            return {{ExprKind::ArrayLength,{},{},{},field.span,type},Root::Atom};
+        }
         if (token.kind==Kind::FormatStart) return format_literal();
         if (token.kind==Kind::Text || token.kind==Kind::Bytes || token.kind==Kind::Char) {
             get();
@@ -2341,6 +2349,7 @@ public:
                     parser.tokens_[j+1].text!=".") continue;
                 if (auto q=qualifiers.find(token.text);q!=qualifiers.end()) token.text=q->second;
             }
+            parser.generated_header_=&decl;
             parser.run(generated);
             auto append=[&](auto& declarations,auto& def) {
                 if (pending.exported) unit->exported.insert(def.name);
