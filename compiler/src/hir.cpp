@@ -7940,6 +7940,12 @@ private:
                target->args.size()==1) target=&target->args.front();
         return target;
     }
+    static void check_ordered_item(const Type& type,const Span& at) {
+        if (type.is_tuple() && !type.elements.empty()) {
+            for (const auto& item:type.elements) check_ordered_item(item,at);
+        } else if (!type.is_integer() && !type.is_float() && !type.is_blob() && !type.is_char())
+            fail("E_TYPE","tuple ordering requires ordered elements, found "+type.display(),at);
+    }
     static void check_binary(ExprKind kind,const Type& left,const Expression& right,const Span& s) {
         if (kind==ExprKind::And || kind==ExprKind::Or) {
             expect(left,Type::boolean(),s);
@@ -7965,6 +7971,11 @@ private:
         }
         bool ordering=kind==ExprKind::Less || kind==ExprKind::LessEqual ||
             kind==ExprKind::Greater || kind==ExprKind::GreaterEqual;
+        if (ordering && left.is_tuple()) {
+            expect(right.type,left,right.span);
+            check_ordered_item(left,s);
+            return;
+        }
         const bool accepts_float=ordering || kind==ExprKind::Add || kind==ExprKind::Sub ||
             kind==ExprKind::Mul || kind==ExprKind::FloatDiv;
         if (kind==ExprKind::FloatDiv && !left.is_float())

@@ -790,6 +790,62 @@ private:
         if (kind==ExprKind::Power) return power(lhs,rhs,at);
         return operation(opcode(kind),type,{lhs,rhs},at);
     }
+    // Compare scalar leaves in source order. Every unequal pair goes to
+    // the same exit, including unordered floats (neither < nor >).
+    Slot tuple_order(Op op,const Type& type,Slot left,Slot right,const Span& at) {
+        State outer=state_;
+        outer.values.erase(left);
+        outer.values.erase(right);
+        std::optional<State> join;
+        Slot result{};
+        auto visit=[&](auto&& self,const Type& item,Slot a,Slot b,bool last)->void {
+            stack_.check();
+            if (item.is_tuple()) {
+                for (std::size_t i=0;i<item.elements.size();++i) {
+                    const bool end=i+1==item.elements.size();
+                    auto field=[&](Slot parent) {
+                        auto input=end?parent:temporary(state_.values.at(parent));
+                        return operation(Op::Project,item.elements[i],{input},at,{},i);
+                    };
+                    auto x=field(a);
+                    auto y=field(b);
+                    self(self,item.elements[i],x,y,last && end);
+                }
+                return;
+            }
+            State next;
+            if (!last) {
+                auto equal=operation(Op::Equal,Type::boolean(),
+                    {temporary(state_.values.at(a)),temporary(state_.values.at(b))},at);
+                auto cond=reg(equal);
+                remove(equal);
+                State pair=outer;
+                pair.values.emplace(a,state_.values.at(a));
+                pair.values.emplace(b,state_.values.at(b));
+                auto x=state_.values.extract(a);
+                auto y=state_.values.extract(b);
+                next=block_like(state_,at);
+                state_.values.insert(std::move(x));
+                state_.values.insert(std::move(y));
+                auto decide=block_like(pair,at);
+                branch(cond,next,decide,at);
+                state_=std::move(decide);
+            }
+            auto value=operation(op,Type::boolean(),{a,b},at);
+            if (!join) {
+                result=value;
+                join=block_like(state_,at);
+            } else {
+                state_.values.emplace(result,state_.values.at(value));
+                remove(value);
+            }
+            jump(*join,at);
+            if (!last) state_=std::move(next);
+        };
+        visit(visit,type,left,right,true);
+        state_=std::move(*join);
+        return result;
+    }
     Slot expr(const Expression& e) {
         stack_.check();
         switch (e.kind) {
@@ -958,6 +1014,8 @@ private:
             }
             std::vector<Slot> args;
             for (const auto& arg:e.args) args.push_back(argument_value(arg,args));
+            if (is_ordering(op) && e.args[0].type.is_tuple())
+                return tuple_order(op,e.args[0].type,args[0],args[1],e.span);
             if ((e.kind==ExprKind::ParseFloat || e.kind==ExprKind::ParseInt) && args.size()==2) {
                 // Both arguments have been evaluated once, in source order.
                 // Reject a long field before scanning its spelling.

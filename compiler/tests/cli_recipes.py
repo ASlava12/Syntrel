@@ -55,6 +55,7 @@ with tempfile.TemporaryDirectory() as work:
                        ("собрать структуры из двух списков", "std.list.zip_with"),
                        ("validate paired columns", "std.list.try_zip_with"),
                        ("сопоставить записи по ключу", "std.collections.join_by"),
+                       ("составной ключ", "std.collections.join_by"),
                        ("combine tables by key", "std.collections.join_with"),
                        ("validate joined rows", "std.collections.try_join_with"),
                        ("бинарный поиск", "std.list.binary_search"),
@@ -75,9 +76,25 @@ with tempfile.TemporaryDirectory() as work:
     for body in bodies.values():
         check(body)
 
+    check((Path(__file__).parent / "fixtures/tuple_order.lsyn").read_text())
+    for expr, detail in [('(1, (2, true)) < (2, (2, false))', 'found Bool'),
+                         ('(1, [1]) > (1, [2])', 'found List[Int]'),
+                         ('(1, "b") >= (1, 2)', 'expected (Int, Text)')]:
+        source.write_text(f"assert {expr}\n")
+        error = run("check", source, status=1).stderr
+        assert "E_TYPE" in error and detail in error, error
+
     check((Path(__file__).parent / "fixtures/join_lists.lsyn").read_text())
     # Cross multiple index page splits with two independent permutations.
     left_ids = [(i * 73 + 19) % 257 for i in range(257)]
+    keys = [(i % 7, (i % 5, -i)) for i in left_ids]
+    check(f"""from std.list import sorted
+from std.collections import join_with
+val keys = {keys}
+val ordered = {sorted(keys)}
+assert sorted(keys) == ordered
+assert join_with(ordered, keys, a => a, b => b, (a, b) => b) == Ok(ordered)
+""")
     right_rows = [((i * 31 + 7) % 257, 3 * i + 1) for i in range(257)]
     lookup = dict(right_rows)
     check(f"""from std.collections import join_with

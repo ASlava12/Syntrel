@@ -1,0 +1,36 @@
+from std.collections import Index, join_by, JoinError
+from std.list import sorted, binary_search
+
+function mark(inout trace: List[Int], n: Int) -> (Int, Int):
+    trace.append(n)
+    return (n, -n)
+
+var trace: List[Int] = []
+assert mark(inout trace, 1) < mark(inout trace, 2)
+assert trace == [1, 2]
+
+val keys = [("b", 0), ("a", 9), ("a", -1), ("b", -1)]
+val ordered = sorted(keys)
+assert ordered == [("a", -1), ("a", 9), ("b", -1), ("b", 0)]
+assert binary_search(ordered, ("b", -1)) == Some(2)
+var index: Index[(Text, Int), Int] = Index()
+for i in range(0, 4):
+    assert index.put(keys[i], i) == None
+assert index.get(("a", 9)) == Some(1)
+assert index.get(("b", 9)) == None
+assert join_by(keys, ordered, x => x, y => y) == Ok([(keys[0], keys[0]), (keys[1], keys[1]), (keys[2], keys[2]), (keys[3], keys[3])])
+
+val a = ((b"a", (3, "aa")), -4)
+val b = ((b"a", (3, "ab")), -99)
+assert a < b and b > a and a <= b and b >= a
+assert a <= a and a >= a and not (a < a) and not (a > a)
+assert not (b <= a) and not (a >= b)
+assert ((1, 2), 3) < ((1, 2), 4)
+assert (0 as UInt[8], -1) < (255 as UInt[8], -2)
+assert (0.0, 1) > (-0.0, 0)
+val nan = b"nan".parse_float::[Float[64]]().ok().value_or(0.0)
+val x = (nan, 1)
+val y = (nan, 2)
+assert not (x < y) and not (x > y) and not (x <= y) and not (x >= y)
+assert (1, nan) < (2, nan)
+assert join_by([x], [y], k => k, k => k) == Err(JoinError.InvalidLeft(0))
