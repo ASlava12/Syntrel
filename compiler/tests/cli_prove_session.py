@@ -32,7 +32,8 @@ def exercise(source, name, edits, budget=8 << 20):
     with subprocess.Popen(args, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, text=True) as proc:
         failed = False
-        for request, (code, expectation) in enumerate(edits, 1):
+        previous_failed = False
+        for request, (code, expectation, *details) in enumerate(edits, 1):
             if request > 1:
                 source.write_text(code)
                 proc.stdin.write(":reset\n" if expectation == "reset" else "\n")
@@ -67,6 +68,41 @@ def exercise(source, name, edits, budget=8 << 20):
                     assert hits and checks, summary
                 else:
                     assert expectation in ("miss", "reset") and checks and not hits, summary
+            # This command must not start a new request or change the snapshot.
+            proc.stdin.write(":changes\n:resources\n")
+            proc.stdin.flush()
+            reasons = []
+            for line in proc.stdout:
+                if line.startswith("{"):
+                    after = json.loads(line)
+                    break
+                reasons.append(line)
+            else:
+                raise AssertionError(reasons)
+            for key in ("requests", "ok", "semantic_bytes"):
+                assert after[key] == stats[key], (stats, after)
+            text = "".join(reasons)
+            assert "<prove:" not in text, text
+            if not stats["ok"]:
+                assert text == "Last request failed. Cache cleared.\n", text
+            elif expectation == "hit":
+                assert text == "No proofs rechecked.\n", text
+            else:
+                assert len(reasons) == checks and len(set(reasons)) == checks, reasons
+                if not budget:
+                    assert "cache disabled" in text, text
+                elif budget == 1:
+                    assert "insufficient cache budget" in text, text
+                elif budget >= 8 << 20:
+                    if request == 1:
+                        assert "first request" in text, text
+                    if previous_failed:
+                        assert "previous request failed" in text, text
+                    if expectation == "reset":
+                        assert "cache reset" in text, text
+                for detail in details:
+                    assert detail in text, (detail, text)
+            previous_failed = not stats["ok"]
             assert set(source.parent.iterdir()) == before and source.read_text() == code
         proc.stdin.write(":quit\n")
         proc.stdin.flush()
@@ -79,7 +115,10 @@ with tempfile.TemporaryDirectory() as work:
     exercise(src, "root", [
         (scalar, "miss"), (scalar, "hit"),
         ("\n" + scalar.replace("return 1", "return 2"), "hit"),
-        (scalar, "reset"), (broken, "E_POSTCONDITION"),
+        (scalar, "reset"),
+        (scalar.replace("return x + 1", "return 1 + x"), "miss", "dependency changed leaf"),
+        (scalar.replace("result == x + 1", "result == 1 + x"), "miss", "root changed"),
+        (broken, "E_POSTCONDITION"),
         (scalar, "miss"), ("\n\n" + broken, "E_POSTCONDITION"),
         (scalar, "miss"), (scalar.replace("253", "252", 1), "E_PRECONDITION"),
         (scalar, "miss"), (scalar.replace("result ==", "result !="), "E_POSTCONDITION"),
@@ -87,6 +126,16 @@ with tempfile.TemporaryDirectory() as work:
     ])
     for limit in (0, 1, 512):
         exercise(src, "root", [(scalar, "miss"), (scalar, "miss")], limit)
+
+    # Keep oversized names out of argv and check that truncating
+    # the explanation never prevents a hit on the very next request.
+    long_name = "helper" + "z" * 66000
+    long_code = scalar.replace("leaf", long_name)
+    exercise(src, "root", [
+        (long_code, "miss"),
+        (long_code.replace("return x + 1", "return 1 + x"), "miss", "1 check omitted."),
+        (long_code.replace("return x + 1", "return 1 + x"), "hit"),
+    ])
 
     predicate = """from std import iter
 
@@ -114,11 +163,19 @@ function test(n: Int) -> Int:
         (nested.replace('b"I"', 'b"XY"'), "E_PROOF_UNKNOWN"),
         (nested, "miss"),
     ])
+    wire = (examples / "edge/http/http2/frame.lsyn").read_text()
+    order = wire.replace("size: UInt[24]", "@little_endian\n    size: UInt[24]")
+    exercise(src, "Wire", [
+        (wire, "miss"),
+        (order, "miss", "Wire.payload", "dependency changed frame::encode_Header",
+         "dependency changed frame::scan_Header", "root changed"),
+        (order, "hit"),
+    ])
     src.unlink()
     for module in (examples / "edge/http/websocket").glob("*.lsyn"):
         (src.parent / module.name).write_bytes(module.read_bytes())
     coap = (examples / "edge/src/coap.lsyn").read_text()
     changed = coap.replace("@until(0xff)", "@until(0xfe)")
     exercise(src.parent / "coap.lsyn", "Packet", [
-        (coap, "miss"), (changed, "partial"), (changed, "hit"), (coap, "partial"),
+        (coap, "miss"), (changed, "partial", "coap::scan_Packet", "coap::encode_Packet"), (changed, "hit"), (coap, "partial"),
     ])

@@ -2206,8 +2206,8 @@ int run_proof(SourceProject& project,hir::Program functions,const char* name,Pro
                     HeaderCalls plan{&module.function(project.name_for_command(it->second.callee)),{}};
                     for (const auto& id:it->second.descriptions)
                         plan.descriptions.push_back(&module.function(id));
-                    request.run(module,module.function(target),&plan);
-                } else request.run(module,module.function(target));
+                    request.run(module,module.function(target),&plan,obligation.origin.path,obligation.label);
+                } else request.run(module,module.function(target),nullptr,obligation.origin.path,obligation.label);
             } catch (const Diagnostic& d) {
                 throw obligation.failure(d);
             }
@@ -2279,17 +2279,20 @@ int run_proof(SourceProject& project,hir::Program functions,const char* name,Pro
 int proof_session(const char* path,const char* name,std::size_t budget,const std::string& manifest,
                   PackageGraph::Lock lock_mode) {
     ProofSnapshot snapshot;
+    std::string_view initial="first request";
     bool failed=false;
     std::size_t requests=0;
     for (;;) {
         bool ok=false;
         ++requests;
+        ProofChanges changes;
         {
             SourceProject project;
             try {
                 std::optional<PackageGraph> packages;
                 if (!manifest.empty()) packages.emplace(manifest,lock_mode);
-                ProofRequest request(snapshot,budget);
+                ProofRequest request(snapshot,budget,&changes,initial);
+                initial={};
                 run_proof(project,project.load(path,frontend::local_input,packages?&*packages:nullptr),name,request);
                 snapshot=request.next.results.empty()?ProofSnapshot{}:std::move(request.next);
                 std::cout<<request.reused<<" reused, "<<request.checked<<" checked, "<<snapshot.bytes<<" cache bytes\n";
@@ -2298,6 +2301,7 @@ int proof_session(const char* path,const char* name,std::size_t budget,const std
                 show_project_diagnostic(error,project,false);
                 failed=true;
                 snapshot={};
+                initial="previous request failed";
             }
         }
         std::cout.flush();
@@ -2305,12 +2309,23 @@ int proof_session(const char* path,const char* name,std::size_t budget,const std
             auto line=read_line(64);
             if (line.eof || (!line.overflow && line.command()==":quit")) return failed?1:0;
             if (!line.overflow && line.command().empty()) break;
-            if (!line.overflow && line.command()==":reset") {snapshot={};break;}
+            if (!line.overflow && line.command()==":reset") {snapshot={};initial="cache reset";break;}
+            if (!line.overflow && line.command()==":changes") {
+                if (!ok) std::cout<<"Last request failed. Cache cleared.\n";
+                else if (changes.lines.empty() && !changes.omitted) std::cout<<"No proofs rechecked.\n";
+                else {
+                    std::cout<<changes.lines;
+                    if (changes.omitted)
+                        std::cout<<changes.omitted<<(changes.omitted==1?" check omitted.\n":" checks omitted.\n");
+                }
+                std::cout.flush();
+                continue;
+            }
             if (!line.overflow && line.command()==":resources") {
                 print_session_resources(requests,ok,snapshot.bytes,0,{});
                 continue;
             }
-            std::cerr<<"Use Enter to prove again, :resources, :reset or :quit.\n";
+            std::cerr<<"Use Enter to prove again, :changes, :resources, :reset or :quit.\n";
         }
     }
 }
@@ -2524,6 +2539,7 @@ void help(std::ostream& out,bool full=false) {
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
              <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
+             <<"    In prove --session, :changes explains the last recheck.\n"
              <<"  syntrel prove <file> <function|type>    Check contracts, array bounds or a fixed BinaryHeader\n"
              <<"  syntrel effects <file> [function]\n"
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
