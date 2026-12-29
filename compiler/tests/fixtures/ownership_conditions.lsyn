@@ -185,3 +185,20 @@ function repeated(input: Bool):
 
 repeated(true)
 repeated(false)
+
+function paired(x: Bool, y: Bool):
+    val a = x
+    var b = y
+    val key = Key(7)
+    val result: Result[Int, Bool] = Ok(7)
+    if a and b:
+        ignore gate(take key)
+        ignore result
+    if not a or not b:
+        assert key.value == 7
+        ignore result
+
+paired(false, false)
+paired(false, true)
+paired(true, false)
+paired(true, true)

@@ -138,6 +138,7 @@ class Checker {
     const ResolvedFunction& fn_;
     const Signatures& dependencies_;
     bool closing_;
+    bool replay_=false;
     bool resource(const Type& type) const {
         if (type.kind!=TypeKind::Struct) return false;
         auto found=dependencies_.find(noncopyable_key(type.nominal));
@@ -306,6 +307,11 @@ class Checker {
         if (p.local) add(state,*p.local);
         else if (p.elements.empty()) no_discard(p.type,p.span);
         for (const auto& child:p.elements) add(state,child);
+    }
+    void copy_bool(State& state,std::optional<LocalId> dest,const Expression& rhs) {
+        if (!replay_ || !dest || rhs.kind!=ExprKind::Name || !rhs.local || rhs.type!=Type::boolean()) return;
+        auto it=state.known.find(*rhs.local);
+        if (it!=state.known.end()) state.assume(*dest,it->second);
     }
     void bind(State& state,const Statement& s) {
         if (s.pattern) add(state,*s.pattern);
@@ -848,7 +854,10 @@ class Checker {
         switch (s.kind) {
         case StmtKind::Match: return match(s,std::move(state));
         case StmtKind::Val: case StmtKind::Var:
-            expression(s.expressions[0],state,true); bind(state,s); break;
+            expression(s.expressions[0],state,true);
+            bind(state,s);
+            copy_bool(state,s.pattern?s.pattern->local:s.local,s.expressions[0]);
+            break;
         case StmtKind::Assign: {
             const auto& rhs=s.expressions[0];
             expression(rhs,state,true);
@@ -857,7 +866,10 @@ class Checker {
             if (s.target_path.empty() && rhs.kind==ExprKind::Not &&
                 rhs.args[0].kind==ExprKind::Name && rhs.args[0].local==s.local)
                 state.invert(*s.local);
-            else assign(state,s);
+            else {
+                assign(state,s);
+                if (s.target_path.empty()) copy_bool(state,s.local,rhs);
+            }
             break;
         }
         case StmtKind::Ignore:
@@ -1005,7 +1017,7 @@ class Checker {
 public:
     Checker(const ResolvedFunction& fn,const Signatures& dependencies,bool closing)
         :fn_(fn),dependencies_(dependencies),closing_(closing) {}
-    void run() {
+    void run(const std::vector<LocalId>& inputs={},unsigned bits=0) {
         // A named entry may return Err directly, without using ?.
         const auto& result=fn_.signature.result;
         if (fn_.entry_attribute && !fn_.imported_entry && result.is_result() && owns(result.type_arguments[1]))
@@ -1022,6 +1034,12 @@ public:
         State initial;
         for (LocalId i=0;i<fn_.signature.parameters.size();++i)
             if (fn_.signature.mode(i)!=ParameterMode::Borrow) add(initial,i);
+        replay_=!inputs.empty();
+        // Seed only at entry. Ordinary writes, including inout, still kill facts.
+        for (auto id:inputs) {
+            initial.assume(id,bits&1u);
+            bits>>=1;
+        }
         if (closing_) {
             // The implementation discharges the receiver itself. Independent
             // obligations inside its fields still require normal handling.
@@ -1042,6 +1060,26 @@ public:
 };
 }
 void check_must_use(const ResolvedFunction& fn,const Signatures& dependencies,bool resource_close) {
-    Checker(fn,dependencies,resource_close).run();
+    try {
+        Checker(fn,dependencies,resource_close).run();
+    } catch (const Diagnostic& first) {
+        if (first.code!="E_MOVE" && first.code!="E_MUST_USE" && first.code!="E_RESOURCE") throw;
+        // A join can lose correlations between flags. Retry at most eight
+        // valuations, leaving all other inputs unconstrained. Each run has
+        // independent loop and cleanup state. Keep the original diagnostic
+        // if even one valuation fails.
+        std::vector<LocalId> inputs;
+        for (LocalId i=0;i<fn.signature.parameters.size() && inputs.size()<3;++i)
+            if (fn.locals.at(i).type==Type::boolean()) inputs.push_back(i);
+        if (inputs.empty()) throw;
+        try {
+            for (unsigned bits=0;bits<(1u<<inputs.size());++bits)
+                Checker(fn,dependencies,resource_close).run(inputs,bits);
+            return;
+        } catch (const Diagnostic&) {
+            // An inconclusive replay cannot override the original failure.
+        }
+        throw;
+    }
 }
 }

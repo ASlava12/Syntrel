@@ -241,6 +241,18 @@ with tempfile.TemporaryDirectory() as work:
     """ + body + "\n")
         run(cli, "check", src, error="E_MOVE")
 
+    # The first seven valuations succeed. Check the last one and keep
+    # parameters outside the split budget unconstrained.
+    for guard in ("a and b and c", "a and b and c and d"):
+        src.write_text(header + f"""function bad(a: Bool, b: Bool, c: Bool, d: Bool):
+    val key = Key(7)
+    if {guard}:
+        ignore gate(take key)
+    if a and b and c and d:
+        ignore key.value
+""")
+        run(cli, "check", src, error="E_MOVE")
+
     # Compare longer branch sequences with concrete execution on all four
     # inputs. Imprecision is measurable, accepting an unsafe path is a bug.
     guards = {
@@ -254,7 +266,7 @@ with tempfile.TemporaryDirectory() as work:
     actions = ("a = not a", "b = not b", "set_flag(inout a, b)", "b = a",
                "ignore gate(take key)", "key = Key(7)", "ignore key.value")
 
-    def unsafe_path(steps, a, b):
+    def unsafe_path(steps, a, b, writes=None):
         moved = False
         for guard, action in steps:
             if not guards[guard](a, b):
@@ -266,7 +278,7 @@ with tempfile.TemporaryDirectory() as work:
             elif action == "b = a":
                 b = a
             elif action == "set_flag(inout a, b)":
-                a = b
+                a = b if writes is None else next(writes)
             elif action == "key = Key(7)":
                 moved = False
             elif moved:
@@ -276,12 +288,18 @@ with tempfile.TemporaryDirectory() as work:
         return False
 
     rng = random.Random(1039)
-    safe = accepted = 0
+    safe = accepted = opaque_safe = 0
     for _ in range(400):
         steps = [(rng.choice(tuple(guards)), rng.choice(actions)) for _ in range(4)]
         steps.insert(1, (rng.choice(("a", "b", "a and b")), "ignore gate(take key)"))
         steps.append((rng.choice(("not a", "not b", "a or b")), "ignore key.value"))
         unsafe = any(unsafe_path(steps, a, b) for a, b in product((False, True), repeat=2))
+        # Without a callee summary every executed inout can return either bit.
+        count = sum(action == "set_flag(inout a, b)" for _, action in steps)
+        opaque_unsafe = any(unsafe_path(steps, a, b, iter(bits))
+                            for a, b, *bits in product((False, True), repeat=2 + count))
+        assert not unsafe or opaque_unsafe
+        opaque_safe += not opaque_unsafe
         src.write_text(header + flip + """function trial(x: Bool, y: Bool):
     var a = x
     var b = y
@@ -289,7 +307,9 @@ with tempfile.TemporaryDirectory() as work:
 """ + "".join(f"    if {guard}:\n        {action}\n" for guard, action in steps))
         p = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=30)
         assert p.returncode == 0 or (p.returncode == 1 and "error[E_MOVE]" in p.stderr), (steps, p)
-        assert not unsafe or p.returncode == 1, (steps, p)
+        assert not opaque_unsafe or p.returncode == 1, (steps, p)
         safe += not unsafe
         accepted += p.returncode == 0
-    print(f"Branch sequences: {accepted}/{safe} safe accepted, {400-safe} unsafe rejected")
+    assert (safe, opaque_safe) == (110, 92)
+    assert accepted >= 91, accepted
+    print(f"Branch sequences: {accepted}/{safe} safe accepted, {400-safe} unsafe rejected, {opaque_safe} safe for arbitrary writes")
