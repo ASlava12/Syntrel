@@ -191,6 +191,13 @@ def smoke(root, work):
     series_source.write_text(series.replace("total += i", "total += i + i * (i - 1)"), encoding="utf-8")
     assert b"(3): E_POSTCONDITION" in run(cli, "prove", series_source, "series", status=1).stderr
     assert b"E_POSTCONDITION" in run(cli, "run", series_source, "series", "3", status=1).stderr
+    extracted = re.search(r"^```text\n(function add_index\(total: Int,.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]
+    step_source = work / "series_step.lsyn"
+    step_source.write_text(extracted, encoding="utf-8")
+    assert b"polynomial loop induction" in run(cli, "prove", step_source, "series").stdout
+    step_source.write_text(extracted.replace("i < n", "i + 1 < n"), encoding="utf-8")
+    failure = run(cli, "prove", step_source, "series", status=1).stderr
+    assert b"(1): E_PRECONDITION" in failure and b"called from:" in failure, failure
     assert run(cli, "start", tutorial / "examples/resolve.lsyn", "https://a/b/c", "../x").stdout == b"https://a/x\n"
     for example in ("edge/src/main.lsyn", "edge/src/worker.lsyn", "kv/src/main.lsyn",
                     "file_sizes.lsyn", "tcp_append.lsyn", "tcp_replace.lsyn"):

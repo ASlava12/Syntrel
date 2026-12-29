@@ -366,6 +366,96 @@ function helper(k: Int, value: Int) -> Int:
     return n
 """, "fixed", "E_PROOF_UNKNOWN")
 
+    # Moving an induction step into another function preserves the proof.
+    extracted = """function add_index(total: Int, i: Int, n: Int) -> Int:
+    requires i >= 0
+    requires i < n
+    ensures result == total + i
+    return total + i
+
+function series(n: Int) -> Int:
+    requires n >= 0
+    ensures 2 * result == n * (n - 1)
+    var total = 0
+    for i in range(n):
+        total = add_index(total, i, n)
+    return total
+"""
+    check(extracted, "series", "PROVED", induction)
+    combined = extracted.replace("i >= 0\n    requires i < n", "i >= 0 and i < n")
+    check(combined, "series", "PROVED", induction)
+    for condition in ("not (i >= n)", "n >= 1", "i != n", "not (i == n)", "i + 1 <= n"):
+        check(extracted.replace("requires i < n", "requires " + condition), "series", "PROVED", induction)
+    check(extracted.replace("i < n", "i + 1 < n"), "series", "E_COUNTEREXAMPLE", "(1): E_PRECONDITION")
+    check(extracted.replace("i < n", "i != 1000000"), "series", "E_PROOF_UNKNOWN")
+    check(extracted.replace("result == total + i", "result == total + i + 1"),
+          "series", "E_COUNTEREXAMPLE", "(1): E_POSTCONDITION")
+    check(extracted.replace("return total + i", "assert i < 2\n    return total + i"),
+          "series", "E_COUNTEREXAMPLE", "(3): E_ASSERT")
+    check(extracted.replace("return total + i", "return total + i + i * (i - 1)"),
+          "series", "E_COUNTEREXAMPLE", "(3): E_POSTCONDITION")
+    check(extracted.replace("    ensures result == total + i\n", "").replace("return total + i", "return total - i"),
+          "series", "E_COUNTEREXAMPLE", "(2): E_POSTCONDITION")
+    # Only the body may rely on the continuation condition. The last
+    # header evaluation must also satisfy the callee's requirements.
+    header_call = """function bound(n: Int, i: Int) -> Int:
+    requires i >= 0
+    ensures result == n
+    return n
+
+function count(n: Int) -> Int:
+    requires n >= 0
+    ensures result == n
+    var i = 0
+    while i < bound(n, i):
+        i += 1
+    return i
+"""
+    check(header_call, "count", "PROVED", induction)
+    check(header_call.replace("requires i >= 0", "requires i < n"),
+          "count", "E_COUNTEREXAMPLE", "(0): E_PRECONDITION")
+    # The helper contract must not replace the root's domain or goal.
+    identity = """function identity(x: Int) -> Int:
+    requires x >= 0
+    ensures result == x
+    return x
+
+"""
+    check(identity + series.replace("range(n)", "range(identity(n))"), "series", "PROVED", induction)
+    check(identity + series.replace("requires n >= 0", "requires identity(n) >= 0"),
+          "series", "E_COUNTEREXAMPLE", "(-1): E_PRECONDITION")
+    check(identity + series.replace("n * (n - 1)", "identity(n) * (n - 1)"), "series", "PROVED", induction)
+    check(identity + series.replace("n * (n - 1)", "n * identity(n - 1)"),
+          "series", "E_COUNTEREXAMPLE", "(0): E_PRECONDITION")
+    nested_step = """function bounded(i: Int, stop: Int) -> Int:
+    requires i >= 0
+    ensures result == i
+    if i >= stop:
+        return -1
+    return i
+
+function append(total: Int, i: Int, n: Int) -> Int:
+    requires i >= 0 and i < n
+    ensures result == total + i
+    return total + bounded(i, n)
+
+function series(n: Int) -> Int:
+    requires n >= 0
+    ensures result == n * (n - 1)
+    var total = 0
+    for i in range(n):
+        total = append(total, i, n)
+        total = append(total, i, n)
+    return total
+"""
+    check(nested_step, "series", "PROVED", induction)
+    check(nested_step.replace("i >= stop", "i >= stop - 1"), "series", "E_COUNTEREXAMPLE", "(1): E_POSTCONDITION")
+    check(nested_step.replace("i >= stop", "i == 1000000"), "series", "E_PROOF_UNKNOWN")
+    check(nested_step.replace("append(total, i, n)", "append(total, i, n - 1)", 1),
+          "series", "E_COUNTEREXAMPLE", "(1): E_PRECONDITION")
+    check(extracted.replace("range(n)", "range(n, 0, -1)").replace("i >= 0", "i > 0")
+          .replace("i < n", "i <= n").replace("n - 1", "n + 1"), "series", "PROVED", induction)
+
     # A sampled run can refute a contract, never establish it.
     check(series.replace("total += i", "total += i + i * (i - 1)"),
           "series", "E_COUNTEREXAMPLE", "(3): E_POSTCONDITION")
@@ -746,4 +836,17 @@ public function unrelated():
                 assert "helpers.lsyn" in p.stderr and "called from:" in p.stderr and "contracts.lsyn" in p.stderr, p
         else:
             assert p.returncode == 0 and p.stdout.startswith("PROVED:"), p
+        assert set(Path(work).iterdir()) == {src, helper}
+
+    # Recheck the helper from disk after edits without touching the caller.
+    step_source, caller = combined.split("\n\n")
+    src.write_text("from helpers import add_index\n" + caller)
+    for condition, expected in [("i < n", induction), ("i + 1 < n", "E_PRECONDITION"), ("i < n", induction)]:
+        helper.write_text("public " + step_source.replace("i < n", condition) + "\n")
+        p = subprocess.run([cli, "prove", src, "series"], cwd=work, capture_output=True, text=True, timeout=20)
+        if expected == induction:
+            assert p.returncode == 0 and induction in p.stdout, p
+        else:
+            assert p.returncode == 1 and "(1): E_PRECONDITION" in p.stderr, p
+            assert "helpers.lsyn" in p.stderr and "called from:" in p.stderr and "contracts.lsyn" in p.stderr, p
         assert set(Path(work).iterdir()) == {src, helper}

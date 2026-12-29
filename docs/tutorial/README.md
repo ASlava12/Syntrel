@@ -1031,6 +1031,38 @@ function series(n: Int) -> Int:
 пример. Если команда сообщает `E_PROOF_UNKNOWN`, вопрос о корректности
 остаётся открытым. [Как ищутся контрпримеры](../implementation.md#поиск-контрпримера-adr-936).
 
+### Как вынести шаг цикла в функцию
+
+Сохраните новую версию суммы в `series_step.lsyn`. Функция `add_index`
+ожидает индекс внутри диапазона.
+
+```text
+function add_index(total: Int, i: Int, n: Int) -> Int:
+    requires i >= 0 and i < n
+    ensures result == total + i
+    return total + i
+
+function series(n: Int) -> Int:
+    requires n >= 0
+    ensures 2 * result == n * (n - 1)
+    var total = 0
+    for i in range(n):
+        total = add_index(total, i, n)
+    return total
+```
+
+Запустите `syntrel prove series_step.lsyn series`. Команда снова сообщит
+`polynomial loop induction`. Индекс начинается с нуля, а вход в тело
+`range(n)` гарантирует `i < n`. Дублировать эти проверки в `series`
+не требуется.
+
+Теперь замените в `add_index` условие `i < n` на `i + 1 < n`.
+При `n = 1` первый индекс равен нулю, и новое условие уже нарушено.
+Повторная проверка покажет аргумент `1`, строку с `requires` и место
+вызова. Верните прежнее условие. Функцию `add_index` можно перенести
+в соседний модуль и импортировать оттуда.
+[Как проверяются вызовы внутри цикла](../implementation.md#вызовы-при-проверке-индукции-adr-937).
+
 ### Модульные константы
 
 Если значение известно до запуска и нужно нескольким функциям, объявите его один раз вне функций.
