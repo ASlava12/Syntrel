@@ -1525,6 +1525,20 @@ struct Record:
         check(prefix, "Record", "PROVED", "length overflow")
         check(prefix + "    tag: UInt[3]\n    flags: UInt[5]\n", "Record", "PROVED")
         check(prefix + "    @length(UInt[8])\n    other: Bytes\n", "Record", "E_PROOF_UNKNOWN")
+    adjusted = """@derive(BinaryHeader)
+struct raw:
+    @little_endian
+    length: UInt[16]
+    tag: UInt[8]
+    @length(length - 1)
+    data: Bytes
+"""
+    check(adjusted, "raw", "PROVED", "arbitrary input bytes")
+    check(adjusted.replace("UInt[16]", "UInt[32]"), "raw", "PROVED")
+    check(adjusted.replace("UInt[16]", "UInt[8]").replace("length - 1", "length - 255"),
+          "raw", "E_PROOF_UNKNOWN")
+    check(adjusted.replace("UInt[16]", "UInt[64]"), "raw", "E_PROOF_UNKNOWN")
+    check(adjusted.replace("struct raw", '@magic(b"Z")\nstruct raw'), "raw", "E_PROOF_UNKNOWN")
     prefixed = """@derive(BinaryHeader)
 struct Record:
     @little_endian

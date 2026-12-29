@@ -616,6 +616,7 @@ def smoke(root, work):
     for entry in ("h2_local.lsyn", "ws_local.lsyn", "ws_commands.lsyn", "ws_protocols.lsyn", "ws_coap.lsyn"):
         run(cli, "check", "--package", edge / "package.nlpkg", edge / entry)
     standards = sample.parent / "protocol/standards"
+    assert b"arbitrary input bytes" in run(cli, "prove", standards / "udp.lsyn", "Datagram").stdout
     assert b"ethernet.lsyn" in run(cli, "find", "--tsv", "Ethernet", "II").stdout
     assert b"ethernet.lsyn" in run(cli, "find", "--tsv", "QinQ").stdout
     assert len(run(cli, "start", standards / "lan_check.lsyn").stdout) == 1152

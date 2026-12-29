@@ -932,6 +932,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_binary_header COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_binary_header.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_binary_header PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_udp_lengths COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_udp_lengths.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_udp_lengths PROPERTIES TIMEOUT 90)
     add_test(NAME cli_binary_contract COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/examples/protocol/test.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_binary_contract PROPERTIES TIMEOUT 90)
