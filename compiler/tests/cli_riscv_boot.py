@@ -443,13 +443,28 @@ function boot(x: UInt[64]) -> UInt[64]:
     link()
     execute(2, b"")
 
-    # A callable loaded from an array is opaque. One such return must
-    # keep the indirect call even when the other branch is known.
-    callback.write_text(factory.replace("    return inc", """    val f: (UInt[64]) -> UInt[64] effects [] = inc
-    val g: (UInt[64]) -> UInt[64] effects [] = dec
-    var items = array.fill(g, 2)
-    items[1] = f
-    return items[x & 1]"""))
+    # A direct read traps out of range, get returns None instead.
+    for entry in ("boot", "poll"):
+        frame, reserve = emit(src / "table.lsyn", entry, page)
+        assert frame >= 256 and reserve >= 3 * frame
+        for argument, status in [(0x53000, 0), (0x51001, 0), (0, 2),
+                                 (0x53002, 2 if entry == "boot" else 0)]:
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {argument}"))
+            link()
+            execute(status, b"")
+
+    # The indirect forwarder's parameter is opaque. A dynamic read
+    # must keep the indirect call even when the other slot is known.
+    callback.write_text(choice[:choice.index("function boot")] + """function forwarder(f: (UInt[64]) -> UInt[64] effects []) -> (UInt[64]) -> UInt[64] effects []:
+    return f
+
+function boot(x: UInt[64]) -> UInt[64]:
+    val forward: ((UInt[64]) -> UInt[64] effects []) -> (UInt[64]) -> UInt[64] effects [] effects [] = forwarder
+    val first: (UInt[64]) -> UInt[64] effects [] = dec
+    var items = array.fill(first, 2)
+    items[1] = forward(inc)
+    return apply(items[x & 1], x >> 12) + 1
+""")
     emit(callback, "boot", page, unknown=b"indirect call")
     for argument in (0x53000, 0x51001):
         injected.write_text(template.replace("li t0, 0x53000", f"li t0, {argument}"))

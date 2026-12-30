@@ -39,7 +39,7 @@ function opaque(x: Int) -> (Int) -> Int effects []:
     if x == 0:
         return inc
     val f: (Int) -> Int effects [] = inc
-    val items = array.fill(f, 2)
+    val items = [f, f]
     return items[0]
 
 function unknown(x: Int) -> Int:
@@ -357,7 +357,7 @@ function ref_dynamic(n: UInt[64]) -> UInt[64]:
 """
     assert targets(joined) == {"inc", "dec"}
     mixed = handlers.replace("    return Pair(inc, identity)", """    val p = Pair(inc, identity)
-    val items = array.fill(p.first, 2)
+    val items = [p.first, p.first]
     return Pair(items[0], identity)""")
     assert targets(mixed.replace("q.first", "q.other")) == {"identity"}
     path.write_text(mixed)
@@ -398,13 +398,64 @@ function boot(x: UInt[64]) -> UInt[64]:
     # An opaque fallback leaves the primary field known. An opaque
     # alternative for the same tag and field must poison its entire set.
     opaque = dispatch.replace("        return Some(Dispatch.Ready(dec, inc))", """        val g: (UInt[64]) -> UInt[64] effects [] = inc
-        val items = array.fill(g, 2)
+        val items = [g, g]
         return Some(Dispatch.Ready(dec, items[0]))""")
     check_variants(opaque, (0x53000, 0x51001))
     path.write_text(opaque.replace("        return Some(Dispatch.Ready(dec, items[0]))", """        if x == 0:
             return Some(Dispatch.Ready(dec, inc))
         return Some(Dispatch.Ready(items[0], inc))""").replace("if x == 0:", "if x < 2:", 1))
     unsupported("boot", b"unknown indirect call target in boot")
+
+    # Inline tables pass through returns, constant and dynamic reads,
+    # and Some(value). Only a definite write kills the old target.
+    table = (build_elf.SRC / "table.lsyn").read_text()
+
+    def table_targets(source, entry="boot"):
+        path.write_text(source)
+        functions = graph(entry)
+        budget = automatic(entry, functions)
+        names = {functions[i][0] for _, _, _, sites in functions[0][1].values()
+                 for site in sites for i in site}
+        return names - {"handlers"}, budget
+
+    for entry in ("boot", "poll"):
+        names, budget = table_targets(table, entry)
+        assert names == {"inc", "dec"}
+        for mode in ("run", "jit"):
+            for arg in (0x53000, 0x51001, 0x53002):
+                proc = subprocess.run([cli, mode, "--steps", str(budget), path, entry, str(arg)],
+                                      capture_output=True, timeout=10)
+                if arg == 0x53002 and entry == "boot":
+                    assert proc.returncode and b"E_INDEX" in proc.stderr, proc
+                else:
+                    assert not proc.returncode and int(proc.stdout) == 83, proc
+            proc = subprocess.run([cli, mode, "--steps", str(budget-1), path, entry, str(0x53000)],
+                                  capture_output=True, timeout=10)
+            assert proc.returncode and b"execution step budget exhausted" in proc.stderr, proc
+        for slot, expected in [(0, "dec"), (1, "inc")]:
+            fixed = table.replace("table[x & 3]", f"table[{slot}]").replace("get(x & 3)", f"get({slot})")
+            assert table_targets(fixed, entry)[0] == {expected}
+    dynamic = table.replace("handlers()", "handlers(k: UInt[64])", 1).replace(
+        "handlers()", "handlers(x & 1)").replace("table[1]", "table[k]").replace("table[x & 3]", "table[0]")
+    assert table_targets(dynamic)[0] == {"inc", "dec"}
+    large = table.replace(", 2]", ", 100000]").replace("first, 2", "first, 100000").replace(
+        "table[1]", "table[99999]").replace("table[x & 3]", "table[99998]")
+    assert table_targets(large)[0] == {"inc", "dec"}
+    assert table_targets(large.replace("99998", "0"))[0] == {"dec"}
+
+    nested = table.replace("    val f = table[x & 3]", """    var rows = array.fill(table, 4)
+    rows[1][0] = inc
+    val f = rows[x & 3][0]""")
+    assert table_targets(nested)[0] == {"inc", "dec"}
+    assert table_targets(nested.replace("rows[x & 3][0]", "rows[x & 3][1]"))[0] == {"inc"}
+    mixed_table = table.replace("    table[1] = inc", """    val items = [first, first]
+    table[1] = items[0]""")
+    assert table_targets(mixed_table.replace("table[x & 3]", "table[0]"))[0] == {"dec"}
+    path.write_text(mixed_table)
+    for entry in ("boot", "poll"):
+        unsupported(entry, b"unknown indirect call target")
+    restored = mixed_table.replace("    return table", "    table[1] = inc\n    return table")
+    assert table_targets(restored)[0] == {"inc", "dec"}
 
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.

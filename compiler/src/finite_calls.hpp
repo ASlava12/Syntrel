@@ -19,14 +19,35 @@ inline FiniteCalls finite_calls(const auto& code) {
         Path path{};
         auto operator<=>(const Key&) const = default;
     };
+    // A bounded partition independent of the access site keeps paths
+    // consistent across calls. Only innermost arrays expand, so nested
+    // dimensions never multiply. The final bucket includes the tail.
+    auto buckets=[](const Type& array)->std::size_t {
+        auto nested=[](auto& self,const Type& t)->bool {
+            if (t.is_array()) return true;
+            if (t.is_product() || t.is_sum())
+                for (const auto& child:t.elements) if (self(self,child)) return true;
+            return false;
+        };
+        if (!array.extent) return 0;
+        if (nested(nested,array.elements.front())) return 1;
+        return std::min<std::size_t>(array.extent,32);
+    };
     // Sum elements are payload tuples. The tag precedes the field index
     // even when different variants share the same physical storage.
-    // Arrays remain opaque. Stop at a callable, before its signature.
-    auto fields=[](const Type& type,auto visit) {
+    // Stop at a callable, before its signature.
+    auto fields=[&](const Type& type,auto visit) {
         Path path;
         auto walk=[&](auto& self,const Type& t)->void {
             if (t.is_callable()) visit(path);
-            else if (t.is_product() || t.is_sum()) {
+            else if (t.is_array() && t.elements.front().contains_callable()) {
+                const auto count=buckets(t);
+                for (std::size_t i=0;i<count;++i) {
+                    path.push_back(i);
+                    self(self,t.elements.front());
+                    path.pop_back();
+                }
+            } else if (t.is_product() || t.is_sum()) {
                 for (std::size_t i=0;i<t.elements.size();++i) {
                     path.push_back(i);
                     self(self,t.elements[i]);
@@ -55,9 +76,27 @@ inline FiniteCalls finite_calls(const auto& code) {
     external(*code.discovered.front());
     for (auto* f:code.discovered) {
         const auto& reached=code.blocks.at(f->name);
+        std::unordered_map<Reg,const Type*> arrays;
+        auto remember=[&](const Binding& p) {
+            if (p.type.is_array()) arrays.emplace(p.id,&p.type);
+        };
+        for (const auto& p:f->parameters) remember(p);
+        for (const auto& b:f->blocks) {
+            for (const auto& p:b.parameters) remember(p);
+            for (const auto& inst:b.instructions) remember(inst.result);
+        }
         for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
             const auto& block=f->blocks[i];
+            std::unordered_map<Reg,uint64_t> indices;
             for (const auto& inst:block.instructions) {
+                if (inst.op==Op::Constant && inst.result.type.is_integer()) {
+                    const auto& bits=inst.literal->bits;
+                    if ((!inst.result.type.is_signed() || !bits.isNegative()) && bits.getActiveBits()<=64)
+                        indices.emplace(inst.result.id,bits.getZExtValue());
+                } else if (inst.op==Op::CheckIndex) {
+                    auto index=indices.find(inst.operands[1]);
+                    if (index!=indices.end()) indices.emplace(inst.result.id,index->second);
+                }
                 for (const auto& task:inst.task_callees) external(*code.definitions.at(task));
                 if (inst.op==Op::Call) {
                     const auto* target=code.definitions.at(inst.callee);
@@ -95,7 +134,33 @@ inline FiniteCalls finite_calls(const auto& code) {
                         flow[{inst.callee,result,path}].users.push_back(dest);
                     else if (inst.op==Op::CallIndirect)
                         flow[{f->name,inst.operands.front()}].factory_results.push_back(dest);
-                    else if (inst.op==Op::Project || inst.op==Op::VariantProject) {
+                    else if (inst.op==Op::ArrayFill) {
+                        flow[{f->name,inst.operands[0],Path(path.begin()+1,path.end())}].users.push_back(dest);
+                    } else if (inst.op==Op::ReplaceIndex && inst.result.type.is_array()) {
+                        const auto& array=inst.result.type;
+                        auto index=indices.find(inst.operands[1]);
+                        const auto count=buckets(array);
+                        const auto slot=path.front();
+                        const bool dynamic=index==indices.end();
+                        const bool matches=dynamic || std::min<uint64_t>(index->second,count-1)==slot;
+                        // Kill the previous value only for a definite write
+                        // to a bucket representing exactly one element.
+                        if (dynamic || !matches || (slot==count-1 && count<array.extent))
+                            flow[{f->name,inst.operands[0],path}].users.push_back(dest);
+                        if (matches)
+                            flow[{f->name,inst.operands[2],Path(path.begin()+1,path.end())}].users.push_back(dest);
+                    } else if ((inst.op==Op::Index || inst.op==Op::GetIndex) && arrays.contains(inst.operands[0])) {
+                        const auto count=buckets(*arrays.at(inst.operands[0]));
+                        if (!count) return; // trapping access or None
+                        // GetIndex wraps the element in Some(value).
+                        Path source{0};
+                        source.insert(source.end(),path.begin()+(inst.op==Op::GetIndex?2:0),path.end());
+                        auto index=indices.find(inst.operands[1]);
+                        const auto first=index==indices.end()?0:std::min<uint64_t>(index->second,count-1);
+                        const auto end=index==indices.end()?count:first+1;
+                        for (source.front()=first;source.front()<end;++source.front())
+                            flow[{f->name,inst.operands[0],source}].users.push_back(dest);
+                    } else if (inst.op==Op::Project || inst.op==Op::VariantProject) {
                         Path source;
                         if (inst.op==Op::VariantProject) source.push_back(*inst.variant);
                         source.push_back(*inst.index);

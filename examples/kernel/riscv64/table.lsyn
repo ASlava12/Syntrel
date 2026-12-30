@@ -1,0 +1,26 @@
+function inc(x: UInt[64]) -> UInt[64]:
+    return x + 1
+
+function dec(x: UInt[64]) -> UInt[64]:
+    var data = array.fill(x, 32)
+    data[x & 31] = x - 1
+    return data[x & 31]
+
+function handlers() -> Array[(UInt[64]) -> UInt[64] effects [], 2]:
+    val first: (UInt[64]) -> UInt[64] effects [] = dec
+    var table = array.fill(first, 2)
+    table[1] = inc
+    return table
+
+function boot(x: UInt[64]) -> UInt[64]:
+    val table = handlers()
+    val f = table[x & 3]
+    return f(x >> 12) + 1
+
+function poll(x: UInt[64]) -> UInt[64]:
+    val table = handlers()
+    match table.get(x & 3):
+        case Some(f):
+            return f(x >> 12) + 1
+        case None:
+            return x >> 12
