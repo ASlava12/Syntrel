@@ -15,8 +15,12 @@ def read_graph(text):
         kind, index, tail = line.split("\t", 2)
         index = int(index)
         if kind == "function":
-            blocks = {}
-            functions[index] = tail, blocks
+            blocks, automatic = {}, {}
+            functions[index] = tail, blocks, automatic
+        elif kind == "visits":
+            if index not in blocks or index in automatic or int(tail) < 1:
+                raise ValueError(line)
+            automatic[index] = int(tail)
         elif kind == "block":
             cost, offset, edges, calls = tail.split("\t")
             blocks[index] = (int(cost), int(offset), list(map(int, edges.split())),
@@ -30,15 +34,18 @@ def costs(functions, visits):
     # Split execution before each selected header. The rest must be a DAG.
     # Each invocation pays one entry segment plus one per header visit.
     calls = TopologicalSorter()
-    for fid, (_, blocks) in functions.items():
+    for fid, (_, blocks, _) in functions.items():
         calls.add(fid, *(callee for _, _, _, targets in blocks.values() for callee in targets))
     totals, depths = {}, {}
     for fid in calls.static_order():
-        name, blocks = functions[fid]
+        name, blocks, automatic = functions[fid]
         # The entry consumes one level. Sibling calls reuse their depth.
         depths[fid] = 1 + max((depths[t] for _, _, _, targets in blocks.values()
                                for t in targets), default=0)
-        cuts = visits.get(name, {})
+        cuts = dict(visits.get(name, {}))
+        if cuts.keys() & automatic.keys():
+            raise ValueError(f"Redundant manual loop bound for {name}")
+        cuts.update(automatic)
         segments = TopologicalSorter()
         for i, (_, _, edges, _) in blocks.items():
             segments.add(i, *(j for j in edges if j not in cuts))
@@ -72,23 +79,20 @@ def loader_visits(functions):
     prefixes = sum(gaps ** i for i in range(4)) + gaps ** 3
     loops = {
         "free_ranges::[Array[Unit, 80]]": {
-            b"while i < N:": records + 1,
             b"while true:": records + 1,
             b"while i < end:": records * 2,
             b"while bits != 0:": batches * (records + 1),
             b"and left < right:": (records + 1) * (gaps + 1),
         },
         "plan_runs::[Array[Unit, 10], Array[Unit, 5]]": {
-            b"while i < G:": gaps + 1,
             b"while j < i:": gaps * (gaps + 1) // 2,
-            b"while i < N:": 6,
             b"while depth < N:": prefixes * (gaps + 1) + 1,
             # Each decrement removes one prefix (even a zero request).
             # The root accounts for one additional visit on exhaustion.
             b"while true:": prefixes,
         },
     }
-    by_name = dict(functions.values())
+    by_name = {name: blocks for name, blocks, _ in functions.values()}
     visits = {}
     for suffix, limits in loops.items():
         name = "std::frames::" + suffix
@@ -110,9 +114,9 @@ def check(cli):
     functions = read_graph(text)
     visits = loader_visits(functions)
     totals, depths = costs(functions, visits)
-    for fid, (name, _) in functions.items():
+    for fid, (name, _, automatic) in functions.items():
         if name in visits:
-            print(name, totals[fid])
+            print(name, totals[fid], "automatic visits", automatic)
     assembly = (src / "elf.S").read_text()
     limits = re.findall(r"li a4, (\d+)\s+li a5, (\d+)\s+addi a6, sp, 1016\s+"
                         r"la a7, stack_bottom\s+call syntrel_entry_stack_as_validate\b", assembly)

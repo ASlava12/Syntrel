@@ -8,6 +8,7 @@
 #include "native_body_key.hpp"
 #include "native_internal.hpp"
 #include "array_bounds.hpp"
+#include "loop_visits.hpp"
 #include "native_call.hpp"
 #include "object_targets.hpp"
 #include "component_internal.hpp"
@@ -5130,6 +5131,7 @@ std::string step_graph(const VerifiedModule& module,std::string_view entry) {
     for (const auto* f:code.discovered) {
         const auto& reached=code.blocks.at(f->name);
         out<<"function\t"<<ids.at(f->name)<<'\t'<<f->name<<'\n';
+        const auto visits=detail::loop_visits(*f);
         for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
             const auto& block=f->blocks[i];
             // consume() charges each instruction and the terminator once.
@@ -5143,6 +5145,8 @@ std::string step_graph(const VerifiedModule& module,std::string_view entry) {
                 if (inst.op==Op::Call) out<<ids.at(inst.callee)<<' ';
             }
             out<<'\n';
+            if (auto count=visits.find(i);count!=visits.end())
+                out<<"visits\t"<<i<<'\t'<<count->second<<'\n';
         }
     }
     return out.str();

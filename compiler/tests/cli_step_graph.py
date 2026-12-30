@@ -1,5 +1,7 @@
 """Cross-check block charges, call multiplicity, rejected cycles and RV64 budget."""
 from graphlib import CycleError
+from itertools import product
+import operator
 from pathlib import Path
 import subprocess
 import sys
@@ -60,5 +62,147 @@ function recurse(x: Int) -> Int:
             raise AssertionError(f"unbounded {name} accepted")
     p = subprocess.run([cli, "step-graph", path, "wrapper"], capture_output=True, timeout=10)
     assert p.returncode and b"direct synchronous calls" in p.stderr and not p.stdout, p
+
+    path.write_text("""function split(flag: Bool) -> UInt[64]:
+    var i: UInt[64] = 0
+    while i < 9:
+        if flag:
+            i += 3
+        else:
+            i += 2
+    return i
+
+function nested() -> UInt[64]:
+    var i: UInt[64] = 0
+    while i < 3:
+        var j: UInt[64] = 0
+        while j < 5:
+            j += 1
+        i += 1
+    return i
+
+function wrap() -> Wrapping[UInt[8]]:
+    var i: Wrapping[UInt[8]] = 0
+    while i < 255:
+        i += 2
+    return i
+
+function simple() -> Int:
+    var i = 0
+    while i < 10:
+        i += 1
+    return i
+
+function wide() -> UInt[64]:
+    var i: UInt[64] = 0
+    while i < 18446744073709551615:
+        i += 1
+    return i
+
+function stuck(flag: Bool) -> Int:
+    var i = 0
+    while i < 8:
+        if flag:
+            continue
+        i += 1
+    return i
+
+function reset(flag: Bool) -> Int:
+    var i = 0
+    while i < 8:
+        if flag:
+            i = 0
+        else:
+            i += 1
+    return i
+
+function zero() -> Int:
+    var i = 0
+    while i < 8:
+        i += 0
+    return i
+
+function negative() -> Int:
+    var i = 0
+    while i < 8:
+        i += -1
+    return i
+
+function huge() -> Int:
+    var i = 0
+    while i < 18446744073709551618:
+        i += 2
+    return i
+
+function crossing() -> UInt[8]:
+    var i: UInt[8] = 254
+    while i <= 255:
+        i += 2
+    return i
+
+function sequential() -> Int:
+    var i = -4
+    while i <= 3:
+        i += 2
+    var j = 0
+    while 4 > j:
+        j += 3
+    return i + j
+""")
+    for name, expected in [
+        ("simple", [11]), ("split", [6]), ("crossing", [2]), ("sequential", [3, 5]),
+    ]:
+        functions = graph(name)
+        assert sorted(functions[0][2].values()) == expected, functions
+        bound = costs(functions, {})[0][0]
+        if name == "crossing":  # Checked overflow terminates before the last guard.
+            continue
+        for args in (["true"], ["false"]) if name == "split" else ([],):
+            for mode in ("run", "jit"):
+                subprocess.run([cli, mode, "--steps", str(bound), path, name, *args],
+                               check=True, stdout=subprocess.PIPE, timeout=10)
+    for name in ("wrap", "wide", "stuck", "reset", "zero", "negative", "huge", "nested"):
+        functions = graph(name)
+        # A local inner trip count does not bound visits across outer iterations.
+        assert list(functions[0][2].values()) == ([4] if name == "nested" else []), functions
+        try:
+            costs(functions, {})
+        except CycleError:
+            pass
+        else:
+            raise AssertionError(f"unbounded {name} accepted")
+
+    # Independent reference by enumeration. Exercise both operand orders,
+    # inclusive and strict guards, empty ranges and strides that overshoot.
+    relations = [("<", operator.lt), ("<=", operator.le), (">", operator.gt), (">=", operator.ge)]
+    for ty in ("Int", "Int[8]", "UInt[8]"):
+        values = (15, 17, 18, 23, 29) if ty == "UInt[8]" else (-5, -1, 0, 1, 7)
+        for (op, predicate), reverse in product(relations, (False, True)):
+            definitions, calls, expected = [], [], {}
+            up = (op[0] == "<") != reverse
+            for start, stop, step in product(values, values, (1, 3, 7)):
+                name = f"sample{len(expected)}"
+                guard = f"{stop} {op} i" if reverse else f"i {op} {stop}"
+                x, visits = start, 1
+                while predicate(stop, x) if reverse else predicate(x, stop):
+                    x += step if up else -step
+                    visits += 1
+                expected[name] = visits
+                definitions.append(f"""function {name}() -> {ty}:
+    var i: {ty} = {start}
+    while {guard}:
+        i {"+" if up else "-"}= {step}
+    return i
+""")
+                calls.append(f"    assert {name}() == {x}")
+            path.write_text("\n".join(definitions + ["function all_cases():"] + calls) + "\n")
+            functions = graph("all_cases")
+            actual = {name: list(bounds.values()) for name, _, bounds in functions.values()
+                      if name != "all_cases"}
+            assert actual == {k: [v] for k, v in expected.items()}, (ty, op, reverse, actual)
+            bound = costs(functions, {})[0][0]
+            for mode in ("run", "jit"):
+                subprocess.run([cli, mode, "--steps", str(bound), path, "all_cases"],
+                               check=True, stdout=subprocess.PIPE, timeout=15)
 
 check(cli)
