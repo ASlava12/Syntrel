@@ -16,3 +16,20 @@ function tick(count: UInt[64], deadline: UInt[64]) -> (UInt[64], UInt[64]):
     val next = now + 10000
     riscv_virt.set_timer(next)
     return (delivered, next)
+
+# One early interrupt exercises resume. The next enforces a fixed time
+# budget even if the user program stops making progress.
+function watchdog(limit: UInt[64], deadline: UInt[64]) -> (UInt[64], UInt[64]):
+    effects [io]
+    val now = riscv_virt.ticks()
+    if deadline == 0:
+        val first = now + 10000
+        riscv_virt.set_timer(first)
+        return (now + 20000000, first)
+    if now < deadline:
+        return (limit, deadline)
+    if now >= limit:
+        riscv_virt.stop_timer()
+        return (0, 18446744073709551615)
+    riscv_virt.set_timer(limit)
+    return (limit, limit)

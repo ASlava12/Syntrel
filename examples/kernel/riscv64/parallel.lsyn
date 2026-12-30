@@ -15,25 +15,48 @@ function partial(count: UInt[64], workers: UInt[64], worker: UInt[64], job: UInt
 # Only hart zero prints, after acquiring every completion flag.
 function report(count: UInt[64], workers: UInt[64], job: UInt[64], results: Array[(UInt[64], UInt[64], UInt[64]), 8], numbered: Bool) -> Bool:
     effects [io]
+    return checked_report(count, workers, job, results, numbered, false)
+
+# Only the kernel may mark a slot as failed by setting bit 3.
+function isolated_report(count: UInt[64], workers: UInt[64], job: UInt[64], results: Array[(UInt[64], UInt[64], UInt[64]), 8], numbered: Bool) -> Bool:
+    effects [io]
+    return checked_report(count, workers, job, results, numbered, true)
+
+function checked_report(count: UInt[64], workers: UInt[64], job: UInt[64], results: Array[(UInt[64], UInt[64], UInt[64]), 8], numbered: Bool, isolated: Bool) -> Bool:
+    effects [io]
     if job == 0 or workers == 0 or workers > results.length() or count > 1000000:
         return false
+    var failed: UInt[64] = 0
     var total: UInt[64] = 0
     var i: UInt[64] = 0
     while i < workers:
         val (low, high) = scheduler.split_range(count, workers, i).value_or((0, 0))
         val expected = (high * (high + 1) - low * (low + 1)) // 2
         val (generation, slot, value) = results[i]
-        if generation != job or slot != i or value != expected:
+        if generation != job or (slot != i and slot != i + 8):
             return false
-        total += value
+        if slot != i or value != expected:
+            if not isolated:
+                return false
+            failed = failed | ((1 as UInt[64]) << i)
+        else:
+            total += value
         i += 1
-    if total != (count * (count + 1)) // 2:
+    if failed == 0 and total != (count * (count + 1)) // 2:
         return false
     if numbered and (not riscv_virt.put_hex(job) or not riscv_virt.put_byte(32)):
         return false
     i = 0
     while i < workers:
-        if not riscv_virt.put_hex(results[i][2]) or not riscv_virt.put_byte(32):
+        var field = results[i][2]
+        if ((failed >> i) & 1) != 0:
+            if results[i][1] == i:
+                field = 257
+            if not riscv_virt.put_byte(33):
+                return false
+        if not riscv_virt.put_hex(field) or not riscv_virt.put_byte(32):
             return false
         i += 1
+    if failed != 0:
+        return riscv_virt.put_byte(33) and riscv_virt.put_hex(failed) and riscv_virt.put_byte(10)
     return riscv_virt.put_hex(total) and riscv_virt.put_byte(10)

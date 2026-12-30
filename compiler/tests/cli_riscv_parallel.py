@@ -21,21 +21,21 @@ def run(*cmd):
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     image = root / "parallel.elf"
-    objects = []
-    for fn in ("partial", "report", "next_job", "tick"):
-        obj = root / (fn + ".o")
-        if fn in ("partial", "report"):
-            objects.append(obj)
-        module = {"next_job": "batch.lsyn", "tick": "timer.lsyn"}.get(fn, "parallel.lsyn")
-        report = run(cli, "emit-object", src / module, fn, obj, "riscv64-virt",
-                     "--stack-guard", "--export", fn, "--report")
+    def emit(module, fn, label, name):
+        obj = root / (name + ".o")
+        report = run(cli, "emit-object", src / (module + ".lsyn"), fn, obj, "riscv64-virt",
+                     "--stack-guard", "--export", label, "--report")
         assert b"runtime" not in report and b"undefined" not in report, report
         fields = dict(line.split(b"\t") for line in report.splitlines())
         assert 0 < int(fields[b"stack_frame_bytes"]) < 16384 - 64
+        return obj
 
+    objects = [emit("parallel", fn, fn, fn) for fn in ("partial", "report")]
+    emit("batch", "next_job", "next_job", "next_job")
+    emit("timer", "tick", "tick", "tick")
     source = (src / "parallel.S").read_text()
 
-    def build(workers, count, text=source, batch=False, timers=False):
+    def build(workers, count, text=source, batch=False, timers=False, isolated=False):
         start = root / "start.o"
         if batch:
             text = ".equ BATCH, 1\n" + text
@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory() as work:
                         f"--defsym=HARTS={workers}", f"--defsym=ITEMS={count}",
                         "-filetype=obj", "-o", start], input=text.encode(), check=True, timeout=10)
         run("ld.lld", "-m", "elf64lriscv", "--no-relax", "--no-undefined", "-static",
-            "-T", src / "virt.ld", start, *objects, *extra, "-o", image)
+            "-T", src / "virt.ld", start, *(user_objects if isolated else objects), *extra, "-o", image)
         assert not run("llvm-nm", "-u", image)
         s = {name: int(address, 16) for address, _, name in
              (line.split() for line in run("llvm-nm", "--defined-only", image).decode().splitlines())}
@@ -56,10 +56,17 @@ with tempfile.TemporaryDirectory() as work:
         assert s["worker_stacks_end"] - s["worker_stacks"] == workers * 16384
         assert s["worker_stacks_end"] <= s["bss_end"]
 
-        if timers:
+        if timers or isolated:
             assert s["worker_stacks_end"] <= s["irq_stacks"] and s["irq_stacks"] % 16 == 0
             assert s["irq_stacks_end"] - s["irq_stacks"] == workers * 16384
             assert s["irq_stacks_end"] <= s["bss_end"] and s["local_irq"] % 4 == 0
+
+        if isolated:
+            assert s["user_begin"] == s["user_entry"] < s["syntrel_entry_stack_as_work"] < s["user_end"]
+            assert s["user_end"] <= s["syntrel_entry_stack_as_report"] < s["user_data_begin"]
+            assert s["user_data_begin"] < s["user_data_end"] <= s["bss_start"]
+            assert s["irq_stacks_end"] <= s["user_stacks"] < s["user_stacks_end"] <= s["bss_end"]
+            assert s["user_stacks_end"] - s["user_stacks"] == workers * 16384
 
     def boot(harts, status=0, expected=b"", counted_time=False):
         clock = ["-icount", "shift=0"] if counted_time else []
@@ -120,6 +127,77 @@ with tempfile.TemporaryDirectory() as work:
         build(workers, 0, batch=True)
         boot(workers, expected=rows(workers))
 
+    # Only the object named work.o is placed inside the RX/R PMP windows.
+    user_objects = [
+        emit("parallel", "partial", "work", "work"),
+        emit("parallel", "isolated_report", "report", "isolated_report"),
+        emit("timer", "watchdog", "tick", "watchdog"),
+    ]
+    user = (src / "parallel_user.S").read_text()
+    for workers in range(1, 9):
+        build(workers, 0, user, batch=True, isolated=True)
+        boot(workers, expected=rows(workers))
+
+    def failed_rows(faults):
+        first = line(4, counts[0], 1).split()
+        mask = 0
+        for worker, cause in faults.items():
+            first[worker + 1] = f"!{cause:016x}".encode()
+            mask |= 1 << worker
+        first[-1] = f"!{mask:016x}".encode()
+        return b" ".join(first) + b"\n" + b"".join(
+            line(4, n, job) for job, n in enumerate(counts[1:], 2))
+
+    # Leave a marker on the first private stack, including the fault path.
+    # Check that every subsequent entry starts clean. In particular hart 0
+    # must continue coordinating jobs even if its own U computation failed.
+    def fault_case(cases):
+        code = """user_entry:
+    ld t0, -128(sp)
+    bnez t0, dirty_stack
+    sd a3, -128(sp)
+    li t0, 1
+    bne a3, t0, normal_entry
+"""
+        for worker, (instruction, _) in cases.items():
+            code += f"""    li t0, {worker}
+    bne a2, t0, 1f
+    {instruction}
+    unimp
+1:
+"""
+        code += """    j normal_entry
+dirty_stack:
+    unimp
+normal_entry:"""
+        build(4, 0, user.replace("user_entry:", code), batch=True, isolated=True)
+        boot(4, expected=failed_rows({w: cause for w, (_, cause) in cases.items()}))
+
+    fault_case({0: ("la t0, results\n    sd zero, 0(t0)", 7),
+                1: ("la t0, user_stacks\n    ld t1, 0(t0)", 5),
+                2: ("la t0, user_entry\n    sw zero, 0(t0)", 7)})
+    fault_case({1: ("la t0, irq_stacks\n    ld t1, 0(t0)", 5),
+                2: ("addi t0, sp, -64\n    jr t0", 1),
+                3: ("la t0, user_data_begin\n    sd zero, 0(t0)", 7)})
+    fault_case({0: ("li sp, 0\n    ld t0, 0(sp)", 5),
+                1: ("li a7, 99\n    ecall", 256),
+                2: ("csrr t0, mhartid", 2)})
+    fault_case({2: ("j .", 258)})
+
+    # A bad tag and a valid tag with an incorrect sum are both local errors.
+    for register, cause in (("a1", 256), ("a2", 256), ("a3", 257)):
+        forged = user.replace("    li a7, 1\n    ecall", f"""    bnez a2, 1f
+    li t0, 1
+    bne a1, t0, 1f
+    addi {register}, {register}, 1
+1:  li a7, 1
+    ecall""")
+        build(4, 0, forged, batch=True, isolated=True)
+        boot(4, expected=failed_rows({0: cause}))
+    denied = user.replace("    csrw pmpcfg0, t6", "    csrw pmpcfg0, zero")
+    build(2, 0, denied, isolated=True)
+    boot(2, 12)
+
     # Two local machine timer deadlines on every worker, including empty
     # jobs. Every job must reset its counter and rearm its own comparator.
     timed = (src / "parallel_timer.S").read_text()
@@ -178,6 +256,16 @@ irq_checked:
         f"    li x{reg}, -1\n" for reg in range(1, 32) if reg != 2) + "    ld t0, 256(sp)")
     probe += '\n.section .bss,"aw",@nobits\n.balign 8\nactive_irqs: .zero 8\n'
     build(8, 1000000, probe, timers=True)
+    boot(8, expected=line(8, 1000000), counted_time=True)
+
+    # Repeat the rendezvous inside the user object. The M-mode IRQ
+    # handler rejects traps with MPP != U before reaching this point.
+    user_probe = probe.replace("syntrel_entry_stack_as_partial", "work_begin").replace(
+        "syntrel_entry_stack_as_report", "work_end").replace(
+        "la t1, worker_stacks", "la t1, user_stacks").replace("STACK_SIZE - 48", "STACK_SIZE - 64")
+    cross = user.replace('.include "parallel_timer.S"', user_probe).replace(
+        "    ld t4, 0(t2)", "    ld t4, 24(t2)\n    beqz t4, corrupt\n    ld t4, 0(t2)")
+    build(8, 1000000, cross, isolated=True)
     boot(8, expected=line(8, 1000000), counted_time=True)
 
     for fault, status in (("mv a7, sp", 6), ("sd zero, 0(s8)", 1), ("ecall", 4)):

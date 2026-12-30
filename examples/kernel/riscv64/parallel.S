@@ -155,6 +155,9 @@ wait_job:
     sd t1, 8(sp)
     sd s0, 16(sp)
     sd s4, 24(sp)
+    .ifdef ISOLATED
+    call run_isolated
+    .else
     .ifdef LOCAL_TIMERS
     call arm_local_timer
     .endif
@@ -176,6 +179,7 @@ wait_job:
     bnez a0, error
     .ifdef LOCAL_TIMERS
     call await_local_timer
+    .endif
     .endif
     bne sp, s3, corrupt
     ld t0, 0(s2)

@@ -104,7 +104,15 @@ local_irq:
     sd t0, 264(sp)
     csrr t0, mcause
     li t1, 0x8000000000000007
+    .ifdef ISOLATED
+    csrr t2, mstatus
+    srli t2, t2, 11
+    andi t2, t2, 3
+    bnez t2, trap
+    bne t0, t1, user_exit
+    .else
     bne t0, t1, trap
+    .endif
 
     # Recompute the private region without trusting interrupted registers.
     csrr t0, mhartid
@@ -117,6 +125,10 @@ local_irq:
     addi a0, s8, 8
     addi a7, s8, 32
     call timer_step
+    .ifdef ISOLATED
+    ld t0, 8(s8)
+    beqz t0, user_timeout
+    .endif
     ld t0, 256(sp)
     ld t1, 264(sp)
     csrw mepc, t0
