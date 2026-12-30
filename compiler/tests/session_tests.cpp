@@ -1049,6 +1049,19 @@ function unrelated() -> Int:
         }
     }
     check(session.compile(array_match(1)).module.get()==exact.module.get(),"restore empty gap");
+
+    // Changing only the suffix of an earlier arm invalidates the gap proof.
+    auto covered_gap=[](std::string suffix) {
+        return frontend::parse("function inspect(items: Array[Result[Int, Bool], 3]) -> Int:\n"
+            "    return match items:\n        case [Ok(_), Err(_), "+suffix+"]:\n            -1\n"
+            "        case [Ok(a), *_, Ok(b)]:\n            a + b\n"
+            "        case other:\n            ignore other\n            0\n","covered-gap.lsyn");
+    };
+    auto covered=session.compile(covered_gap("Ok(_)"));
+    check(session.compile(covered_gap("Ok(_)")).report.misses==0,"warm covered gap");
+    rejects("E_MUST_USE",[&]{session.compile(covered_gap("Err(_)"));});
+    rejects("E_MUST_USE",[&]{hir::compile(covered_gap("Err(_)"));});
+    check(session.compile(covered_gap("Ok(_)")).module.get()==covered.module.get(),"restore covered gap");
 }
 
 void array_queries() {

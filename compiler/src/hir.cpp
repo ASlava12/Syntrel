@@ -4293,6 +4293,32 @@ class Coverage {
         }
         return detail;
     }
+    void check_array_gap(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
+                         TypedPattern& root,TypedPattern& node,const Span& at) {
+        const auto first=*node.gap;
+        const auto width=node.type.extent-node.children.size();
+        const auto& element=node.type.elements.front();
+        // Advance the prefix one slot at a time. The suffix stays anchored
+        // at the far end, even when the last probe makes the gap empty.
+        for (std::size_t i=first;i<first+width;++i) {
+            node.children.insert(node.children.begin()+i,
+                TypedPattern{PatternKind::Wildcard,element,{},{},{},{},{},{},at});
+            node.gap=i+1;
+            auto& probe=node.children[i];
+            if (result_path(rows,type,view,root,probe,true)) {
+                auto where=width==1?" at index "+std::to_string(first):
+                    " at indices "+std::to_string(first)+" through "+std::to_string(first+width-1);
+                if (width>1) where+=". Check index "+std::to_string(i);
+                fail("E_MUST_USE","'*_' may skip Result elements"+where+"."+
+                     result_detail(rows,type,view,root,probe)+
+                     " Handle errors at this position in earlier cases or process each element in a loop",at);
+            }
+            probe={PatternKind::Wildcard,element,{},{},{},{},{},{},at};
+        }
+        // No synthetic element reads in lowering or subsequent rows.
+        node.children.erase(node.children.begin()+first,node.children.begin()+first+width);
+        node.gap=first;
+    }
 public:
     explicit Coverage(Span span):span_(std::move(span)) {}
     // A loop may skip only values with no Result obligations. Probe each
@@ -4340,6 +4366,9 @@ public:
             } else {
                 for (std::size_t i=0;i<node.children.size();++i)
                     self(self,node.children[i],syntax.children.at(i));
+                if (node.gap && node.type.is_array() && syntax.name.empty() &&
+                    (!view || &node!=&root) && node.type.contains_result() && node.children.size()<node.type.extent)
+                    check_array_gap(rows,type,view,root,node,syntax.rest_span.value_or(syntax.span));
                 if (!syntax.rest) return;
                 // Probe one omitted field at a time exactly like an explicit
                 // wildcard. Keep sibling constraints, but never project the
@@ -9635,8 +9664,11 @@ private:
             }
             // extents holds the possible lengths of the gap, not the backing
             // array. A List has no static bound on the number of skipped items.
+            // Anonymous fixed-array gaps are checked against prior arms
+            // once the complete pattern and its sibling constraints exist.
             if (out.gap && expected.contains_result() && (expected.is_list() ||
-                std::any_of(extents.begin(),extents.end(),[](auto n){return n!=0;}))) {
+                ((view || !input.name.empty()) &&
+                 std::any_of(extents.begin(),extents.end(),[](auto n){return n!=0;})))) {
                 const auto at=input.rest_span.value_or(s);
                 const auto first=*out.gap;
                 std::string where;

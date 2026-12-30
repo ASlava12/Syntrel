@@ -57,6 +57,47 @@ with tempfile.TemporaryDirectory() as work:
         check(subject, [arm], "E_MUST_USE")
     check("Array[Result[Int, Bool], 1]", ["[Ok(_), *_, Err(_)]"], "E_PATTERN")
 
+    # For every nonempty gap of a triple, enumerate every subset of
+    # matching error rows. The all-Ok gap remains reachable. Compare the
+    # rest against both an explicit expansion and a finite-domain oracle.
+    triple = "Array[Result[Int, Bool], 3]"
+    for width in range(1, 4):
+        for start in range(4 - width):
+            def pattern(middle):
+                return "[" + ", ".join(["Ok(_)"] * start + list(middle) +
+                                       ["Err(_)"] * (3 - start - width)) + "]"
+            errors = list(itertools.product(("Ok(_)", "Err(_)"), repeat=width))[1:]
+            for mask in range(1 << len(errors)):
+                handled = [pattern(tags) for i, tags in enumerate(errors) if mask & (1 << i)]
+                remaining = [tags for i, tags in enumerate(errors) if not mask & (1 << i)]
+                expected = "E_MUST_USE" if remaining else None
+                for middle in (["*_"], ["_"] * width):
+                    arms = handled + [pattern(middle)] + (["pending"] if width < 3 else [])
+                    msg = check(triple, arms, expected)
+                    if remaining and middle == ["*_"]:
+                        index = start + min(tags.index("Err(_)") for tags in remaining)
+                        assert f"index {index}." in msg, (arms, msg)
+
+    # The first gap slot is fully covered, the next is missing Err(false).
+    msg = check("Array[Result[Int, Bool], 4]",
+                ["[Ok(_), Err(_), Ok(_) | Err(_), Ok(_)]",
+                 "[Ok(_), Ok(_), Err(true), Ok(_)]", "[Ok(_), *_, Ok(_)]", "pending"], "E_MUST_USE")
+    assert "Check index 2." in msg and "Err(false)" in msg and "earlier cases" in msg, msg
+
+    prior = "[Ok(_), Err(_), Ok(_)]"
+    gap = "[Ok(_), *_, Ok(_)]"
+    check(triple, [prior, gap, "pending"])
+    for partial in (prior + " if false", prior.replace("Err(_)", "Err(true)"),
+                    "[Err(_), Err(_), Ok(_)]", "[Ok(_), Err(_), Err(_)]"):
+        check(triple, [partial, gap, "pending"], "E_MUST_USE")
+    check(triple, [prior, gap.replace("*_", "*tail"), "pending"], "E_MUST_USE")
+    check(triple, [prior, gap + " | [Err(_), *_, Ok(_)]", "pending"], "E_MUST_USE")
+    check(triple, [prior, "[Err(_), Err(_), Ok(_)]", gap + " | [Err(_), *_, Ok(_)]", "pending"])
+    check(f"Option[{triple}]", [f"Some({prior})", f"Some({gap})", "pending"])
+    nested = "Array[Option[Result[Int, Bool]], 2]"
+    check(nested, ["[Some(Err(_)), None]", "[*_, None]", "pending"])
+    check(nested, ["[Some(Err(true)), None]", "[*_, None]", "pending"], "E_MUST_USE")
+
     # Probe the exact wildcard path, preserving its siblings and earlier arms.
     pair = "(Bool, Result[Int, Bool])"
     for subject, arms in [
@@ -297,6 +338,18 @@ function exact_one(items: List[Result[Int, Bool]]) -> Int:
             ignore pending
             return 0
 
+function endpoints(items: Array[Result[Int, Bool], 4]) -> Int:
+    return match items:
+        case [Ok(_), Err(_), Ok(_) | Err(_), Ok(_)]:
+            -1
+        case [Ok(_), Ok(_), Err(_), Ok(_)]:
+            -2
+        case [Ok(first), *_, Ok(last)]:
+            first + last
+        case other:
+            ignore other
+            0
+
 struct Receipt:
     status: Result[Int, Bool]
     count: Int
@@ -323,6 +376,11 @@ function read_job(item: Job) -> Int:
 
 @test
 function alternatives():
+    assert endpoints(Array(Ok(3), Ok(9), Ok(5), Ok(7))) == 10
+    assert endpoints(Array(Ok(3), Err(true), Ok(5), Ok(7))) == -1
+    assert endpoints(Array(Ok(3), Ok(9), Err(false), Ok(7))) == -2
+    assert endpoints(Array(Ok(3), Err(true), Err(false), Ok(7))) == -1
+    assert endpoints(Array(Err(true), Ok(9), Ok(5), Ok(7))) == 0
     assert read_receipt(Receipt(Ok(1), 9)) == 9
     assert read_receipt(Receipt(Err(false), 9)) == -1
     assert read_job(Job.Ready(Ok(1), 7)) == 7
