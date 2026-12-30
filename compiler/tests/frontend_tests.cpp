@@ -3989,6 +3989,109 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void match_lambda_inputs() {
+    const auto source=std::string(R"LANG(function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
+    var out: List[T] = []
+    for item in items:
+        if f(item):
+            out.append(item)
+    return out
+function identity[T](value: T) -> T:
+    return value
+function returned() -> List[Int]:
+    val positive = x => x > 0
+    return match true:
+        case true:
+            retain([], positive)
+        case false:
+            []
+function bound() -> List[Int]:
+    val items: List[Int] = match true:
+        case true:
+            val positive = x => x > 0
+            retain([], positive)
+        case false:
+            []
+    return items
+function nested() -> (List[Int], Bool):
+    val positive = x => x > 0
+    return match true:
+        case true:
+            match false:
+                case true:
+                    ([], false)
+                case false:
+                    (identity(retain([], positive)), true)
+        case false:
+            ([], false)
+function index(inout calls: Int) -> Int:
+    calls += 1
+    return 0
+function assigned() -> (List[List[Int]], Int):
+    var calls = 0
+    var items: List[List[Int]] = [[1]]
+    val positive = x => x > 0
+    items[index(inout calls)] = match true:
+        case val items if items:
+            retain([], positive)
+        case _:
+            [2]
+    return (items, calls)
+function local() -> List[Int]:
+    var items: List[Int] = [1]
+    items = match true:
+        case val items if items:
+            val positive = x => x > 0
+            retain([], positive)
+        case _:
+            [2]
+    return items
+function direct() -> Int:
+    val inc = x => x + 1
+    val f: (Int) -> Int effects [] = match true:
+        case true:
+            inc
+        case false:
+            (x: Int) => x
+    return f(41)
+function augmented() -> List[Int]:
+    val positive = x => x > 0
+    var items: List[Int] = match false:
+        case true:
+            []
+        case false:
+            [42]
+    items += match true:
+        case true:
+            [] |> retain(it, positive)
+        case false:
+            []
+    return items
+function pass_value[T](f: (T) -> T effects []) -> T:
+    return f(true)
+function check_flag() -> Bool:
+    val id = x => x
+    assert match true:
+        case true:
+            pass_value(id)
+        case false:
+            false
+    return true
+)LANG");
+    auto m=compile(source);
+    for (const auto& [name,expected]:std::vector<std::pair<std::string,std::string>>{
+        {"returned","[]"},{"bound","[]"},{"nested","([], true)"},{"assigned","([[]], 1)"},
+        {"local","[]"},{"direct","42"},{"augmented","[42]"},{"check_flag","true"}
+    }) check(interpret(m,name).str()==expected,"match tail supplies callback inputs in its own scope");
+    for (const auto& [code,body]:std::vector<std::pair<std::string,std::string>>{
+        {"E_INFER","    return match retain([], keep):\n        case _:\n            []\n"},
+        {"E_INFER","    return match true:\n        case true:\n            ignore retain([], keep)\n            []\n        case false:\n            []\n"},
+        {"E_INFER","    return match true:\n        case true:\n            val keep = (x: Int) => true\n            retain([], keep)\n        case false:\n            []\n"},
+        {"E_TYPE","    return match true:\n        case true:\n            retain([false], keep)\n        case false:\n            []\n"},
+        {"E_INFER","    return match true:\n        case true if retain([], keep) == []:\n            []\n        case _:\n            []\n"},
+    }) rejects(code,[&]{compile(source+"function bad() -> List[Int]:\n    val keep = x => true\n"+body);});
+}
+
 void assignment_lambda_inputs() {
     const auto source=std::string(R"LANG(function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
     var out: List[T] = []
@@ -5117,7 +5220,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

@@ -399,6 +399,31 @@ assert groups == [[]]
 Замените пустой список в вызове на `[-1, 2, 0, 3]` и проверьте,
 что `groups` теперь равен `[[2, 3]]`.
 
+### Как выбрать функцию через match
+
+Пусть одна функция увеличивает цену на 10, а другая уменьшает на 10.
+Выберем нужную операцию один раз и вернём её вызывающему коду.
+
+```syntrel
+function adjust(raise_price: Bool) -> (Int) -> Int effects []:
+    val increase = price => price + 10
+    val decrease = price => price - 10
+    return match raise_price:
+        case true:
+            increase
+        case false:
+            decrease
+
+val up = adjust(true)
+val down = adjust(false)
+assert up(100) == 110
+assert down(100) == 90
+```
+
+Обе ветви возвращают функцию типа `(Int) -> Int effects []`.
+Поэтому компилятор знает тип `price` в обеих лямбдах. Сами операции
+выполняются при вызовах `up(100)` и `down(100)`.
+
 ### Как сохранить функцию между командами
 
 Лямбда запоминает значения из своего окружения. В новом сеансе REPL введите по одной строке.

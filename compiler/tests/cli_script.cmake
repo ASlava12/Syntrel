@@ -108,6 +108,18 @@ function groups() -> (List[List[Int]], Int):
     items[index(inout calls)] = list.filter([], positive)
     return (items, calls)
 assert groups() == ([[]], 1)
+function matched(flag: Bool) -> (List[Int], Int):
+    var calls = 0
+    var data: List[List[Int]] = [[1]]
+    val positive = x => x > 0
+    data[index(inout calls)] = match flag:
+        case val data if data:
+            list.filter([], positive)
+        case _:
+            [2]
+    return (data[0], calls)
+assert matched(true) == ([], 1)
+assert matched(false) == ([2], 1)
 function keep_function[T](f: (T) -> T effects []) -> (T) -> T effects []:
     return f
 function next_value() -> (Int) -> Int effects []:

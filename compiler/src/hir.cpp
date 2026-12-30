@@ -10605,7 +10605,8 @@ private:
                 (prefix.back().kind==StmtKind::Match && prefix.back().match_mode==MatchMode::Statement))) {
                 tail=prefix.back();
             }
-            auto [body,arm_falls]=sequence(prefix,nesting+1,tail.has_value());
+            auto [body,arm_falls]=sequence(prefix,nesting+1,tail.has_value(),
+                                           tail && out.match_result?&*out.match_result:nullptr);
             selected.body=std::move(body);
             if (tail) {
                 auto context=out.match_result?&*out.match_result:nullptr;
@@ -10942,27 +10943,48 @@ private:
                 }
             }
         }
-        void block(const std::vector<Stmt>& body,const Type* result) {
+        struct Context {
+            const Type* type{};
+            std::optional<Assignment> write;
+        };
+        const Type boolean=Type::boolean();
+        Context expected(const Stmt& stmt,const Type* result,const Context* tail) const {
+            const bool match=stmt.kind==StmtKind::Match;
+            if (tail && (stmt.kind==StmtKind::Evaluate || (match && stmt.match_mode==MatchMode::Statement)))
+                return *tail;
+            if (stmt.kind==StmtKind::Return || (match && stmt.match_mode==MatchMode::Return))
+                return {result,{}};
+            if (stmt.kind==StmtKind::Assert || (match && stmt.match_mode==MatchMode::Assert))
+                return {&boolean,{}};
+            if (stmt.kind==StmtKind::Val || stmt.kind==StmtKind::Var ||
+                (match && (stmt.match_mode==MatchMode::Val || stmt.match_mode==MatchMode::Var)))
+                return {stmt.annotation?&*stmt.annotation:nullptr,{}};
+            auto kind=match && stmt.match_mode==MatchMode::Assign?stmt.match_assignment:stmt.kind;
+            if (expects_target_type(kind,compound_operation(kind)))
+                return {nullptr,Assignment{&stmt,lookup(stmt.name)}};
+            return {};
+        }
+        void block(const std::vector<Stmt>& body,const Type* result,const Context* tail=nullptr) {
             auto base=path.size();
             for (const auto& stmt:body) {
                 for (const auto& step:stmt.target_path) if (step.index) expression(*step.index);
                 for (const auto& e:stmt.expressions) expression(e);
-                // Only the root receives the statement's expected type. In a
-                // pipeline this is the last stage, never the input producer.
-                const Type* expected=stmt.kind==StmtKind::Return?result:
-                    (stmt.kind==StmtKind::Val || stmt.kind==StmtKind::Var) && stmt.annotation?&*stmt.annotation:nullptr;
-                const bool write=expects_target_type(stmt.kind,compound_operation(stmt.kind));
-                if ((expected || write) && stmt.expressions.size()==1 && !calls.empty()) {
+                // Resolve the destination before case captures or locals
+                // can shadow it. Never apply the result to the match subject.
+                auto* last=&stmt==&body.back()?tail:nullptr;
+                auto context=expected(stmt,result,last);
+                if (stmt.kind!=StmtKind::Match && (context.type || context.write) &&
+                    stmt.expressions.size()==1 && !calls.empty()) {
                     const auto& root=stmt.expressions.front();
                     const auto* stage=&hint_stage(root);
-                    if (write) assignments.emplace(stage,Assignment{&stmt,lookup(stmt.name)});
-                    if (root.kind==ExprKind::Name && (write || expected->is_callable())) {
+                    if (context.write) assignments.emplace(stage,*context.write);
+                    if (root.kind==ExprKind::Name && (context.write || context.type->is_callable())) {
                         auto local=lookup(root.name);
                         if (auto it=calls.find(local.declaration);it!=calls.end())
-                            it->second.contextual.push_back({expected,stage,local.depth});
-                    } else if (expected) {
+                            it->second.contextual.push_back({context.type,stage,local.depth});
+                    } else if (context.type) {
                         if (auto it=producers.find(stage);it!=producers.end() && !it->second.expected)
-                            it->second.expected=expected;
+                            it->second.expected=context.type;
                     }
                 }
                 if (!stmt.body.empty()) {
@@ -10976,7 +10998,9 @@ private:
                         if (stmt.pattern) pattern(*stmt.pattern);
                         else bind(stmt.name,nullptr);
                     }
-                    block(stmt.body,stmt.kind==StmtKind::LocalBlock && stmt.annotation?&*stmt.annotation:result);
+                    const bool with_value=stmt.kind==StmtKind::Scope && (stmt.pattern || !stmt.name.empty());
+                    block(stmt.body,stmt.kind==StmtKind::LocalBlock && stmt.annotation?&*stmt.annotation:result,
+                          with_value?last:nullptr);
                     restore(outer);
                 }
                 if (!stmt.alternate.empty()) block(stmt.alternate,result);
@@ -10984,7 +11008,7 @@ private:
                     auto outer=path.size();
                     arm_bindings(stmt,arm.pattern);
                     if (arm.guard) expression(*arm.guard);
-                    block(arm.body,result);
+                    block(arm.body,result,&context);
                     restore(outer);
                 }
                 if (stmt.kind!=StmtKind::Val && stmt.kind!=StmtKind::Var &&
@@ -11204,7 +11228,9 @@ private:
         } else {
             // A later binding hides any namesake visible at the lambda.
             auto* decl=binding.declaration;
-            if (!decl || binding.capture || decl->kind!=StmtKind::Var) return nullptr;
+            if (!decl || binding.capture) return nullptr;
+            if (decl->kind!=StmtKind::Var &&
+                !(decl->kind==StmtKind::Match && decl->match_mode==MatchMode::Var && decl->annotation)) return nullptr;
             if (decl->annotation) type=&*decl->annotation;
             else if (decl->expressions.size()==1 && binding.source_depth<depth) {
                 const auto& init=decl->expressions.front();
@@ -11344,7 +11370,8 @@ private:
             if (hints[i].flexible && !lambda.lambda_parameters[i].annotation)
                 lambda.lambda_parameters[i].annotation=*hints[i].type;
     }
-    std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting,bool split_tail=false) {
+    std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting,bool split_tail=false,
+                                                      const Type* tail_type=nullptr) {
         std::vector<Statement> result;
         bool falls = true;
         std::unique_ptr<LambdaIndex> index;
@@ -11354,9 +11381,12 @@ private:
             auto prior_break=loop_has_break_;
             std::unique_ptr<Stmt> inferred;
             if (needs_lambda_inputs(stmt)) {
-                if (!lambda_index_ || !lambda_index_->calls.contains(&stmt)) {
+                // An arm-local lambda can see a shadowing case binding.
+                // Its tail receives the already resolved outer destination.
+                if ((!index && tail_type) || !lambda_index_ || !lambda_index_->calls.contains(&stmt)) {
                     index=std::make_unique<LambdaIndex>();
-                    index->block(body,&return_type());
+                    LambdaIndex::Context tail{tail_type,{}};
+                    index->block(body,&return_type(),tail_type?&tail:nullptr);
                     lambda_index_=index.get();
                 }
                 inferred=std::make_unique<Stmt>(stmt);
