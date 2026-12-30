@@ -1,11 +1,29 @@
 module std.ui_local
-from std import ui, net, reader, fields, uri, text
+from std import ui, net, reader, fields, uri, text, child
 from std.collections import Map
 
 ## Events accepted by the local dialog. A submit contains one nonblank UTF-8 message.
 public enum Event:
     Submit(message: Text)
     Clear
+
+## One fixed executable per dialog. Each submission receives its own process.
+public struct Worker:
+    path: Text
+    sender: Text
+    agent: Text
+    stop: Text
+
+public enum Reply:
+    Finished(text: Text, status: ProcessStatus)
+    Stopped(text: Text)
+    Failed(error: ProcessError)
+    InvalidText
+
+struct Request:
+    peer: net.Peer
+    line: Bytes
+    body: Bytes
 
 struct Head:
     line: Bytes
@@ -45,7 +63,7 @@ function parse(raw: Bytes, end: UInt[64]) -> Option[(Head, UInt[64], UInt[64])]:
             return None
         pos = stop + 2
     val line = raw[:first]
-    if line == b"GET / HTTP/1.1":
+    if line == b"GET / HTTP/1.1" or line.starts_with(b"GET /progress/"):
         if size.value_or(0) != 0:
             return None
     elif not form or size.is_none() or origin.is_none():
@@ -78,12 +96,15 @@ function decode(body: Bytes) -> Option[Text]:
         return None
     return Some(value)
 
-function respond(borrow server: net.Server, peer: net.Peer, status: Text, body: Text = "") -> Result[Unit, net.Error]:
+function respond(borrow server: net.Server, peer: net.Peer, status: Text, body: Text = "", plain: Bool = false) -> Result[Unit, net.Error]:
     val redirect = status == "303 See Other"
     var bytes = body.encode_utf8()
-    if not redirect and bytes.is_empty():
+    var mime = "text/html"
+    if plain:
+        mime = "text/plain"
+    if not plain and not redirect and bytes.is_empty():
         bytes = status.encode_utf8()
-    val first = f"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {bytes.byte_length()}\r\n"
+    val first = f"HTTP/1.1 {status}\r\nContent-Type: {mime}; charset=utf-8\r\nContent-Length: {bytes.byte_length()}\r\n"
     var policy = b"Connection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: frame-ancestors 'none'\r\nReferrer-Policy: same-origin\r\n\r\n"
     if redirect:
         policy = b"Location: /\r\n" + policy
@@ -93,8 +114,103 @@ function respond(borrow server: net.Server, peer: net.Peer, status: Text, body: 
         case other:
             return other
 
+# Idle and running requests share framing, origin checks and per-peer buffers.
+function receive(borrow server: net.Server, inout pending: Map[UInt[64], reader.HeaderBuffer[Head, Unit]], host: Text, event: net.Event) -> Result[Option[Request], net.Error]:
+    val origin = f"http://{host}"
+    match event:
+        case net.Event.Data(peer, chunk):
+            var frame = pending.remove(peer.id()).value_or(reader.prefix_header_buffer(8192, header, max_body = 16384))
+            match frame.push_at(chunk):
+                case Ok(None):
+                    ignore pending.put(peer.id(), frame)
+                case Err(_):
+                    respond(server, peer, "400 Bad Request")?
+                case Ok(Some((head, body, used))):
+                    if used != chunk.byte_length():
+                        respond(server, peer, "400 Bad Request")?
+                        return Ok(None)
+                    if head.host != host.encode_utf8() or (head.origin.is_some() and head.origin != Some(origin.encode_utf8())):
+                        respond(server, peer, "403 Forbidden")?
+                        return Ok(None)
+                    return Ok(Some(Request(peer, head.line, body)))
+        case net.Event.Closed(peer):
+            ignore pending.remove(peer.id())
+        case net.Event.TimedOut(peer):
+            ignore pending.remove(peer.id())
+        case net.Event.Sent(_):
+            pass
+    return Ok(None)
+
+# A read can end inside a UTF-8 scalar. Never replace or expose a partial character.
+function preview(data: Bytes) -> Text:
+    var end = data.byte_length()
+    for i in range(4):
+        if case Some(value) = data[:end].decode_utf8().ok():
+            return value
+        if end == 0:
+            break
+        end -= 1
+    return ""
+
+function generate(borrow server: net.Server, inout pending: Map[UInt[64], reader.HeaderBuffer[Head, Unit]], host: Text, title: Text, worker: Worker, revision: UInt[64], message: Text) -> Result[Reply, net.Error]:
+    match child.start(worker.path, stdin = message.encode_utf8(), timeout_ms = Some(15000), max_output_bytes = 16384):
+        case Err(reason):
+            return Ok(Reply.Failed(reason))
+        case Ok(stream):
+            defer:
+                child.Stream.close(take stream)
+            var data = b""
+            while true:
+                var delay: UInt[32] = 0
+                match stream.next(Some(0)):
+                    case Err(reason):
+                        return Ok(Reply.Failed(reason))
+                    case Ok(child.Event.Finished(status)):
+                        match data.decode_utf8():
+                            case Ok(answer):
+                                return Ok(Reply.Finished(answer, status))
+                            case Err(_):
+                                return Ok(Reply.InvalidText)
+                    case Ok(child.Event.Data(block)):
+                        data = data + block
+                    case Ok(child.Event.Pending):
+                        delay = 20
+                if case Some(event) = server.wait_for(delay)?:
+                    if case Some(req) = receive(server, inout pending, host, event)?:
+                        if req.line == b"GET / HTTP/1.1":
+                            val page = ui.progress(title, message, preview(data), revision, worker.sender, worker.agent, worker.stop)
+                            respond(server, req.peer, "200 OK", page)?
+                        elif req.line == f"GET /progress/{revision} HTTP/1.1".encode_utf8():
+                            respond(server, req.peer, "200 OK", "+" + preview(data), true)?
+                        elif req.line.starts_with(b"GET /progress/"):
+                            respond(server, req.peer, "200 OK", "", true)?
+                        elif req.line == f"POST /stop/{revision} HTTP/1.1".encode_utf8() and req.body.is_empty():
+                            respond(server, req.peer, "303 See Other")?
+                            return Ok(Reply.Stopped(preview(data)))
+                        else:
+                            respond(server, req.peer, "409 Conflict", "Reload the dialog before submitting again.")?
+    return Ok(Reply.InvalidText)
+
 ## Run a loopback-only dialog with one shared state, updating it once per accepted revision.
 public function serve[T](title: Text, initial: T, view: (T) -> ui.View effects [], update: (T, Event) -> T effects [io], label: Text, send: Text, clear: Text) -> Result[ExitStatus, net.Error]:
+    val apply = (state: T, event: Event, reply: Option[Reply]) => update(state, event)
+    return run(title, initial, view, apply, label, send, clear, None)
+
+## Process one message at a time while continuing to handle views and stop requests.
+public function serve_worker[T](title: Text, initial: T, view: (T) -> ui.View effects [], append: (T, Text, Reply) -> T effects [], label: Text, send: Text, clear: Text, worker: Worker) -> Result[ExitStatus, net.Error]:
+    val apply = (state: T, event: Event, reply: Option[Reply]) => commit(initial, append, state, event, reply)
+    return run(title, initial, view, apply, label, send, clear, Some(worker))
+
+function commit[T](initial: T, append: (T, Text, Reply) -> T effects [], state: T, event: Event, reply: Option[Reply]) -> T:
+    match event:
+        case Event.Clear:
+            return initial
+        case Event.Submit(message):
+            if case Some(answer) = reply:
+                return append(state, message, answer)
+            return state
+
+function run[T](title: Text, initial: T, view: (T) -> ui.View effects [], update: (T, Event, Option[Reply]) -> T effects [io], label: Text, send: Text, clear: Text, worker: Option[Worker]) -> Result[ExitStatus, net.Error]:
     effects [io]
     val server = net.serve_local(timeout_ms = 30000)?
     defer:
@@ -109,43 +225,27 @@ public function serve[T](title: Text, initial: T, view: (T) -> ui.View effects [
     var state = initial
     var revision: UInt[64] = 0
     while true:
-        match server.wait()?:
-            case net.Event.Data(peer, chunk):
-                var frame = pending.remove(peer.id()).value_or(reader.prefix_header_buffer(8192, header, max_body = 16384))
-                match frame.push_at(chunk):
-                    case Ok(None):
-                        ignore pending.put(peer.id(), frame)
-                    case Err(_):
-                        respond(server, peer, "400 Bad Request")?
-                    case Ok(Some((head, body, used))):
-                        if used != chunk.byte_length():
-                            respond(server, peer, "400 Bad Request")?
-                            continue
-                        if head.host != host.encode_utf8() or (head.origin.is_some() and head.origin != Some(origin.encode_utf8())):
-                            respond(server, peer, "403 Forbidden")?
-                            continue
-                        if head.line == b"GET / HTTP/1.1":
-                            val page = ui.dialog(title, view(state), revision, label, send, clear)
-                            respond(server, peer, "200 OK", page)?
-                            continue
-                        if head.line == f"POST /send/{revision} HTTP/1.1".encode_utf8():
-                            match decode(body):
-                                case Some(message):
-                                    state = update(state, Event.Submit(message))
-                                case None:
-                                    respond(server, peer, "400 Bad Request")?
-                                    continue
-                        elif head.line == f"POST /clear/{revision} HTTP/1.1".encode_utf8() and body.is_empty():
-                            state = update(state, Event.Clear)
-                        else:
-                            respond(server, peer, "409 Conflict", "Reload the dialog before submitting again.")?
-                            continue
+        if case Some(req) = receive(server, inout pending, host, server.wait()?)?:
+            if req.line == b"GET / HTTP/1.1":
+                val page = ui.dialog(title, view(state), revision, label, send, clear)
+                respond(server, req.peer, "200 OK", page)?
+            elif req.line.starts_with(b"GET /progress/"):
+                respond(server, req.peer, "200 OK", "", true)?
+            elif req.line == f"POST /send/{revision} HTTP/1.1".encode_utf8():
+                match decode(req.body):
+                    case Some(message):
                         revision += 1
-                        respond(server, peer, "303 See Other")?
-            case net.Event.Closed(peer):
-                ignore pending.remove(peer.id())
-            case net.Event.TimedOut(peer):
-                ignore pending.remove(peer.id())
-            case net.Event.Sent(_):
-                pass
+                        respond(server, req.peer, "303 See Other")?
+                        var answer: Option[Reply] = None
+                        if case Some(config) = worker:
+                            answer = Some(generate(server, inout pending, host, title, config, revision, message)?)
+                        state = update(state, Event.Submit(message), answer)
+                    case None:
+                        respond(server, req.peer, "400 Bad Request")?
+            elif req.line == f"POST /clear/{revision} HTTP/1.1".encode_utf8() and req.body.is_empty():
+                state = update(state, Event.Clear, None)
+                revision += 1
+                respond(server, req.peer, "303 See Other")?
+            else:
+                respond(server, req.peer, "409 Conflict", "Reload the dialog before submitting again.")?
     return Ok(ExitStatus(0))
