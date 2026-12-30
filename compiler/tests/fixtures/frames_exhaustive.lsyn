@@ -1,0 +1,42 @@
+from std import frames
+
+# Decode three capacities and four requests in base five. The oracle
+# enumerates all 3^4 assignments in caller order, without pruning.
+function check_case(code: UInt[64], reverse: Bool) -> Bool:
+    val a = code % 5
+    val b = (code // 5) % 5
+    val c = (code // 25) % 5
+    val gaps = Array::[UInt[64], 6](4096, 4096 + a * 4096, 40960, 40960 + b * 4096, 81920, 81920 + c * 4096)
+    val requests = Array::[UInt[64], 4]((code // 125) % 5, (code // 625) % 5, (code // 3125) % 5, (code // 15625) % 5)
+    val answer = frames.plan_runs(gaps, requests, reverse)
+    var k: UInt[64] = 0
+    while k < 81:
+        var remaining = Array::[UInt[64], 3](a, b, c)
+        var starts = Array::[UInt[64], 4](0, 0, 0, 0)
+        var j: UInt[64] = 0
+        var divisor: UInt[64] = 27
+        while j < 4:
+            val i = (k // divisor) % 3
+            val n = requests[j]
+            if n > remaining[i]:
+                break
+            if n > 0:
+                if reverse:
+                    starts[j] = gaps[i * 2] + (remaining[i] - n) * 4096
+                else:
+                    starts[j] = gaps[i * 2 + 1] - remaining[i] * 4096
+                remaining[i] -= n
+            divisor = divisor // 3
+            j += 1
+        if j == 4:
+            return answer == Some(starts)
+        k += 1
+    return answer == None
+
+function main() -> UInt[64]:
+    var code: UInt[64] = 0
+    while code < 78125:
+        if not check_case(code, false) or not check_case(code, true):
+            return code
+        code += 1
+    return code

@@ -82,7 +82,7 @@ def loader_visits(functions, *, use_local=False, search_only=False):
                 loader[loader.index(b"function validate("):loader.index(b"function dispatch(")]]
     code = [line.partition(b"#")[0].rstrip() for part in reviewed for line in part.splitlines()]
     digest = sha256(b"\n".join(line for line in code if line)).hexdigest()
-    if digest != "632d087613d3bacfa1bbb2375c6212f5dbe9ae401014f0e7a7d9b84711814d55":
+    if digest != "0eedb6296dafb67995d1f72d6df62e7f111f25477ec850e93a83bca49a281b4a":
         raise ValueError(f"Review ADR 1128 loop invariants after source change ({digest})")
     # Count header visits, including the final failed condition.
     gaps = 5

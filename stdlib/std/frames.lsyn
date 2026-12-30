@@ -302,6 +302,9 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
         i += 1
     var bounds = gaps
     var choice = array.fill(0 as UInt[64], N)
+    # Capacity of the last gap tried under this prefix. On return from
+    # a failed subtree, exchanging equal gaps cannot change feasibility.
+    var tried = array.fill(0 as UInt[64], N)
     var starts = array.fill(0 as UInt[64], N)
     var depth: UInt[64] = 0
     while depth < N:
@@ -309,13 +312,17 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
         val count = pages[depth]
         if count == 0:
             depth += 1
-        elif index < G:
+        # After an exact fit fails, any solution in a later gap could
+        # move this request back and put the displaced pages in its place.
+        elif index < G and tried[depth] != count:
             val low = bounds[index]
             val high = bounds[index + 1]
             val shared = index == largest_index and count <= second
-            if count > ((high - low) >> 12) or (shared and count > spare):
+            val capacity = (high - low) >> 12
+            if count > capacity or capacity == tried[depth] or (shared and count > spare):
                 choice[depth] += 2
             else:
+                tried[depth] = capacity
                 if shared:
                     spare -= count
                 val size = count << 12
@@ -328,6 +335,7 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
                 depth += 1
         else:
             choice[depth] = 0
+            tried[depth] = 0
             while true:
                 if depth == 0:
                     return None

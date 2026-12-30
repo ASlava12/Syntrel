@@ -89,6 +89,14 @@ def run_cases():
         ([5, 1, 5], [1, 5, 4, 1]),
         ([0, 8, 0], [1, 0, 2, 5]),
         ([7, 4, 2], [2, 3, 5, 3]),
+        # Equal initial sizes need not mean equal remaining capacities.
+        # A new prefix must forget all failed choices below it.
+        ([3, 5, 5], [2, 2, 3, 3, 3]),
+        ([3, 5, 5], [2, 0, 2, 3, 3, 3]),
+        ([5, 5, 5, 5, 5], [3, 3, 3, 3, 4, 4]),
+        ([8, 3, 3, 2], [3, 2, 3, 0, 8]),
+        ([4, 4, 4], [2, 2, 2, 2, 4]),
+        ([6, 3, 3], [3, 2, 2, 2, 3]),
     ]:
         gaps = [edge * 4096 for i, size in enumerate(sizes, 1)
                 for edge in (32 * i, 32 * i + size)]
@@ -110,6 +118,23 @@ def run_cases():
 
 with tempfile.TemporaryDirectory() as work:
     src = Path(work) / "client.lsyn"
+    # All requests fit individually, but any pair needs more than five
+    # pages. Repeating symmetric subtrees used to cost over 78,000 steps.
+    src.write_text("""from std import frames
+
+function impossible() -> Bool:
+    val gaps = Array::[UInt[64], 10](131072, 151552, 262144, 282624, 393216, 413696, 524288, 544768, 655360, 675840)
+    val requests = Array::[UInt[64], 6](3, 3, 3, 3, 4, 4)
+    return frames.plan_runs(gaps, requests) == None
+""")
+    for mode in ("run", "jit"):
+        result = subprocess.check_output([cli, mode, "--steps", "3000", src, "impossible"], timeout=10)
+        assert result.strip() == b"true", result
+    # Compare exact addresses in both directions for every tuple in
+    # [0, 4]^7. The first failing tuple is returned as a base-five number.
+    exhaustive = fixture.with_name("frames_exhaustive.lsyn")
+    result = subprocess.check_output([cli, "jit", "--steps", "3000000000", exhaustive, "main"], timeout=15)
+    assert result.strip() == b"78125", result
     cases = [fixture.read_text(), "", *gap_cases(), "", *run_cases()]
     requests = [(1, 1, 1, 1, 0), (1, 2, 0, 2, 0), (1, 1, 2, 2, 0), (1, 1, 1, 2, 1)]
     for index, sizes in enumerate(requests):
