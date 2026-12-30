@@ -1,4 +1,4 @@
-"""Check the Syntrel Sv39 encoders and the kernel's bounded copy policy."""
+"""Check Sv39 address layouts, descriptors and the kernel stack copy policy."""
 from pathlib import Path
 import subprocess
 import sys
@@ -26,7 +26,51 @@ function encoding():
     assert sv39.user_page(72057594037927936) == None
 
 @test
+function addresses():
+    assert sv39.split(0) == Some(sv39.VirtualAddress(0, 0, 0, 0))
+    assert sv39.split(0x3fffffffff) == Some(sv39.VirtualAddress(255, 511, 511, 4095))
+    assert sv39.split(0x4000000000) == None
+    assert sv39.split(0xffffffbfffffffff) == None
+    assert sv39.split(0xffffffc000000000) == Some(sv39.VirtualAddress(256, 0, 0, 0))
+    assert sv39.split(0xffffffffffffffff) == Some(sv39.VirtualAddress(511, 511, 511, 4095))
+    assert sv39.split(0x801e0000) == Some(sv39.VirtualAddress(2, 0, 480, 0))
+    assert sv39.join(sv39.VirtualAddress(256, 0, 0, 0)) == 0xffffffc000000000
+    assert sv39.join(sv39.VirtualAddress(511, 511, 511, 4095)) == 0xffffffffffffffff
+
+@test
+function windows():
+    assert sv39.fits_leaf(0, 512)
+    assert not sv39.fits_leaf(0, 513)
+    assert not sv39.fits_leaf(0, 0)
+    assert not sv39.fits_leaf(1, 1)
+    assert not sv39.fits_leaf(0x4000000000, 1)
+    assert not sv39.fits_leaf(0xffffffbffffff000, 1)
+    assert sv39.fits_leaf(0x3ffffff000, 1)
+    assert not sv39.fits_leaf(0x3ffffff000, 2)
+    assert sv39.fits_leaf(0xfffffffffffff000, 1)
+    assert not sv39.fits_leaf(0xfffffffffffff000, 2)
+    assert not sv39.fits_leaf(0, 0xffffffffffffffff)
+    assert sv39.fits_leaf(0x801e0000, 16)
+
+function prepared(bottom: UInt[64], top: UInt[64]) -> Bool:
+    val (satp, _, _, _, _, _) = descriptors(bottom, top, 4096, 16384, 20480, 24576)
+    return satp != 0
+
+@test
+function stack_windows():
+    assert prepared(0x801e0000, 0x801f0000)
+    assert prepared(0x801ec000, 0x801f0000)
+    assert prepared(0x1f0000, 0x200000)
+    assert not prepared(0x1f1000, 0x201000)
+    assert not prepared(0x4000000000, 0x4000010000)
+    assert not prepared(0xfffffffffffff000, 0)
+    assert not prepared(1, 65536)
+    assert not prepared(0, 4097)
+    assert not prepared(4096, 4096)
+
+@test
 function copies():
+    assert write_source(0xffffffffffff0000, 4096, 0xffffffffffffffff, 1, 16599, 16599) == 69631
     assert write_source(0, 4096, 4095, 2, 1239, 2263) == 8191
     assert write_source(0, 4096, 4095, 2, 1239, 1239) == 0
     assert write_source(0, 4096, 4095, 2, 1107, 2263) == 0
@@ -40,7 +84,32 @@ function copies():
 """
 with tempfile.TemporaryDirectory() as work:
     test = Path(work) / "translation.lsyn"
-    test.write_text(src.read_text() + cases)
+    # Exercise every bit position in both halves. Build
+    # expected values using division, independently of the source masks.
+    checks = ["@test", "function positions():"]
+    for i in range(64):
+        for addr in (1 << i, (2**64 - 1) ^ (1 << i)):
+            if 2**38 <= addr < 2**64 - 2**38:
+                checks.append(f"    assert sv39.split({addr}) == None")
+            else:
+                fields = [addr // 2**k % 512 for k in (30, 21, 12)] + [addr % 4096]
+                expected = "sv39.VirtualAddress(" + ", ".join(map(str, fields)) + ")"
+                checks.append(f"    assert sv39.split({addr}) == Some({expected})")
+                checks.append(f"    assert sv39.join({expected}) == {addr}")
+    test.write_text(src.read_text() + cases + "\n".join(checks) + "\n")
     for mode in ("--both", "--aot"):
         output = subprocess.check_output([cli, "test", mode, test], timeout=30)
-        assert b"2 passed, 0 failed" in output, output
+        assert b"6 passed, 0 failed" in output, output
+
+    contracts = Path(__file__).parent / "fixtures/sv39_contracts.lsyn"
+    for name in ("accepted", "round_trip", "contained", "layout", "empty", "oversized", "misaligned", "gap"):
+        proof = subprocess.check_output([cli, "prove", contracts, name], timeout=15)
+        assert b"PROVED:" in proof, proof
+    test.write_text(contracts.read_text().replace("address >> 30", "address >> 29"))
+    wrong = subprocess.run([cli, "prove", test, "layout"], timeout=15, capture_output=True)
+    assert wrong.returncode and b"E_COUNTEREXAMPLE" in wrong.stderr, wrong
+    if b"riscv64-none\t" in subprocess.check_output([cli, "targets"]):
+        for name in ("round_trip", "layout"):
+            report = subprocess.check_output([cli, "emit-object", contracts, name, Path(work) / f"{name}.o",
+                                              "riscv64-none", "--stack-guard", "--report"])
+            assert b"runtime" not in report and b"undefined" not in report, report

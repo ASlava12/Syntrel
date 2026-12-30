@@ -1,5 +1,44 @@
 module std.sv39
 
+# Virtual address fields for the three-level, 4 KiB page walk.
+public struct VirtualAddress:
+    vpn2: UInt[9]
+    vpn1: UInt[9]
+    vpn0: UInt[9]
+    offset: UInt[12]
+
+# Bits 63..38 must be all zeros or all ones. Never truncate a bad pointer.
+function canonical(address: UInt[64]) -> Bool:
+    val high = address >> 38
+    return high == 0 or high == 0x3ffffff
+
+function leaf_index(address: UInt[64]) -> UInt[9]:
+    return ((address >> 12) & 511) as UInt[9]
+
+# A nonempty run of whole 4 KiB pages within a single level-0 table.
+public function fits_leaf(base: UInt[64], pages: UInt[64]) -> Bool:
+    if pages == 0 or pages > 512 or (base & 4095) != 0 or not canonical(base):
+        return false
+    return (leaf_index(base) as UInt[64]) <= (512 as UInt[64]) - pages
+
+public function split(address: UInt[64]) -> Option[VirtualAddress]:
+    if not canonical(address):
+        return None
+    val vpn2 = ((address >> 30) & 511) as UInt[9]
+    val vpn1 = ((address >> 21) & 511) as UInt[9]
+    val vpn0 = leaf_index(address)
+    val offset = (address & 4095) as UInt[12]
+    return Some(VirtualAddress(vpn2, vpn1, vpn0, offset))
+
+public function join(parts: VirtualAddress) -> UInt[64]:
+    val top = (parts.vpn2 as UInt[64]) << 30
+    val middle = (parts.vpn1 as UInt[64]) << 21
+    val leaf = (parts.vpn0 as UInt[64]) << 12
+    val raw = (top | middle | leaf | (parts.offset as UInt[64])) as UInt[39]
+    if parts.vpn2 >= 256:
+        return (raw as UInt[64]) | 0xffffff8000000000
+    return raw as UInt[64]
+
 # Base Sv39, 4 KiB pages, 44-bit physical page numbers, ASID zero.
 function aligned(address: UInt[64]) -> Bool:
     return (address & 4095) == 0 and (address >> 56) == 0

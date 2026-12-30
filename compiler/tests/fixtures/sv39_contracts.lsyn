@@ -1,0 +1,68 @@
+from std import sv39
+
+# A rejected canonical input must also fail the postcondition.
+function round_trip(address: UInt[64]) -> UInt[64]:
+    requires address <= 0x3fffffffff or address >= 0xffffffc000000000
+    ensures result == address
+    match sv39.split(address):
+        case Some(parts):
+            return sv39.join(parts)
+        case None:
+            return ~address
+
+# No address in the gap may alias either canonical half.
+function accepted(address: UInt[64]) -> Bool:
+    requires address > 0x3fffffffff
+    requires address < 0xffffffc000000000
+    ensures not result
+    match sv39.split(address):
+        case Some(_):
+            return true
+        case None:
+            return false
+
+# Compare the page-index check with the remaining byte capacity.
+function contained(base: UInt[64], pages: UInt[64]) -> Bool:
+    requires base <= 0x3fffffffff or base >= 0xffffffc000000000
+    requires (base & 4095) == 0
+    requires pages > 0
+    requires pages <= 512
+    ensures result == (pages <= (((0x200000 as UInt[64]) - (base & 0x1fffff)) >> 12))
+    return sv39.fits_leaf(base, pages)
+
+# Specify the field positions independently of split.
+function layout(address: UInt[64]) -> UInt[64]:
+    requires address <= 0x3fffffffff or address >= 0xffffffc000000000
+    ensures result == address
+    val upper = ((address >> 30) & 511) as UInt[9]
+    val middle = ((address >> 21) & 511) as UInt[9]
+    val lower = ((address >> 12) & 511) as UInt[9]
+    val offset = (address & 4095) as UInt[12]
+    return sv39.join(sv39.VirtualAddress(upper, middle, lower, offset))
+
+# Partition the other cases by count, alignment and canonicality.
+function empty(base: UInt[64], pages: UInt[64]) -> Bool:
+    requires pages == 0
+    ensures not result
+    return sv39.fits_leaf(base, pages)
+
+function oversized(base: UInt[64], pages: UInt[64]) -> Bool:
+    requires pages > 512
+    ensures not result
+    return sv39.fits_leaf(base, pages)
+
+function misaligned(base: UInt[64], pages: UInt[64]) -> Bool:
+    requires pages > 0
+    requires pages <= 512
+    requires (base & 4095) != 0
+    ensures not result
+    return sv39.fits_leaf(base, pages)
+
+function gap(base: UInt[64], pages: UInt[64]) -> Bool:
+    requires pages > 0
+    requires pages <= 512
+    requires (base & 4095) == 0
+    requires base > 0x3fffffffff
+    requires base < 0xffffffc000000000
+    ensures not result
+    return sv39.fits_leaf(base, pages)

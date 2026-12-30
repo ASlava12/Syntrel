@@ -86,6 +86,14 @@ with tempfile.TemporaryDirectory() as work:
         assert second == sum(i ^ 93 for i in range(b)), second
         assert n >= 2 and m >= 2, (n, m)
 
+    # Only change the arguments passed to Syntrel. The mapping loop
+    # still sees the valid constants, so rejection must precede it.
+    setup = (src / "sv39.inc").read_text()
+    for bad in ("USER_BOTTOM + 1", "USER_TOP", "USER_BOTTOM - 0x200000"):
+        changed = setup.replace("li t0, USER_BOTTOM", f"li t0, {bad}")
+        assert changed != setup
+        boot(template.replace('.include "sv39.inc"', changed), 12)
+
     # Only the common virtual range can be resumed, never a physical alias.
     for slot in (0, 1):
         for bad_sp in ("la t1, pool_limit", "li t1, USER_BOTTOM", "li t1, USER_TOP - 8"):

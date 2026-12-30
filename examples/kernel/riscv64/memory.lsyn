@@ -1,7 +1,10 @@
 from std import sv39
 
 # Each task owns three consecutive pages. Both share the same 2 MiB VA window.
-function descriptors(root: UInt[64], code: UInt[64], data: UInt[64], stack: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64]):
+function descriptors(bottom: UInt[64], top: UInt[64], root: UInt[64], code: UInt[64], data: UInt[64], stack: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64]):
+    # Validate the immutable stack window once before publishing its tables.
+    if top <= bottom or (top & 4095) != 0 or not sv39.fits_leaf(bottom, (top - bottom) >> 12):
+        return (0, 0, 0, 0, 0, 0)
     if (root >> 56) != 0:
         return (0, 0, 0, 0, 0, 0)
     val satp = sv39.root(root).value_or(0)
@@ -12,6 +15,7 @@ function descriptors(root: UInt[64], code: UInt[64], data: UInt[64], stack: UInt
     val stack_page = sv39.user_page(stack, true).value_or(0)
     return (satp, middle, leaf, text, constants, stack_page)
 
+# The trusted base comes from the window checked by descriptors.
 # Return a physical source address or zero. The only possible frames are
 # the consecutive 16 pages reserved for this task, never physical page zero.
 function write_source(base: UInt[64], physical: UInt[64], address: UInt[64], count: UInt[64], first: UInt[64], last: UInt[64]) -> UInt[64]:

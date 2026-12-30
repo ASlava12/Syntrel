@@ -19,6 +19,9 @@ pool_limit:
 # Both tasks use the same virtual stack and unmapped adjacent pages.
 .equ USER_BOTTOM, 0x801e0000
 .equ USER_TOP, 0x801f0000
+.if USER_TOP - USER_BOTTOM != 65536
+.error "write_source requires a 64 KiB stack window"
+.endif
     .ifndef ELF_TASKS
 .section .tables,"aw",@nobits
 .balign 4096

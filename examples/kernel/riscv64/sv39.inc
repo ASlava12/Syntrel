@@ -1,14 +1,22 @@
 # 96-byte caller frame: root/code/data/stack addresses, six descriptors,
 # step count and saved ra. a7 is the trusted stack floor. s1: root -> leaf.
 .macro prepare_descriptors
+    # Prepend the virtual bounds to the four physical addresses. Preserve
+    # the caller's result offsets and 16-byte stack alignment.
+    addi sp, sp, -16
+    li t0, USER_BOTTOM
+    sd t0, 0(sp)
+    li t0, USER_TOP
+    sd t0, 8(sp)
     mv a0, sp
-    li a1, 32
-    addi a2, sp, 32
+    li a1, 48
+    addi a2, sp, 48
     li a3, 48
     li a4, 65536
     li a5, 16
-    addi a6, sp, 80
+    addi a6, sp, 96
     call syntrel_entry_stack_as_descriptors
+    addi sp, sp, 16
     bnez a0, protection_failed
     .irp offset,32,40,48,56,64,72
     ld t0, \offset(sp)
