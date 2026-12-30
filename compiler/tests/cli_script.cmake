@@ -444,6 +444,15 @@ foreach(mode run jit)
     run(0 "Option[Option[Int]].Some(value = Option[Int].None)\n" "^$" "${CLI}" "${mode}" "${src}" inferred_nested)
 endforeach()
 
+file(APPEND "${src}" [=[
+function inferred_checked() -> Result[Box[Option[Int]], ConstructionError]:
+    val make = x => Box.try_create(x)
+    return make(None)
+]=])
+foreach(mode run jit)
+    run(0 "Result[root::Box[Option[Int]], ConstructionError].Ok(value = root::Box[Option[Int]](value = Option[Int].None))\n" "^$" "${CLI}" "${mode}" "${src}" inferred_checked)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

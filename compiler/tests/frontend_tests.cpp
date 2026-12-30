@@ -5001,6 +5001,65 @@ function outer(n: Text) -> Int:
         interpret(m,"capture",{integer("42")}).str()=="42","match arm propagates callback effect");
 }
 
+void checked_constructor_inputs() {
+    auto m=compile(R"LANG(struct Box[T]:
+    value: T
+function answer() -> Result[Box[Option[Int]], ConstructionError]:
+    val make = x => Box.try_create(x)
+    return make(None)
+struct Window[T]:
+    start: Int
+    end: Int
+    payload: T
+    invariant start <= end
+function invalid() -> Result[Window[Option[Int]], ConstructionError]:
+    val build = x => Window.try_create(end = 1, start = 2, payload = x)
+    return build(None)
+function explicit() -> Result[Box[Option[Bool]], ConstructionError]:
+    val make = x => Box::[Option[Bool]].try_create(x)
+    return None |> make
+function tick(inout count: Int) -> Int:
+    count += 1
+    return 42
+function once() -> (Result[Box[Int], ConstructionError], Int):
+    var calls = 0
+    val wrap = x => Box.try_create(x)
+    return (wrap(tick(inout calls)), calls)
+)LANG");
+    check(interpret(m,"answer").str()==
+        "Result[Box[Option[Int]], ConstructionError].Ok(value = Box[Option[Int]](value = Option[Int].None))",
+        "checked constructor inference for answer");
+    check(interpret(m,"explicit").str()==
+        "Result[Box[Option[Bool]], ConstructionError].Ok(value = Box[Option[Bool]](value = Option[Bool].None))",
+        "checked constructor inference for explicit");
+    check(interpret(m,"invalid").str()==
+        "Result[Window[Option[Int]], ConstructionError].Err(error = ConstructionError.InvariantViolation)",
+        "checked constructor inference for invalid");
+    check(interpret(m,"once").str()==
+        "(Result[Box[Int], ConstructionError].Ok(value = Box[Int](value = 42)), 1)",
+        "checked constructor inference for once");
+    rejects("E_INFER",[]{compile(R"LANG(struct Box[T]:
+    value: T
+function answer() -> Result[Box[Option[Int]], Bool]:
+    val make = x => Box.try_create(x)
+    return make(None)
+)LANG");});
+    rejects("E_INFER",[]{compile(R"LANG(struct Other[T]:
+    value: T
+struct Box[T]:
+    value: T
+function answer() -> Result[Other[Option[Int]], ConstructionError]:
+    val make = x => Box.try_create(x)
+    return make(None)
+)LANG");});
+    rejects("E_MUST_USE",[]{compile(R"LANG(struct Box[T]:
+    value: T
+function bad():
+    val make = x => Box.try_create(x)
+    val saved: Result[Box[Option[Int]], ConstructionError] = make(None)
+)LANG");});
+}
+
 void returned_constructor_inputs() {
     auto m=compile(R"LANG(struct Pair[A, B]:
     left: A
@@ -6678,7 +6737,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); returned_constructor_inputs(); returned_collection_inputs(); returned_product_inputs(); returned_parameter_inputs(); variant_lambda_inputs(); constructor_lambda_inputs(); struct_binding_inputs(); tuple_binding_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); checked_constructor_inputs(); returned_constructor_inputs(); returned_collection_inputs(); returned_product_inputs(); returned_parameter_inputs(); variant_lambda_inputs(); constructor_lambda_inputs(); struct_binding_inputs(); tuple_binding_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

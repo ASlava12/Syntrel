@@ -785,6 +785,25 @@ assert answer() == Ok(None)
 Замените вызов на `wrap(Some(42))` и проверьте
 `assert answer() == Ok(Some(42))`. Тело лямбды менять не нужно.
 
+### Как проверить значение при создании
+
+`try_create` возвращает `Result`. В этом примере заголовок функции
+подсказывает компилятору, что в коробке лежит `Option[Int]`.
+
+```syntrel
+struct Box[T]:
+    value: T
+
+function answer() -> Result[Box[Option[Int]], ConstructionError]:
+    val make = x => Box.try_create(x)
+    return make(None)
+
+assert answer() == Ok(Box::[Option[Int]](None))
+```
+
+Параметр `x` получает тип поля `value`. Замените оба `None` на
+`Some(42)` и запустите пример ещё раз.
+
 ### Как сохранить функцию между командами
 
 Лямбда запоминает значения из своего окружения. В новом сеансе REPL введите по одной строке.

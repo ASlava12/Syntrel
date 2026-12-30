@@ -6381,7 +6381,7 @@ private:
     // Bind only the function's own parameters. Method owners are already
     // resolved, and explicit constructor specializations still name a full type.
     bool bind_type_prefix(const Expr& input,const Signature& sig,std::vector<InferenceSlot>& inferred) {
-        const auto& types=sig.variant && !input.owner_specialization.empty()?
+        const auto& types=(sig.variant || sig.fallible_constructor) && !input.owner_specialization.empty()?
                           input.owner_specialization:input.specialization;
         const auto supplied=types.size();
         if (!supplied) return !inferred.empty();
@@ -10831,16 +10831,22 @@ private:
     std::vector<const Type*> returned_fields(const Expr& call,const Type& result) {
         if (!result.is_sum() && result.kind!=TypeKind::Struct && !result.is_distinct()) return {};
         auto found=callable(visible_callee(call),&result,call.span);
-        if (found==signatures_.end() || !found->second.constructor || found->second.fallible_constructor)
+        if (found==signatures_.end() || !found->second.constructor ||
+            (!call.specialization.empty() && !call.owner_specialization.empty()))
             return {};
         const auto& sig=hint_signature(found->first,found->second,call.span);
-        if (sig.result.kind!=result.kind || sig.result.nominal!=result.nominal ||
-            (sig.variant && *sig.variant>=result.elements.size())) return {};
+        // A checked constructor forwards fields only into the success payload.
+        if (sig.fallible_constructor && (!result.is_result() || result.type_arguments.size()!=2 ||
+            result.type_arguments[1]!=sig.result.type_arguments.at(1))) return {};
+        const auto& owner=sig.fallible_constructor?result.type_arguments[0]:result;
+        const auto& schema=sig.fallible_constructor?sig.result.type_arguments.at(0):sig.result;
+        if (schema.kind!=owner.kind || schema.nominal!=owner.nominal ||
+            (sig.variant && *sig.variant>=owner.elements.size())) return {};
         const auto& args=call.owner_specialization.empty()?call.specialization:call.owner_specialization;
-        if (!args.empty() && args.values()!=result.type_arguments) return {};
+        if (!args.empty() && args.values()!=owner.type_arguments) return {};
         std::vector<std::size_t> positions;
         if (!hint_positions(call,sig,positions)) return {};
-        const auto& fields=sig.variant?result.elements[*sig.variant].elements:result.elements;
+        const auto& fields=sig.variant?owner.elements[*sig.variant].elements:owner.elements;
         std::vector<const Type*> types;
         for (auto pos:positions) {
             if (pos>=fields.size()) return {};
@@ -10859,8 +10865,8 @@ private:
         std::map<std::size_t,std::vector<std::size_t>> leaves;
 
         bool constructor{};
-        template<class Visible>
-        void index(const Expr& lambda,Visible visible) {
+        template<class Normalize>
+        void index(const Expr& lambda,Normalize normalize) {
             if (lambda.args.size()!=1) return;
             std::map<std::string_view,std::size_t> names;
             for (std::size_t i=0;i<lambda.lambda_parameters.size();++i) {
@@ -10875,14 +10881,16 @@ private:
                         !lambda.lambda_parameters[it->second].annotation) leaves[it->second].push_back(i);
                 } else if (value.kind==ExprKind::Tuple || value.kind==ExprKind::Record ||
                            value.kind==ExprKind::List || value.kind==ExprKind::Array ||
-                           value.kind==ExprKind::Call) {
-                    if (value.kind==ExprKind::Call) {
-                        auto root=value.name.substr(0,value.name.find('.'));
-                        if (names.contains(root) || !visible(value,root)) continue;
+                           value.kind==ExprKind::Call || value.kind==ExprKind::MemberCall) {
+                    const bool member=value.kind==ExprKind::MemberCall;
+                    if (member || value.kind==ExprKind::Call) {
+                        auto* call=normalize(value,names);
+                        if (!call) continue;
+                        steps[i].value=call;
                         constructor=true;
                     }
-                    for (std::size_t j=0;j<value.args.size();++j)
-                        steps.push_back({&value.args[j],i,j});
+                    for (std::size_t j=member;j<value.args.size();++j)
+                        steps.push_back({&value.args[j],i,j-member});
                 }
             }
         }
@@ -11129,34 +11137,39 @@ private:
             return kind==ExprKind::Tuple || kind==ExprKind::Record ||
                    kind==ExprKind::List || kind==ExprKind::Array;
         }
-        // The parser represents m.Enum.Tag(...) as a member call. Keep
+        // The parser represents m.Enum.Tag(...) and m.Type.try_create(...) as member calls. Keep
         // just the call header for argument ordering and diagnostics. All
         // value evidence still comes from the original expressions.
-        std::map<const Expr*,Expr> module_variants;
+        std::map<const Expr*,Expr> module_constructors;
+        template<class Shadowed>
+        const Expr* module_constructor(const Expr& input,Shadowed shadowed) {
+            if (input.args.empty()) return nullptr;
+            const auto& base=input.args.front();
+            auto path=resolver.namespace_path(base);
+            if (!path || !path->first_member || shadowed(path->name.substr(0,path->name.find('.'))))
+                return nullptr;
+            auto spelling=path->name+"."+input.name;
+            auto key=resolver.visible_name(spelling,*path->first_member);
+            auto it=resolver.signatures_.find(key);
+            if (it==resolver.signatures_.end() || (!it->second.variant && !it->second.fallible_constructor)) return nullptr;
+            Expr header{ExprKind::Call,{},std::move(spelling),{},input.span};
+            header.module_member_begin=path->first_member->begin;
+            header.specialization=input.specialization;
+            header.owner_specialization=base.specialization;
+            if (!input.labels.empty()) header.labels.assign(input.labels.begin()+1,input.labels.end());
+            if (!input.label_spans.empty()) header.label_spans.assign(input.label_spans.begin()+1,input.label_spans.end());
+            for (std::size_t i=1;i<input.args.size();++i)
+                header.args.push_back({input.args[i].kind,{},{},{},input.args[i].span});
+            return &module_constructors.emplace(&input,std::move(header)).first->second;
+        }
         void callbacks(const Expr& input,const Expr* pipe) {
             if (calls.empty()) return;
             const bool member=input.kind==ExprKind::MemberCall;
-            if (member) {
-                if (input.args.empty()) return;
-                const auto& base=input.args.front();
-                auto path=resolver.namespace_path(base);
-                if (!path || !path->first_member || lookup(path->name.substr(0,path->name.find('.'))).depth)
-                    return;
-                auto spelling=path->name+"."+input.name;
-                auto key=resolver.visible_name(spelling,*path->first_member);
-                auto it=resolver.signatures_.find(key);
-                if (it==resolver.signatures_.end() || !it->second.variant) return;
-                Expr header{ExprKind::Call,{},std::move(spelling),{},input.span};
-                header.module_member_begin=path->first_member->begin;
-                header.specialization=input.specialization;
-                header.owner_specialization=base.specialization;
-                if (!input.labels.empty()) header.labels.assign(input.labels.begin()+1,input.labels.end());
-                if (!input.label_spans.empty()) header.label_spans.assign(input.label_spans.begin()+1,input.label_spans.end());
-                for (std::size_t i=1;i<input.args.size();++i)
-                    header.args.push_back({input.args[i].kind,{},{},{},input.args[i].span});
-                module_variants.emplace(&input,std::move(header));
-            }
-            const auto& call=member?module_variants.at(&input):input;
+            const auto* header=member?module_constructor(input,[&](const auto& root) {
+                return lookup(root).depth;
+            }):&input;
+            if (!header) return;
+            const auto& call=*header;
             const bool literal=aggregate(call.kind);
             auto root=std::string_view(call.name).substr(0,call.name.find('.'));
             auto target=literal?Binding{}:lookup(root);
@@ -11342,8 +11355,8 @@ private:
                 return nullptr;
             };
             const auto& stage=hint_stage(value);
-            auto member=stage.kind==ExprKind::MemberCall?module_variants.find(&stage):module_variants.end();
-            const auto& call=member==module_variants.end()?stage:member->second;
+            auto member=stage.kind==ExprKind::MemberCall?module_constructors.find(&stage):module_constructors.end();
+            const auto& call=member==module_constructors.end()?stage:member->second;
             // A cached initializer always describes the binding itself.
             // Project the result only at a call, including a pipeline stage.
             auto use=[&](const Type& type) -> const Expr* {
@@ -11439,7 +11452,7 @@ private:
                         auto i=frame.next++;
                         const auto& pattern=sig.parameters[frame.positions.empty()?i:frame.positions[i]];
                         if (!symbolic(pattern)) continue;
-                        const auto& arg=hint_argument(value,i+(member!=module_variants.end()));
+                        const auto& arg=hint_argument(value,i+(member!=module_constructors.end()));
                         if (frame.defaults!=(integer_expression_shape(arg) || float_literal_shape(arg) ||
                             (aggregate(arg.kind) && numeric_context(arg)))) continue;
                         std::size_t nodes=0;
@@ -11644,12 +11657,16 @@ private:
                     Origin origin;
                     if (needs_lambda_inputs(stmt)) {
                         origin={&stmt.expressions.front(),&calls[&stmt],path.size()+1};
-                        origin.uses->returned.index(*origin.lambda,[&](const Expr& call,const std::string& root) {
-                            if (lookup(root).depth || resolver.bindings_.contains(root) ||
-                                resolver.signatures_.contains(constant_key(root))) return false;
+                        origin.uses->returned.index(*origin.lambda,[&](const Expr& call,const auto& names) -> const Expr* {
+                            auto shadowed=[&](const std::string& root) {
+                                return names.contains(root) || lookup(root).depth || resolver.bindings_.contains(root) ||
+                                       resolver.signatures_.contains(constant_key(root));
+                            };
+                            if (call.kind==ExprKind::MemberCall) return module_constructor(call,shadowed);
+                            if (shadowed(call.name.substr(0,call.name.find('.')))) return nullptr;
                             auto it=resolver.signatures_.find(resolver.visible_callee(call));
                             // A short variant can be ambiguous until its owner is known.
-                            return it==resolver.signatures_.end() || it->second.constructor;
+                            return it==resolver.signatures_.end() || it->second.constructor?&call:nullptr;
                         });
                     } else if (stmt.kind==StmtKind::Val && !stmt.annotation && stmt.expressions.size()==1 &&
                              stmt.expressions.front().kind==ExprKind::Name)
@@ -11777,7 +11794,8 @@ private:
             (namespaces_ || (expected && expected->is_sum())))
             found=callable(name,expected,call.span);
         if (!call.owner_specialization.empty() &&
-            (found==signatures_.end() || !found->second.variant || !call.specialization.empty()))
+            (found==signatures_.end() || (!found->second.variant && !found->second.fallible_constructor) ||
+             !call.specialization.empty()))
             return signatures_.end();
         return found;
     }

@@ -199,6 +199,11 @@ public function checked(n: Int) -> Result[Counter]:
     if n < 0:
         return Err(false)
     return Ok(create(n))
+public struct Package[T]:
+    item: T
+public enum Flag[T]:
+    Yes(value: T)
+    No
 ]=])
 file(WRITE "${numbers}" "${counter}")
 file(WRITE "${root}" [=[import math.numbers
@@ -212,6 +217,22 @@ function projected() -> Int:
     val numbers.Counter(step = offset, *_) = numbers.create(42)
     val inc = x => x + offset
     return double(inc(19))
+function packaged() -> Result[numbers.Package[Option[Int]], ConstructionError]:
+    val make = x => numbers.Package.try_create(x)
+    return make(None)
+function flagged() -> numbers.Flag[Option[Int]]:
+    val make = x => numbers.Flag.Yes(x)
+    return make(None)
+function nested_package() -> Result[numbers.Package[numbers.Flag[Option[Int]]], ConstructionError]:
+    val make = x => numbers.Package.try_create(item = numbers.Flag.Yes(x))
+    return make(None)
+function explicit_package() -> Result[numbers.Package[UInt[8]], ConstructionError]:
+    val id = x => x
+    return id(numbers.Package::[UInt[8]].try_create(42))
+assert packaged() == Ok(numbers.Package::[Option[Int]](None))
+assert flagged() == numbers.Flag::[Option[Int]].Yes(None)
+assert nested_package() == Ok(numbers.Package(flagged()))
+assert explicit_package() == Ok(numbers.Package::[UInt[8]](42))
 assert projected() == 42
 ]=])
 foreach(mode start start-jit)
@@ -238,6 +259,24 @@ function forbidden() -> numbers.Counter:
 execute_process(COMMAND "${CLI}" check "${root}" RESULT_VARIABLE status ERROR_VARIABLE error)
 if(NOT status STREQUAL "1" OR NOT error MATCHES "E_VISIBILITY.*entries" OR error MATCHES "Entry")
     fail("private constructor input exposed a type or passed checking: ${error}")
+endif()
+file(WRITE "${root}" [=[import math.numbers
+function forbidden() -> Result[numbers.Counter, ConstructionError]:
+    val create = x => numbers.Counter.try_create(entries = x)
+    return create([])
+]=])
+execute_process(COMMAND "${CLI}" check "${root}" RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status STREQUAL "1" OR NOT error MATCHES "E_VISIBILITY.*entries" OR error MATCHES "Entry")
+    fail("checked constructor exposed a private field type or passed checking: ${error}")
+endif()
+file(WRITE "${root}" [=[import math.numbers
+function shadowed() -> Result[numbers.Package[Option[Int]], ConstructionError]:
+    val make = numbers => numbers.Package.try_create(numbers)
+    return make(None)
+]=])
+execute_process(COMMAND "${CLI}" check "${root}" RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status STREQUAL "1" OR NOT error MATCHES "E_INFER.*numbers")
+    fail("shadowed module used for constructor inference: ${error}")
 endif()
 foreach(code "val x = numbers.create(1).entries"
              "var c = numbers.create(1)\nc.entries = []"
