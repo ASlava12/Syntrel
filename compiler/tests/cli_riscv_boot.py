@@ -25,7 +25,7 @@ with tempfile.TemporaryDirectory() as work:
         "-filetype=obj", src / "start.S", "-o", start)
 
     def boot(source, status, uart):
-        report = run(cli, "emit-object", source, "frame", page, "riscv64-none", "--report")
+        report = run(cli, "emit-object", source, "boot", page, "riscv64-virt", "--report")
         assert b"entry\tsyntrel_entry\n" in report and b"undefined" not in report and b"runtime" not in report
         run("ld.lld", "-m", "elf64lriscv", "--no-relax", "--no-undefined", "-static",
             "-T", src / "virt.ld", start, page, "-o", image)
@@ -36,7 +36,12 @@ with tempfile.TemporaryDirectory() as work:
         assert (p.returncode, p.stdout) == (status, uart), p
 
     boot(src / "pages.lsyn", 0, b"S\n")
-    for expression, uart in [("address >> 13", b"!"), ("address << 63", b"E")]:
+    original = (src / "pages.lsyn").read_text()
+    for expression, status, uart in [
+        ("address >> 13", 1, b")\n"),  # wrong page, valid byte
+        ("address >> 4", 1, b""),     # out of range, no partial write
+        ("address << 63", 2, b""),    # checked arithmetic failure
+    ]:
         bad = root / "bad.lsyn"
-        bad.write_text("function frame(address: UInt[64]) -> UInt[64]:\n    return " + expression + "\n")
-        boot(bad, 1, uart)
+        bad.write_text(original.replace("address >> 12", expression))
+        boot(bad, status, uart)

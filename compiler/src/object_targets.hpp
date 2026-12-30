@@ -11,6 +11,10 @@ struct Target {
 // Baselines for the packed ABI. The host application's deployment target
 // must match or exceed the object minimum, including the simulator variant.
 inline constexpr std::string_view bare_riscv="riscv64-unknown-none-elf";
+inline constexpr std::string_view virt_riscv="riscv64-virt-none-elf";
+inline bool freestanding(std::string_view triple) {
+    return triple==bare_riscv || triple==virt_riscv;
+}
 inline constexpr Target targets[] = {
 #ifdef SYNTREL_LLVM_WEBASSEMBLY
     {"js-wasm", "wasm32-unknown-unknown"},
@@ -42,6 +46,7 @@ inline constexpr Target targets[] = {
 #endif
 #ifdef SYNTREL_LLVM_RISCV
     {"riscv64-none", bare_riscv},
+    {"riscv64-virt", virt_riscv},
     {"linux-riscv64", "riscv64-unknown-linux-gnu"},
 #endif
 #ifdef SYNTREL_LLVM_LOONGARCH

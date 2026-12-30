@@ -1,0 +1,21 @@
+module std.riscv_virt
+
+# Only these two private operations touch registers on the virt board.
+function line_status() -> UInt[8]:
+    effects [io]
+    return uart_status()
+
+function transmit(value: UInt[8]) -> Unit:
+    effects [io]
+    return uart_write(value)
+
+# Return false without writing when the transmit register stays busy.
+public function put_byte(value: UInt[8]) -> Bool:
+    effects [io]
+    var remaining: UInt[16] = 256
+    while remaining > 0:
+        if (line_status() & 32) != 0:
+            transmit(value)
+            return true
+        remaining -= 1
+    return false

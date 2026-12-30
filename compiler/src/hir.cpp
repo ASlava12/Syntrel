@@ -9152,6 +9152,17 @@ private:
             return chain(input,nesting,expected,origin);
         }
         if (!input.steps.empty()) fail("E_HIR","unexpected operator sequence",s);
+        if (input.kind==ExprKind::VirtUartStatus || input.kind==ExprKind::VirtUartWrite) {
+            const bool read=input.kind==ExprKind::VirtUartStatus;
+            arity(read?0:1);
+            const auto byte=Type::natural(8);
+            if (!read) {
+                out.args.push_back(expr(input.args[0],nesting+1,&byte));
+                expect(out.args.back().type,byte,out.args.back().span);
+            }
+            out.type=read?byte:Type::unit();
+            return out;
+        }
         if (input.kind==ExprKind::Tcp || input.kind==ExprKind::TcpClient) {
             if (input.kind==ExprKind::TcpClient) arity(3);
             const bool blocks=input.args.size()==6;

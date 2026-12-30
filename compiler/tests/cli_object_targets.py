@@ -121,9 +121,9 @@ if "linux-ppc64" in extra:
     bsd.add("openbsd-ppc64")
     big_endian.add("openbsd-ppc64")
     elf["openbsd-ppc64"] = (21, 2)
-bare = {"riscv64-none"} if "linux-riscv64" in extra else set()
+bare = {"riscv64-none", "riscv64-virt"} if "linux-riscv64" in extra else set()
 if bare:
-    elf["riscv64-none"] = (243, 1)  # RVC with soft-float LP64
+    elf["riscv64-virt"] = elf["riscv64-none"] = (243, 1)  # RVC with soft-float LP64
     bsd.add("openbsd-riscv64")
     elf["openbsd-riscv64"] = (243, 5)
 elf.update({name: (3, 0) for name in bsd if name.endswith("-386")})
@@ -190,6 +190,40 @@ function size(data: Bytes) -> UInt[64]:
         for bad in ("riscv32-unknown-none-elf", "riscv64-unknown-none-gnu"):
             run("emit-object", source, "add", obj, bad, fail=True)
             assert obj.read_bytes() == original
+
+        virt = "riscv64-virt"
+        board = source.parents[1] / "kernel/riscv64/pages.lsyn"
+        for target in (virt, targets[virt]):
+            rows = run("emit-object", board, "boot", obj, target, "--report").splitlines()
+            assert rows == ["target\triscv64-virt-none-elf", "entry\tsyntrel_entry",
+                            f"object_bytes\t{obj.stat().st_size}"], rows
+            data = obj.read_bytes()
+            check_header(virt, data)
+            # fence iorw, iorw (0x0ff0000f) on each side of both MMIO operations.
+            assert data.count(struct.pack("<I", 0x0ff0000f)) >= 4
+        original = obj.read_bytes()
+        for target in (name, targets[name], "linux-riscv64", "linux-x64"):
+            error = run("emit-object", board, "boot", obj, target, fail=True)
+            assert "requires riscv64-virt" in error and obj.read_bytes() == original
+        for mode in ("jit", "run"):
+            assert "requires riscv64-virt" in run(mode, board, "boot", "339968", fail=True)
+        for fn in ("page", "real", "size"):
+            assert "cannot use runtime" in run("emit-object", cases, fn, obj, virt, fail=True)
+            assert obj.read_bytes() == original
+        # The pure calculation remains portable even with the driver in the file.
+        run("emit-object", board, "frame", obj, name)
+        for text, code in [
+            (board.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
+            ("from std import riscv_virt\nfunction f() -> UInt[8]:\n"
+             "    requires riscv_virt.put_byte(1)\n    return 0\n", b"E_EFFECT"),
+            ("from std import riscv_virt\nfunction f() -> UInt[8]:\n    return riscv_virt.line_status()\n",
+             b"E_VISIBILITY"),
+            ("from std import riscv_virt\nfunction f() -> Unit:\n    return riscv_virt.transmit(65)\n",
+             b"E_VISIBILITY"),
+        ]:
+            cases.write_text(text)
+            p = subprocess.run([sys.argv[1], "check", cases], capture_output=True)
+            assert p.returncode and code in p.stderr, p
 
     fixture = Path(d) / "sample.lsyn"
     fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")

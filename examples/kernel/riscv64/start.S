@@ -20,7 +20,7 @@ _start:
     li a1, 8
     addi a2, sp, 8
     li a3, 8
-    li a4, 1024
+    li a4, 65536
     li a5, 16
     addi a6, sp, 16
     call syntrel_entry
@@ -28,32 +28,18 @@ _start:
     ld a0, 8(sp)
     li t0, 83
     bne a0, t0, fail
-    call putc
-    li a0, 10
-    call putc
     li t0, 0x5555
     j finish
 error:
-    li a0, 69
-    j report
+    li t0, 0x23333
+    j finish
 fail:
-    li a0, 33
-report:
-    call putc
     li t0, 0x13333
 finish:
-    # SiFive test device, pass or fail with status 1.
+    # SiFive test device, 0 success, 1 unexpected value, 2 Syntrel error.
     li t1, 0x100000
     fence iorw, iorw
     sw t0, 0(t1)
 3:  wfi
     j 3b
-
-putc:
-    li t1, 0x10000000
-4:  lbu t2, 5(t1)
-    andi t2, t2, 32
-    beqz t2, 4b
-    sb a0, 0(t1)
-    ret
     .option pop

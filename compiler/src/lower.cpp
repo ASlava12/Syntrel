@@ -224,6 +224,8 @@ public:
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform console I/O",expression.span);
             if (expression.kind==ExprKind::TaskScope)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot suspend for tasks",expression.span);
+            if (expression.kind==ExprKind::VirtUartStatus || expression.kind==ExprKind::VirtUartWrite)
+                throw Diagnostic("E_EFFECT","requires/ensures cannot perform device I/O",expression.span);
             if (expression.kind==ExprKind::Tcp || expression.kind==ExprKind::TcpClient)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform network I/O",expression.span);
             if (expression.kind==ExprKind::FilesReadText || expression.kind==ExprKind::FilesReadBytes || expression.kind==ExprKind::FilesReadAt ||
@@ -430,6 +432,8 @@ private:
         case ExprKind::TryConvert: return Op::TryConvert;
         case ExprKind::TryConstruct: return Op::TryConstruct;
         case ExprKind::FindBytes: return Op::FindBytes;
+        case ExprKind::VirtUartStatus: return Op::VirtUartStatus;
+        case ExprKind::VirtUartWrite: return Op::VirtUartWrite;
         case ExprKind::Tcp: return Op::Tcp;
         case ExprKind::TcpClient: return Op::TcpClient;
         case ExprKind::RFindBytes: return Op::RFindBytes;

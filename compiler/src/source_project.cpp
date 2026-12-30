@@ -257,6 +257,16 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
             if (dependency) packages->verify_source(*dependency,it->second);
             unit=frontend::parse_source_unit(it->second,file,limits);
         }
+        if (contents && file=="<std.riscv_virt>") {
+            for (auto& def:unit.program.functions) if (def.name=="line_status" || def.name=="transmit") {
+                auto& call=def.body.at(0).expressions.at(0);
+                const bool read=def.name=="line_status";
+                if (call.kind!=hir::ExprKind::Call || call.name!=(read?"uart_status":"uart_write"))
+                    throw Diagnostic("E_HIR","invalid std.riscv_virt primitive",def.span);
+                call.kind=read?hir::ExprKind::VirtUartStatus:hir::ExprKind::VirtUartWrite;
+                call.name.clear();
+            }
+        }
         if (contents && file=="<std.net>") {
             for (auto& def:unit.program.functions) if (def.name=="client_exchange" || def.name=="exchange" || def.name=="exchange_pair" || def.name=="exchange_blocks" || def.name=="exchange_range") {
                 auto& call=def.body.at(0).expressions.at(0);

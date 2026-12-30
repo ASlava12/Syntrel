@@ -1,3 +1,18 @@
+from std import riscv_virt
+
 # Page number for a 4 KiB page. The caller supplies the physical address.
 function frame(address: UInt[64]) -> UInt[64]:
     return address >> 12
+
+function boot(address: UInt[64]) -> UInt[64]:
+    effects [io]
+    val number = frame(address)
+    match number.try_as::[UInt[8]]():
+        case Ok(byte):
+            if not riscv_virt.put_byte(byte):
+                return 0
+        case Err(_):
+            return 0
+    if not riscv_virt.put_byte(10):
+        return 0
+    return number

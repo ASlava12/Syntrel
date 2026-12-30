@@ -26,6 +26,7 @@
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/SHA256.h>
 #include <llvm/IR/IRBuilder.h>
+#include <llvm/IR/InlineAsm.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/LegacyPassManager.h>
@@ -118,6 +119,7 @@ void initialize_targets() {
         LLVMInitializeRISCVTarget();
         LLVMInitializeRISCVTargetMC();
         LLVMInitializeRISCVAsmPrinter();
+        LLVMInitializeRISCVAsmParser();
 #endif
 #ifdef SYNTREL_LLVM_LOONGARCH
         LLVMInitializeLoongArchTargetInfo();
@@ -210,7 +212,7 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         default: break;
         }
     }
-    const bool bare=packed && triple.str()==objects::bare_riscv &&
+    const bool bare=packed && objects::freestanding(triple.str()) &&
         std::ranges::any_of(objects::targets,[&](auto t){return t.triple==triple.str();});
     if (!bare && !plan9 && !aix && !wasm && !systemElf && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows)))
@@ -1249,6 +1251,8 @@ class Generator {
             for (const auto& inst : f.blocks[n].instructions) {
                 check_width(inst.result.type,inst.span);
                 if (inst.literal && inst.literal->type.is_big_integer()) entry_.bigint_runtime=true;
+                if (is_virt_uart(inst.op) && module_.getTargetTriple().str()!=objects::virt_riscv)
+                    throw Diagnostic("E_TARGET","UART access requires riscv64-virt",inst.span);
                 if (inst.op==Op::TaskGroup) entry_.task_runtime=true;
                 if (inst.op==Op::StdinBegin && process_) entry_.blob_runtime=true;
                 if (inst.op==Op::ClosureCreate) entry_.list_runtime=true;
@@ -1260,12 +1264,13 @@ class Generator {
         }
     }
     void inventory() {
-        const bool bare=module_.getTargetTriple().str()==objects::bare_riscv;
+        const auto& target=module_.getTargetTriple().str();
+        const bool bare=objects::freestanding(target);
         for (std::size_t i=0;i<code_.discovered.size();++i) {
             const auto& fn=*code_.discovered[i];
             inventory(fn);
             if (bare) for (auto [needed,name]:objects::runtimes(entry_))
-                if (needed) throw Diagnostic("E_TARGET","riscv64-none cannot use runtime "+
+                if (needed) throw Diagnostic("E_TARGET",target+" cannot use runtime "+
                     std::string(name)+" via "+code_.path(i),fn.span);
         }
     }
@@ -3304,6 +3309,20 @@ class Generator {
                 llvm::Value* value=nullptr;
                 if (inst.op==Op::Constant)
                     value=literal(*inst.literal,error_site,location,f.result);
+                else if (is_virt_uart(inst.op)) {
+                    // QEMU virt NS16550A. No address or offset comes from the program.
+                    const bool read=inst.op==Op::VirtUartStatus;
+                    auto* address=llvm::ConstantExpr::getIntToPtr(b_.getInt64(read?0x10000005:0x10000000),ptr());
+                    auto* barrier=llvm::InlineAsm::get(llvm::FunctionType::get(b_.getVoidTy(),false),
+                        "fence iorw, iorw","~{memory}",true);
+                    b_.CreateCall(barrier);
+                    if (read) value=b_.CreateAlignedLoad(b_.getInt8Ty(),address,llvm::Align(1),true);
+                    else {
+                        b_.CreateAlignedStore(args.at(0),address,llvm::Align(1),true);
+                        value=zero(inst.result.type);
+                    }
+                    b_.CreateCall(barrier);
+                }
                 else if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
                     const auto& target=*code_.definitions.at(inst.callee);
                     value=b_.CreateInsertValue(zero(inst.result.type),target_function(inst.callee),{0});
@@ -4691,12 +4710,12 @@ std::vector<std::string> object_imports(const NativeObject& object) {
     llvm::StringRef bytes(reinterpret_cast<const char*>(object.object.data()),object.object.size());
     auto image=llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(bytes,"syntrel"));
     if (!image) codegen_error(llvm::toString(image.takeError()));
-    if (object.target==objects::bare_riscv) {
+    if (objects::freestanding(object.target)) {
         if (!llvm::isa<llvm::object::ELFObjectFileBase>(image->get()))
-            throw Diagnostic("E_TARGET","riscv64-none requires ELF");
+            throw Diagnostic("E_TARGET",object.target+" requires ELF");
         for (const auto& section:(*image)->sections())
             if (llvm::object::ELFSectionRef(section).getFlags() & llvm::ELF::SHF_TLS)
-                throw Diagnostic("E_TARGET","riscv64-none cannot use thread-local storage");
+                throw Diagnostic("E_TARGET",object.target+" cannot use thread-local storage");
     }
     std::vector<std::string> imports;
     for (const auto& symbol:(*image)->symbols()) {
@@ -4715,9 +4734,9 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
     auto generated=detail::prepare_native(module,entry,options,mode);
     auto bytes=object_bytes(generated);
     NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes)};
-    if (object.target==objects::bare_riscv) {
+    if (objects::freestanding(object.target)) {
         const auto imports=object_imports(object);
-        if (!imports.empty()) throw Diagnostic("E_TARGET","riscv64-none requires external symbol "+
+        if (!imports.empty()) throw Diagnostic("E_TARGET",object.target+" requires external symbol "+
             imports.front()+" in "+std::string(entry),module.function(entry).span);
     }
     return object;
