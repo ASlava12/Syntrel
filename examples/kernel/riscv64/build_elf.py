@@ -144,7 +144,8 @@ def verify_stack(fn, report):
     reserve = int(rows.get("stack_reserve_bytes", 0))
     frame = int(rows.get("stack_frame_bytes", 0))
     depth = int(rows.get("stack_machine_depth", 0))
-    if frame <= 0 or frame % 16 or depth <= 0 or reserve < (depth + 2) * frame:
+    peak = int(rows.get("stack_path_bytes", 0))
+    if frame <= 0 or frame % 16 or depth <= 0 or peak <= 0 or peak % 16 or reserve != peak + 2 * frame:
         raise ValueError(f"{fn}: unknown stack reserve")
     if reserve > KERNEL_STACK_BYTES:
         raise ValueError(f"{fn}: stack reserve {reserve} exceeds {KERNEL_STACK_BYTES} bytes")

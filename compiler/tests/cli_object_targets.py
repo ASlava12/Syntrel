@@ -234,7 +234,9 @@ function size(data: Bytes) -> UInt[64]:
             assert 0 < bound < 65536 and bound % 16 == 0
             reserve = int(meta["stack_reserve_bytes"])
             depth = int(meta["stack_machine_depth"])
-            assert depth >= 1 and reserve >= (depth + 2) * bound and reserve % bound == 0
+            peak = int(meta["stack_path_bytes"])
+            assert depth >= 1 and 0 < peak <= depth * bound and peak % 16 == 0
+            assert reserve == peak + 2 * bound
             data = obj.read_bytes()
             # Read the actual .lang_stack word, independently of the compiler report.
             shoff, = struct.unpack_from("<Q", data, 40)

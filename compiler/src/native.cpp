@@ -5041,20 +5041,29 @@ detail::PreparedNative prepare(const NativeGraph& code,const Function& root,cons
 // LLVM reports final stack sizes after prologue/epilogue insertion, including
 // register spills. A single bound covers direct and indirect calls alike.
 struct FrameSizes final : llvm::DiagnosticHandler {
-    uint64_t largest{};
+    detail::StackFrames measured;
+    bool collect_names{};
     bool handleDiagnostics(const llvm::DiagnosticInfo& info) override {
         if (auto* stack=llvm::dyn_cast<llvm::DiagnosticInfoStackSize>(&info)) {
-            largest=std::max(largest,stack->getStackSize());
+            measured.largest=std::max(measured.largest,stack->getStackSize());
+            if (collect_names) {
+                auto& size=measured.sizes[stack->getFunction().getName().str()];
+                size=std::max(size,stack->getStackSize());
+            }
             return true;
         }
         return false;
     }
 };
-void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size,uint64_t* machine_depth) {
+struct GuardedFrames {
+    detail::StackFrames frames;
+    detail::StackPath machine;
+};
+void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size,GuardedFrames* guarded) {
     auto image=llvm::object::ObjectFile::createObjectFile(
         llvm::MemoryBufferRef({bytes.data(),bytes.size()},"syntrel"));
     if (!image) codegen_error(llvm::toString(image.takeError()));
-    if (machine_depth) *machine_depth=detail::rv64::machine_depth(**image);
+    if (guarded) guarded->machine=detail::rv64::machine_path(**image,guarded->frames);
     for (auto section:(*image)->sections()) {
         auto name=section.getName();
         if (!name) codegen_error(llvm::toString(name.takeError()));
@@ -5073,14 +5082,15 @@ void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size,uint64_t
     codegen_error("missing stack window section");
 }
 std::vector<uint8_t> object_bytes(detail::PreparedNative& generated,uint64_t* unit_size=nullptr,
-                                  uint64_t other_frames=0,uint64_t* machine_depth=nullptr) {
-    const bool bare_stack=machine_depth!=nullptr;
+                                  uint64_t other_frames=0,GuardedFrames* guarded=nullptr) {
+    const bool bare_stack=guarded!=nullptr;
     auto* window=generated.module->getNamedGlobal("lang.stack.window");
     bool projection=window && window->hasInitializer();
     FrameSizes* frames=nullptr;
     if (projection || unit_size || bare_stack) {
         auto handler=std::make_unique<FrameSizes>();
         frames=handler.get();
+        frames->collect_names=bare_stack;
         generated.context->setDiagnosticHandler(std::move(handler));
         for (auto& f:*generated.module) if (!f.isDeclaration()) f.addFnAttr("warn-stack-size","0");
     }
@@ -5090,12 +5100,14 @@ std::vector<uint8_t> object_bytes(detail::PreparedNative& generated,uint64_t* un
     if (generated.target->addPassesToEmitFile(passes,out,nullptr,llvm::CodeGenFileType::ObjectFile,false))
         codegen_error("target does not support object emission");
     passes.run(*generated.module);
-    if (unit_size) *unit_size=frames->largest;
+    const auto largest=frames?frames->measured.largest:0;
+    if (unit_size) *unit_size=largest;
+    if (guarded) guarded->frames=std::move(frames->measured);
     if (projection || bare_stack) {
         // Both the host query and the out-of-line RV64 root need a non-leaf wrapper.
-        if (!frames->largest) codegen_error("target did not report native stack frame sizes");
-        if (bare_stack && frames->largest%16) codegen_error("unaligned RV64 frame bound");
-        fill_stack_window(bytes,std::max(other_frames,frames->largest),machine_depth);
+        if (!largest) codegen_error("target did not report native stack frame sizes");
+        if (bare_stack && largest%16) codegen_error("unaligned RV64 frame bound");
+        fill_stack_window(bytes,std::max(other_frames,largest),guarded);
     }
     return {bytes.begin(),bytes.end()};
 }
@@ -5381,20 +5393,26 @@ static void bare_stack_entry(llvm::Module& module,const std::string& symbol) {
     .option pop
 )" + ".size "+symbol+", .-"+symbol+"\n");
 }
-// Count live frames after inlining, starting at the packed wrapper.
-static uint64_t guarded_stack_depth(const llvm::Module& module) {
-    return detail::stack_depth<const llvm::Function*>(module.getFunction("lang.stack.body"),
-        [](const llvm::Function* fn,auto& out) {
-            for (const auto& block:*fn) for (const auto& inst:block) {
-                const auto* call=llvm::dyn_cast<llvm::CallBase>(&inst);
-                if (!call || call->isInlineAsm()) continue;
-                auto* target=call->getCalledFunction();
-                if (target && target->isIntrinsic()) continue;
-                if (!target || target->isDeclaration()) return false;
-                out.push_back(target);
-            }
-            return true;
-        });
+// Save names and edges after inlining, before code generation mutates IR.
+// A missing node denotes an unresolved call and poisons reachable paths.
+using StackCalls=std::unordered_map<std::string,std::vector<std::string>>;
+static StackCalls guarded_calls(const llvm::Module& module) {
+    StackCalls graph;
+    for (const auto& fn:module) {
+        if (fn.isDeclaration()) continue;
+        std::vector<std::string> calls;
+        bool resolved=true;
+        for (const auto& block:fn) for (const auto& inst:block) {
+            const auto* call=llvm::dyn_cast<llvm::CallBase>(&inst);
+            if (!call || call->isInlineAsm()) continue;
+            auto* target=call->getCalledFunction();
+            if (target && target->isIntrinsic()) continue;
+            if (!target || target->isDeclaration()) resolved=false;
+            else calls.push_back(target->getName().str());
+        }
+        if (resolved) graph.emplace(fn.getName().str(),std::move(calls));
+    }
+    return graph;
 }
 static NativeObject packed_object(const VerifiedModule& module,std::string_view entry,const NativeOptions& options,
                                   detail::ResultBuffer mode,std::string_view label={}) {
@@ -5418,15 +5436,28 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
         if (wrapper->getName()!=symbol) codegen_error("packed export symbol was changed");
     }
     uint64_t frame=0;
-    const auto ir_depth=bare_stack?guarded_stack_depth(*generated.module):0;
-    uint64_t machine_depth=0;
-    auto bytes=object_bytes(generated,bare_stack?&frame:nullptr,0,bare_stack?&machine_depth:nullptr);
+    auto graph=bare_stack?guarded_calls(*generated.module):StackCalls{};
+    GuardedFrames guarded;
+    auto bytes=object_bytes(generated,bare_stack?&frame:nullptr,0,bare_stack?&guarded:nullptr);
     NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes),
-                        std::move(symbol),frame,generated.removed_indices,0,machine_depth};
-    const auto depth=ir_depth && machine_depth?std::max(ir_depth,machine_depth):0;
-    // Keep two full frames free even for checks left behind by inlining.
-    if (depth && depth<=UINT64_MAX-2 && frame<=UINT64_MAX/(depth+2))
-        object.stack_reserve_bytes=(depth+2)*frame;
+                        std::move(symbol),frame,generated.removed_indices};
+    object.stack_machine_depth=guarded.machine.depth;
+    if (guarded.machine.depth) {
+        auto ir=detail::stack_path<std::string>("lang.stack.body",
+            [&](const std::string& fn,auto& out,uint64_t& size) {
+                auto it=graph.find(fn);
+                if (it==graph.end()) return false;
+                size=guarded.frames.size(fn);
+                out=std::move(it->second);
+                return true;
+            });
+        // Keep two full frames free even for checks left behind by inlining.
+        auto peak=std::max(ir.bytes,guarded.machine.bytes);
+        if (ir.depth && frame<=(UINT64_MAX-peak)/2) {
+            object.stack_path_bytes=peak;
+            object.stack_reserve_bytes=peak+2*frame;
+        }
+    }
     if (objects::freestanding(object.target)) {
         const auto imports=object_imports(object);
         if (!imports.empty()) throw Diagnostic("E_TARGET",object.target+" requires external symbol "+

@@ -38,10 +38,12 @@ with tempfile.TemporaryDirectory() as work:
         frame = int(rows[b"stack_frame_bytes"])
         assert frame > 0 and frame % 16 == 0
         if recursive:
-            assert b"stack_reserve_bytes" not in rows
+            assert b"stack_reserve_bytes" not in rows and b"stack_path_bytes" not in rows
         else:
             depth = int(rows[b"stack_machine_depth"])
-            assert depth >= 1 and int(rows[b"stack_reserve_bytes"]) >= (depth + 2) * frame
+            peak = int(rows[b"stack_path_bytes"])
+            assert depth >= 1 and peak > 0 and peak % 16 == 0
+            assert int(rows[b"stack_reserve_bytes"]) == peak + 2 * frame
         return frame, int(rows.get(b"stack_reserve_bytes", 0))
 
     def link(script=src / "virt.ld"):
@@ -173,9 +175,17 @@ parked_mask:
         return 0
     return data[index]
 """)
-    assemble(src / "start.S")
-    frame, _ = emit(slots, "boot", page)
+    def assemble_at_reserve(reserve):
+        site = "    la a7, stack_bottom\n    call syntrel_entry_stack"
+        assert template.count(site) == 1
+        injected.write_text(template.replace(site, f"    li a7, {reserve}\n    sub a7, sp, a7\n    call syntrel_entry_stack"))
+        assemble(injected)
+
+    frame, reserve = emit(slots, "boot", page)
     assert frame <= 1024, frame
+    # The small ABI wrapper should cost less than the array frame.
+    assert 3 * frame <= reserve < 4 * frame
+    assemble_at_reserve(reserve)
     link()
     execute(0, b"")
 
@@ -346,10 +356,8 @@ function boot(address: UInt[64]) -> UInt[64]:
     return pair(address >> 12) - 2
 """)
     frame, reserve = emit(nested, "boot", page)
-    assert 4 * frame <= reserve < 65536 - 32
-    injected.write_text(template.replace("    la a7, stack_bottom\n    call syntrel_entry_stack",
-                                         f"    li a7, {reserve}\n    sub a7, sp, a7\n    call syntrel_entry_stack"))
-    assemble(injected)
+    assert 2 * frame < reserve < 65536 - 32
+    assemble_at_reserve(reserve)
     link()
     execute(0, b"")
 

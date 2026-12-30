@@ -1872,9 +1872,12 @@ frames = re.findall(r"addi\s+sp,\s*sp,\s*-(\w+)", asm)
 limit = build_elf.KERNEL_STACK_BYTES
 assert 32 + sum(int(constants.get(x, x)) for x in frames) <= 16384 - limit
 frame_report = "stack_frame_bytes\t1024\n"
-stack_report = frame_report + "stack_machine_depth\t10\n"
+depth_report = frame_report + "stack_machine_depth\t12\n"
+stack_report = depth_report + "stack_path_bytes\t10240\n"
 assert build_elf.verify_stack("boot", stack_report + f"stack_reserve_bytes\t{limit}") == limit
 for report in [frame_report, frame_report + f"stack_reserve_bytes\t{limit}", stack_report,
+               depth_report + f"stack_reserve_bytes\t{limit}",
+               depth_report + f"stack_path_bytes\t10256\nstack_reserve_bytes\t{limit + 16}",
                stack_report + "stack_reserve_bytes\t0", stack_report + f"stack_reserve_bytes\t{limit - 16}",
                stack_report + f"stack_reserve_bytes\t{limit + 16}"]:
     try:

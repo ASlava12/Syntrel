@@ -4,26 +4,44 @@
 #include <llvm/Support/MathExtras.h>
 #include <algorithm>
 #include <cstdint>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
 namespace lang::detail {
-// Iterative postorder. An edge to an unfinished ancestor means recursion.
-// Zero also represents an edge we couldn't resolve.
+struct StackPath {
+    uint64_t depth{};
+    uint64_t bytes{};
+};
+struct StackFrames {
+    std::unordered_map<std::string,uint64_t> sizes;
+    uint64_t largest{};
+    uint64_t size(const std::string& name) const {
+        // LLVM may omit zero-sized frames. Never infer zero from silence.
+        auto it=sizes.find(name);
+        return it==sizes.end()?largest:it->second;
+    }
+};
+
+// Iterative postorder. The deepest path and the heaviest path can differ.
+// An unresolved edge, cycle or overflow invalidates the entire estimate.
 template<class Key,class Edges>
-uint64_t stack_depth(Key root,Edges edges) {
+StackPath stack_path(Key root,Edges edges) {
     struct Path {
         std::vector<Key> pending;
-        uint64_t depth=1;
+        uint64_t frame{};
+        StackPath peak{1,0};
     };
     std::unordered_map<Key,Path> paths;
     std::vector<Key> work{root};
     while (!work.empty()) {
         auto [it,fresh]=paths.try_emplace(work.back());
         auto& path=it->second;
-        if (fresh && !edges(work.back(),path.pending)) return 0;
+        if (fresh && !edges(work.back(),path.pending,path.frame)) return {};
         if (path.pending.empty()) {
-            if (work.size()==1) return path.depth;
+            if (path.frame>UINT64_MAX-path.peak.bytes) return {};
+            path.peak.bytes+=path.frame;
+            if (work.size()==1) return path.peak;
             work.pop_back();
             continue;
         }
@@ -33,11 +51,12 @@ uint64_t stack_depth(Key root,Edges edges) {
             work.push_back(child);
             continue;
         }
-        if (!found->second.pending.empty()) return 0;
-        path.depth=std::max(path.depth,found->second.depth+1);
+        if (!found->second.pending.empty()) return {};
+        path.peak.depth=std::max(path.peak.depth,found->second.peak.depth+1);
+        path.peak.bytes=std::max(path.peak.bytes,found->second.peak.bytes);
         path.pending.pop_back();
     }
-    return 0;
+    return {};
 }
 
 namespace rv64 {
@@ -100,13 +119,13 @@ inline bool calls(llvm::StringRef code,uint64_t start,std::vector<uint64_t>& out
     return true;
 }
 
-inline uint64_t machine_depth(const llvm::object::ObjectFile& file) {
+inline StackPath machine_path(const llvm::object::ObjectFile& file,const StackFrames& frames) {
     using namespace llvm::object;
-    if (!llvm::isa<ELFObjectFileBase>(file) || file.getArch()!=llvm::Triple::riscv64) return 0;
+    if (!llvm::isa<ELFObjectFileBase>(file) || file.getArch()!=llvm::Triple::riscv64) return {};
     auto text=file.section_end();
     for (auto it=file.section_begin();it!=file.section_end();++it) {
         if (it->isText() && it->getSize()) {
-            if (text!=file.section_end()) return 0;
+            if (text!=file.section_end()) return {};
             text=it;
         }
         // Only PC-relative data references may still need linker fixups.
@@ -114,31 +133,35 @@ inline uint64_t machine_depth(const llvm::object::ObjectFile& file) {
         case llvm::ELF::R_RISCV_PCREL_HI20:
         case llvm::ELF::R_RISCV_PCREL_LO12_I:
         case llvm::ELF::R_RISCV_PCREL_LO12_S: break;
-        default: return 0;
+        default: return {};
         }
     }
-    if (text==file.section_end()) return 0;
+    if (text==file.section_end()) return {};
     auto bytes=text->getContents();
-    if (!bytes) { llvm::consumeError(bytes.takeError()); return 0; }
-    std::unordered_map<uint64_t,llvm::StringRef> functions;
+    if (!bytes) { llvm::consumeError(bytes.takeError()); return {}; }
+    struct Function { llvm::StringRef code; uint64_t frame; };
+    std::unordered_map<uint64_t,Function> functions;
     uint64_t root=UINT64_MAX;
     for (auto symbol:file.symbols()) {
         ELFSymbolRef elf(symbol);
         if (elf.getELFType()!=llvm::ELF::STT_FUNC) continue;
         auto section=symbol.getSection();
-        if (!section) { llvm::consumeError(section.takeError()); return 0; }
-        if (*section!=text) return 0;
+        if (!section) { llvm::consumeError(section.takeError()); return {}; }
+        if (*section!=text) return {};
         auto address=symbol.getAddress();
-        if (!address) { llvm::consumeError(address.takeError()); return 0; }
-        if (*address>bytes->size() || elf.getSize()>bytes->size()-*address) return 0;
-        if (!functions.emplace(*address,bytes->substr(*address,elf.getSize())).second) return 0;
+        if (!address) { llvm::consumeError(address.takeError()); return {}; }
+        if (*address>bytes->size() || elf.getSize()>bytes->size()-*address) return {};
         auto name=symbol.getName();
-        if (!name) { llvm::consumeError(name.takeError()); return 0; }
+        if (!name) { llvm::consumeError(name.takeError()); return {}; }
+        Function fn{bytes->substr(*address,elf.getSize()),frames.size(name->str())};
+        if (!functions.emplace(*address,fn).second) return {};
         if (*name=="lang.stack.body") root=*address;
     }
-    return stack_depth(root,[&](uint64_t start,auto& out) {
+    return stack_path(root,[&](uint64_t start,auto& out,uint64_t& frame) {
         auto it=functions.find(start);
-        return it!=functions.end() && calls(it->second,start,out);
+        if (it==functions.end()) return false;
+        frame=it->second.frame;
+        return calls(it->second.code,start,out);
     });
 }
 } // namespace rv64

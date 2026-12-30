@@ -67,14 +67,24 @@ void rv64_stack_calls() {
     scan({0x9082},false);
     scan({0x006f},false);
     scan({0x001f,0},false);
-    std::vector<std::vector<int>> graph{{1,2,1},{3},{1},{}};
-    auto depth=[&] { return lang::detail::stack_depth(0,[&](int i,auto& out) {
+    std::vector<std::vector<int>> graph{{1,2,1,4},{3},{1},{},{}};
+    std::vector<uint64_t> weights{16,32,48,0,256};
+    auto path=[&] { return lang::detail::stack_path(0,[&](int i,auto& out,uint64_t& frame) {
         out=graph.at(i);
+        frame=weights.at(i);
         return true;
     }); };
-    check(depth()==4,"RV64 shared callee");
+    check(path().depth==4 && path().bytes==272,"RV64 heavy sibling beats deepest path");
+    weights[4]=16;
+    check(path().bytes==96,"RV64 shared callee charged once per path");
+    weights[4]=UINT64_MAX;
+    check(!path().depth,"RV64 path overflow");
+    weights[4]=16;
     graph[3]={2};
-    check(depth()==0,"RV64 recursive call graph");
+    check(!path().depth,"RV64 recursive call graph");
+    lang::detail::StackFrames frames{{{"small",16},{"leaf",0}},256};
+    check(frames.size("small")==16 && !frames.size("leaf") && frames.size("missing")==256,
+          "RV64 missing frame uses largest known size");
 }
 void reject(std::string_view code,const std::function<void()>& test) {
     ++checks;

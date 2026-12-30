@@ -59,6 +59,7 @@ struct NativeObject {
     // Guarded RV64 entry, including guard slack. Zero means unknown.
     std::uint64_t stack_reserve_bytes{};
     std::uint64_t stack_machine_depth{};
+    std::uint64_t stack_path_bytes{};
 };
 // Conservative per-invocation limits. Throws E_STEP_BOUND if unknown.
 struct StepBound {
