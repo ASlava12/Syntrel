@@ -3323,6 +3323,56 @@ function joined(n: Int) -> Int:
     check(lower("created")==effect_io,"try_create follows Ok through product and distinct wrappers");
     check(lower("read")==effect_identity,"get preserves the projected path under Some");
 
+    auto returned=compile(R"LANG(type Handler = (Int) -> Int effects [identity, io]
+function fresh(n: Int) -> Int:
+    return Shared(n).get()
+function write(n: Int) -> Int:
+    ignore stdout.write_line("call")
+    return n
+function factory() -> Handler:
+    return fresh
+function unused() -> Int:
+    val f = factory()
+    ignore f
+    return 0
+function invoked(n: Int) -> Int:
+    val f = factory()
+    return f(n)
+function exchange(x: Handler, y: Handler) -> (Handler, Handler):
+    return (y, x)
+function relay[T](x: T, n: Int) -> T:
+    if n > 0:
+        return relay(x, n - 1)
+    return x
+function selected(n: Int) -> Int:
+    val a = exchange(write, fresh)
+    val b = exchange(fresh, write)
+    val left = relay(a, n)
+    val right = relay(b, n)
+    return left[0](n) + right[1](n)
+function choose(x: Handler, y: Handler, n: Int) -> Handler:
+    if n > 0:
+        return choose(y, x, n - 1)
+    return x
+function either(n: Int) -> Int:
+    val f = choose(fresh, write, n)
+    return f(n)
+function twice(n: Int) -> Int:
+    val a = relay(exchange(fresh, write), n)
+    val b = relay(exchange(write, fresh), n)
+    return a[0](n) + b[0](n)
+)LANG");
+    auto origins=detail::grounded_effects(returned.get(),2048);
+    auto actual=[&](std::string_view name) {
+        return origins.at(&returned.function(name)-returned.get().functions.data());
+    };
+    check(!actual("factory") && !actual("unused") && actual("invoked")==effect_identity,
+        "returning or dropping a handler does not invoke it");
+    check(actual("selected")==effect_identity && returned.function("selected").inferred_effects==(effect_identity|effect_io),
+        "return path binds arguments at each call and preserves explicit permissions");
+    check(actual("either")==(effect_identity|effect_io),"recursive factory swaps argument positions");
+    check(actual("twice")==(effect_identity|effect_io),"new callers receive previously discovered parameter paths");
+
     std::string source=R"LANG(struct Box[T]:
     value: T
 function leaf(n: Int) -> Int:

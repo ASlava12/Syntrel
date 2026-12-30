@@ -5,7 +5,9 @@
 #include <array>
 #include <deque>
 #include <set>
+#include <tuple>
 #include <unordered_map>
+#include <utility>
 
 namespace lang {
 namespace {
@@ -36,38 +38,62 @@ EffectMask intrinsic_effects(Op op) {
 // uses these edges for lower bounds; cold inference also uses them to
 // propagate permissions before rebuilding provisional callable types.
 class InvokedReferences {
-    std::unordered_map<Reg,const Instruction*> producers;
-    struct Use { Reg reg; const Span* site; std::size_t path; };
+    struct Sources {
+        std::unordered_map<Reg,const Instruction*> producers;
+        std::unordered_map<Reg,std::vector<Reg>> incoming;
+        std::unordered_map<Reg,std::size_t> parameters;
+        std::vector<Reg> returns;
+
+        explicit Sources(const Function& function) {
+            for (std::size_t i=0;i<function.parameters.size();++i)
+                parameters.emplace(function.parameters[i].id,i);
+            for (const auto& block:function.blocks) {
+                for (const auto& inst:block.instructions)
+                    if (inst.result.type.contains_callable())
+                        producers.emplace(inst.result.id,&inst);
+                if (block.exit.kind==ExitKind::Return && block.exit.value)
+                    returns.push_back(*block.exit.value);
+                for (const auto& edge:block.exit.edges) {
+                    const auto& params=function.blocks[edge.target].parameters;
+                    for (std::size_t i=0;i<params.size();++i)
+                        if (params[i].type.contains_callable())
+                            incoming[params[i].id].push_back(edge.arguments.at(i));
+                }
+            }
+        }
+    };
+    const Module& module;
+    const std::unordered_map<std::string_view,std::size_t>& ids;
+    std::unordered_map<std::size_t,Sources> indexed;
+    const Sources* sources(std::size_t id) {
+        return &indexed.try_emplace(id,module.functions[id]).first->second;
+    }
+    struct Use { Reg reg; const Span* site; std::size_t path,context; };
     std::vector<Use> pending;
 public:
+    InvokedReferences(const Module& m,const std::unordered_map<std::string_view,std::size_t>& names)
+        :module(m),ids(names) {}
+
     void observe(const Instruction& inst) {
-        switch (inst.op) {
-        case Op::CallIndirect:
-            pending.push_back({inst.operands.at(0),&inst.span,0});
-            break;
-        case Op::FunctionRef: case Op::FunctionWiden: case Op::Index:
-        case Op::ArrayFill: case Op::Array: case Op::List:
-        case Op::Project: case Op::Tuple: case Op::Product: case Op::ReplaceField:
-        case Op::WrapDistinct: case Op::UnwrapDistinct:
-        case Op::VariantProject: case Op::MakeVariant: case Op::TryConstruct: case Op::GetIndex:
-            if (inst.result.type.contains_callable())
-                producers.emplace(inst.result.id,&inst);
-            break;
-        default: break;
-        }
+        if (inst.op==Op::CallIndirect) pending.push_back({inst.operands.at(0),&inst.span,0,0});
     }
 
-    void visit(const Function& function,auto call,auto tick) {
-        if (pending.empty()) return;
-        // Pattern tests forward the subject to successor block parameters.
-        // Preserve the projection across joins and loop backedges.
-        std::unordered_map<Reg,std::vector<Reg>> incoming;
-        for (const auto& block:function.blocks) for (const auto& edge:block.exit.edges) {
-            const auto& params=function.blocks[edge.target].parameters;
-            for (std::size_t i=0;i<params.size();++i)
-                if (params[i].type.contains_callable())
-                    incoming[params[i].id].push_back(edge.arguments.at(i));
-        }
+    void visit(std::size_t root,auto call,auto tick) {
+        // A replay budget may expire mid-visit. Drop unfinished work before
+        // returning so it can never be attributed to another function.
+        auto work=std::exchange(pending,{});
+        if (work.empty()) return;
+        // Summarize each requested return path once within this caller.
+        // Named references contribute directly. Formal parameters must be
+        // substituted at the corresponding call sites, even under recursion.
+        struct Caller { std::size_t context; const Instruction* inst; const Span* site; };
+        struct Summary {
+            const Sources* source;
+            std::vector<Caller> callers{};
+            std::vector<std::pair<std::size_t,std::size_t>> arguments{};
+        };
+        std::deque<Summary> summaries{{sources(root)}};
+        std::map<std::pair<std::size_t,std::size_t>,std::size_t> results;
         // Intern projection stacks: a table can fan out without copying
         // its field path, and two reads of one register may select
         // different siblings. Zero denotes the empty stack.
@@ -80,30 +106,58 @@ public:
             if (inserted) fields.push_back(field);
             return it->second;
         };
-        std::set<std::pair<Reg,std::size_t>> visited;
-        while (!pending.empty()) {
-            auto [reg,site,path]=pending.back();
-            pending.pop_back();
-            auto entry=producers.find(reg);
-            if (entry==producers.end()) {
-                auto args=incoming.find(reg);
-                if (args==incoming.end() || !visited.emplace(reg,path).second) continue;
-                for (auto operand:args->second) {
-                    if (!tick(*site)) return;
-                    pending.push_back({operand,site,path});
+        std::set<std::tuple<std::size_t,Reg,std::size_t>> visited;
+        while (!work.empty()) {
+            auto [reg,site,path,context]=work.back();
+            work.pop_back();
+            if (!visited.emplace(context,reg,path).second) continue;
+            auto& summary=summaries[context];
+            const auto& source=*summary.source;
+            auto bind=[&](Caller caller,std::size_t parameter,std::size_t field) {
+                if (!tick(caller.inst->span)) return false;
+                work.push_back({caller.inst->operands.at(parameter),caller.site,field,caller.context});
+                return true;
+            };
+            auto entry=source.producers.find(reg);
+            if (entry==source.producers.end()) {
+                if (auto args=source.incoming.find(reg);args!=source.incoming.end()) {
+                    for (auto operand:args->second) {
+                        if (!tick(*site)) return;
+                        work.push_back({operand,site,path,context});
+                    }
+                } else if (context) {
+                    if (auto arg=source.parameters.find(reg);arg!=source.parameters.end()) {
+                        summary.arguments.emplace_back(arg->second,path);
+                        for (auto caller:summary.callers)
+                            if (!bind(caller,arg->second,path)) return;
+                    }
                 }
                 continue;
             }
             const auto& inst=*entry->second;
-            if (!path) producers.erase(entry);
-            else if (!visited.emplace(reg,path).second) continue;
             auto follow=[&](Reg operand,std::size_t next) {
                 if (!tick(inst.span)) return false;
-                pending.push_back({operand,site,next});
+                work.push_back({operand,site,next,context});
                 return true;
             };
             if (inst.op==Op::FunctionRef) call(inst.callee,*site);
-            else if (inst.op==Op::FunctionWiden || inst.op==Op::Index || inst.op==Op::ArrayFill) {
+            else if (inst.op==Op::Call) {
+                auto id=ids.find(inst.callee);
+                if (id==ids.end()) continue;
+                auto [it,first]=results.try_emplace({id->second,path},summaries.size());
+                if (first) {
+                    summaries.push_back({sources(id->second)});
+                    for (auto result:summaries.back().source->returns) {
+                        if (!tick(inst.span)) return;
+                        work.push_back({result,site,path,it->second});
+                    }
+                }
+                auto& callee=summaries[it->second];
+                Caller caller{context,&inst,site};
+                callee.callers.push_back(caller);
+                for (auto [parameter,field]:callee.arguments)
+                    if (!bind(caller,parameter,field)) return;
+            } else if (inst.op==Op::FunctionWiden || inst.op==Op::Index || inst.op==Op::ArrayFill) {
                 if (!follow(inst.operands.at(0),path)) return;
             } else if ((inst.op==Op::Array || inst.op==Op::List) && !inst.index) {
                 // A constant index still calls through the common element
@@ -179,6 +233,7 @@ std::vector<EffectMask> detail::grounded_effects(const Module& module,std::size_
     const auto& functions=module.functions;
     std::unordered_map<std::string_view,std::size_t> ids;
     for (std::size_t i=0;i<functions.size();++i) ids.emplace(functions[i].name,i);
+    InvokedReferences invoked(module,ids);
     std::vector<std::vector<std::size_t>> callers(functions.size());
     std::vector<EffectMask> masks(functions.size());
     std::vector<std::size_t> pending;
@@ -186,16 +241,15 @@ std::vector<EffectMask> detail::grounded_effects(const Module& module,std::size_
         auto call=[&](std::string_view name) {
             if (auto found=ids.find(name);found!=ids.end()) callers[found->second].push_back(i);
         };
-        InvokedReferences invoked;
         for (const auto& block:functions[i].blocks) for (const auto& inst:block.instructions) {
             masks[i]|=intrinsic_effects(inst.op);
             for (const auto& task:inst.task_callees) call(task);
             if (inst.op==Op::Call) call(inst.callee);
-            invoked.observe(inst);
+            if (remaining) invoked.observe(inst);
         }
         // An incomplete lower bound is safe: the session rechecks any
         // permission without a witness. Never expand paths indefinitely.
-        if (remaining) invoked.visit(functions[i],[&](const auto& name,const Span&){call(name);},[&](const Span&) {
+        if (remaining) invoked.visit(i,[&](const auto& name,const Span&){call(name);},[&](const Span&) {
             if (!remaining) return false;
             --remaining;
             return true;
@@ -252,10 +306,10 @@ void verify_effects(Module& module,std::size_t work_limit) {
     };
     struct RefCheck {std::size_t target;const Instruction* inst;};
     std::vector<RefCheck> references;
+    InvokedReferences invoked(module,ids);
     for (std::size_t i=0;i<functions.size();++i) {
         const auto& f=functions[i];
         std::unordered_map<Reg,EffectMask> callables;
-        InvokedReferences invoked;
         const bool refining=std::any_of(f.reference_effects.begin(),f.reference_effects.end(),
             [](const auto& ref){return ref.infer_callback;});
         auto register_callable=[&](const Binding& binding) {
@@ -297,7 +351,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
                 }
             }
         }
-        if (refining) invoked.visit(f,[&](const auto& name,const Span& site) {
+        if (refining) invoked.visit(i,[&](const auto& name,const Span& site) {
             auto target=find(name,site);
             if (!functions[target].effect_upper) nodes[target].callers.push_back({i,&site});
         },[&](const Span& site){tick(site);return true;});

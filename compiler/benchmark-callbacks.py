@@ -32,17 +32,22 @@ def check_rows(cli, rows, repeats, count, stderr=""):
     return rows[-1]
 
 
-def cycle_sources(count, fields, variants):
+def cycle_sources(count, fields, variants, factories):
     handlers = count - 1
     bodies = ["struct Box[T]:\n    value: T\n"] if fields else []
     if variants:
         bodies.append("enum Route[T]:\n    Empty\n    Ready(handler: T)\n")
+    if factories:
+        bodies.append("function relay[T](item: T) -> T:\n    return item\n"
+                      "function pair[T](item: T) -> (Int, T):\n    return (0, relay(item))\n")
     for i in range(handlers):
         name = f"handler{(i + 1) % handlers}"
         bodies.append(f"function handler{i}(n: Int) -> Int:\n")
         if not i:
             bodies.append("    if n == 0:\n        return leaf(n)\n")
-        if variants:
+        if factories:
+            bodies.append(f"    val next = pair({name})[1]\n    return next(n - 1)\n")
+        elif variants:
             bodies.append(f"    val item = Route.Ready({name})\n"
                           "    match Array(item, item).get(0):\n"
                           "        case Some(route):\n"
@@ -64,13 +69,13 @@ def cycle_sources(count, fields, variants):
             "".join(bodies) for n in (1, 2)]
 
 
-def measure_cold_cycle(cli, source, repeats, count, *, fields=False, variants=False):
-    source.write_text(cycle_sources(count, fields, variants)[0])
-    return measure(cli, source, repeats, count, cold=True)
+def measure_cold_cycle(cli, source, repeats, count, *, fields=False, variants=False, factories=False):
+    source.write_text(cycle_sources(count, fields, variants, factories)[0])
+    return measure(cli, source, repeats, count + (2 if factories else 0), cold=True)
 
 
-def measure_cycle(cli, source, repeats, count, *, fields=False, variants=False):
-    versions = cycle_sources(count, fields, variants)
+def measure_cycle(cli, source, repeats, count, *, fields=False, variants=False, factories=False):
+    versions = cycle_sources(count, fields, variants, factories)
     source.write_text(versions[0])
     rows = []
     start = time.monotonic()
@@ -97,7 +102,7 @@ def measure_cycle(cli, source, repeats, count, *, fields=False, variants=False):
         if proc.wait(timeout=10):
             raise RuntimeError(f"{cli} failed to finish the session")
     elapsed = time.monotonic() - start
-    return elapsed, check_rows(cli, rows, repeats, count)
+    return elapsed, check_rows(cli, rows, repeats, count + (2 if factories else 0))
 
 
 def main():
@@ -110,6 +115,8 @@ def main():
     mode.add_argument("--cold-cycle", action="store_true",
                       help="check the recursive ring repeatedly with the session cache disabled")
     shape = parser.add_mutually_exclusive_group()
+    shape.add_argument("--factories", action="store_true",
+                       help="extract callbacks returned by nested generic functions")
     shape.add_argument("--variants", action="store_true",
                        help="unwrap each recursive callback through Option and a generic enum")
     shape.add_argument("--fields", action="store_true",
@@ -122,9 +129,10 @@ def main():
         parser.error("handlers, repeats and rounds must be positive")
     run = measure
     if args.cycle_edits or args.cold_cycle:
-        run = partial(measure_cycle if args.cycle_edits else measure_cold_cycle, fields=args.fields, variants=args.variants)
-    elif args.fields or args.variants:
-        parser.error("--fields or --variants requires --cycle-edits or --cold-cycle")
+        run = partial(measure_cycle if args.cycle_edits else measure_cold_cycle, fields=args.fields,
+                      variants=args.variants, factories=args.factories)
+    elif args.fields or args.variants or args.factories:
+        parser.error("--fields, --variants or --factories requires --cycle-edits or --cold-cycle")
     commands = {"current": args.cli}
     if args.baseline:
         commands = {"baseline": args.baseline, **commands}
@@ -153,6 +161,8 @@ def main():
         report["fields"] = True
     if args.variants:
         report["variants"] = True
+    if args.factories:
+        report["factories"] = True
     for key, times in samples.items():
         _, reused, checked, cache_bytes = observations[key]
         report[key] = dict(reused=reused, checked=checked, cache_bytes=cache_bytes,

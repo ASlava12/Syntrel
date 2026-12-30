@@ -1753,13 +1753,13 @@ function other() -> Int:
 
     // The unused sibling still creates an identity after leaf becomes
     // pure. It must not justify retaining the selected field's old bit.
-    auto check_projection=[&](auto boxed) {
+    auto check_projection=[&](auto boxed,std::size_t hits=3) {
         CompilerSession fields;
         auto first=fields.compile(boxed);
         check(first.module.function("a").inferred_effects==effect_identity,"initial nested callback bound");
         boxed.functions.front().body=edited.functions.front().body;
         auto kept=fields.compile(boxed);
-        check(kept.report.hits==3 && kept.report.misses==1 && kept.module.get()==hir::compile(boxed).get(),
+        check(kept.report.hits==hits && kept.report.misses==1 && kept.module.get()==hir::compile(boxed).get(),
             "only leaf is retyped when the projected callback keeps its permission");
         boxed.functions.front().body=frontend::parse("function leaf(n: Int) -> Int:\n    return n\n","pure.lsyn").functions.front().body;
         auto dropped=fields.compile(boxed);
@@ -1805,6 +1805,25 @@ function b(n: Int) -> Int:
         case Route.Empty:
             return n
 )LANG","variants.lsyn"));
+    check_projection(frontend::parse(R"LANG(function leaf(n: Int) -> Int:
+    return Shared(n).get()
+function other(n: Int) -> Int:
+    return Shared(n).get()
+function relay[T](x: T) -> T:
+    return x
+function pair[L,R](x: L, y: R) -> (L, R):
+    return (x, relay(y))
+function a(n: Int) -> Int:
+    if n == 0:
+        return leaf(n)
+    val selected = pair(other, b)[1]
+    return selected(n - 1)
+function b(n: Int) -> Int:
+    val ignored = relay(other)
+    ignore ignored
+    val selected = relay(a)
+    return selected(n)
+)LANG","factories.lsyn"),5);
 }
 
 void callable_queries() {
