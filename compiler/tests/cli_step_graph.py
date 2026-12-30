@@ -35,6 +35,16 @@ function factory() -> (Int) -> Int effects []:
 function returned(x: Int) -> Int:
     return indirect(factory(), x)
 
+function opaque(x: Int) -> (Int) -> Int effects []:
+    if x == 0:
+        return inc
+    val f: (Int) -> Int effects [] = inc
+    val (g, n) = (f, x)
+    return g
+
+function unknown(x: Int) -> Int:
+    return indirect(opaque(x), x)
+
 function loop(x: Int) -> Int:
     var i = 0
     while i < x:
@@ -294,9 +304,31 @@ function ref_dynamic(n: UInt[64]) -> UInt[64]:
             pass
         else:
             raise AssertionError(f"unbounded {name} accepted")
-    unsupported("returned", b"unknown indirect call target")
-    p = subprocess.run([cli, "step-graph", path, "returned"], capture_output=True, timeout=10)
+    automatic("returned", graph("returned"))
+    unsupported("unknown", b"unknown indirect call target")
+    p = subprocess.run([cli, "step-graph", path, "unknown"], capture_output=True, timeout=10)
     assert p.returncode and b"unknown indirect call target" in p.stderr and not p.stdout, p
+
+    # The two possible factories return different functions. Check both
+    # the initial selection and the second call through the returned value.
+    factories = (build_elf.SRC / "callbacks.lsyn").read_text()
+    path.write_text(factories)
+    functions = graph("boot")
+    budget = automatic("boot", functions)
+    choices = [site for _, blocks, _, _, _ in functions.values()
+               for _, _, _, sites in blocks.values() for site in sites if len(site) > 1]
+    assert len(choices) == 2 and costs(functions, {})[1][0] == 3
+    for mode in ("run", "jit"):
+        for arg in (0x53000, 0x51001):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "boot", str(arg)], timeout=10)
+            assert int(out) == 83
+        p = subprocess.run([cli, mode, "--steps", str(budget-1), path, "boot", str(0x53000)],
+                           capture_output=True, timeout=10)
+        assert p.returncode and b"execution step budget exhausted" in p.stderr, p
+    path.write_text(factories.replace("    return inc", """    val f: (UInt[64]) -> UInt[64] effects [] = inc
+    val (g, n) = (f, 0)
+    return g"""))
+    unsupported("boot", b"unknown indirect call target in apply")
 
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.

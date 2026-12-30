@@ -653,6 +653,7 @@ class Generator {
         return b_.CreateSelect(b_.CreateIsNotNull(iteration_caller_),iteration_caller_,local);
     }
     std::unordered_map<std::string,llvm::Function*> functions_;
+    std::vector<std::pair<const Instruction*,llvm::CallInst*>> callback_sites_;
     llvm::Value* runtime_context_{};
     llvm::Value* blob_context_{};
     llvm::Value* wrapper_blob_peak_{};
@@ -4042,6 +4043,7 @@ class Generator {
                     auto* signature=llvm::FunctionType::get(result_type(inst.result.type),param_types,false);
                     b_.CreateAlignedStore(inherited,error_site,llvm::Align(1));
                     auto* returned=b_.CreateCall(signature,code_pointer,params);
+                    if (bare_stack_ && returned->isIndirectCall()) callback_sites_.emplace_back(&inst,returned);
                     auto* code=b_.CreateExtractValue(returned,{0});
                     auto* ok=llvm::BasicBlock::Create(context_,"indirect.ok",native);
                     auto* failed=llvm::BasicBlock::Create(context_,"indirect.failed",native);
@@ -4981,6 +4983,13 @@ public:
         }
     }
     std::size_t removed_indices() const { return removed_indices_; }
+    void promote_callbacks() const {
+        if (callback_sites_.empty()) return;
+        const auto calls=detail::finite_calls(code_);
+        for (auto [inst,site]:callback_sites_)
+            if (auto it=calls.find(inst);it!=calls.end())
+                detail::promote_finite_call(*site,it->second,functions_);
+    }
     void capture_stack_names(detail::PreparedNative& generated) const {
         // Save names before the optimizer can inline or discard functions.
         for (const auto& [source,fn]:functions_)
@@ -5041,7 +5050,7 @@ detail::PreparedNative prepare(const NativeGraph& code,const Function& root,cons
         generated.removed_indices=generator.removed_indices();
         if (mode==detail::ResultBuffer::BareStack) {
             generator.capture_stack_names(generated);
-            detail::promote_finite_calls(*generated.module);
+            generator.promote_callbacks();
         }
         verify_llvm(*generated.module);
         optimize(*generated.module,*generated.target,options.optimization);
@@ -5149,80 +5158,9 @@ detail::PreparedNative detail::prepare_process(const VerifiedModule& input,const
     return prepare(native_graph(input,root),root,options,true,metadata);
 }
 
-// A call site pays for exactly one target. Follow callable values through
-// SSA joins, widening and parameters whose callers are all direct. An
-// unknown producer poisons the entire set, including across loop backedges.
-using StepCalls=std::unordered_map<const Instruction*,std::vector<const Function*>>;
-static StepCalls step_calls(const NativeGraph& code) {
-    using Key=std::pair<std::string_view,Reg>;
-    struct Flow {
-        std::vector<Key> users;
-        std::map<std::string_view,const Function*> targets;
-        bool unknown{};
-    };
-    std::map<Key,Flow> flow;
-    std::vector<std::pair<Key,const Function*>> work;
-    std::vector<std::pair<Key,const Instruction*>> indirect;
-    StepCalls calls;
-    auto external=[&](const Function& fn) {
-        for (const auto& p:fn.parameters) if (p.type.is_callable())
-            work.emplace_back(Key{fn.name,p.id},nullptr);
-    };
-    external(*code.discovered.front());
-    for (auto* f:code.discovered) {
-        const auto& reached=code.blocks.at(f->name);
-        for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
-            const auto& block=f->blocks[i];
-            for (const auto& inst:block.instructions) {
-                for (const auto& task:inst.task_callees) external(*code.definitions.at(task));
-                if (inst.op==Op::Call) {
-                    const auto* target=code.definitions.at(inst.callee);
-                    calls[&inst].push_back(target);
-                    for (std::size_t j=0;j<target->parameters.size();++j) {
-                        const auto& p=target->parameters[j];
-                        if (p.type.is_callable())
-                            flow[{f->name,inst.operands.at(j)}].users.emplace_back(target->name,p.id);
-                    }
-                } else if (inst.op==Op::CallIndirect) {
-                    indirect.emplace_back(Key{f->name,inst.operands.front()},&inst);
-                }
-                if (!inst.result.type.is_callable()) continue;
-                Key dest{f->name,inst.result.id};
-                if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
-                    const auto* target=code.definitions.at(inst.callee);
-                    external(*target);
-                    work.emplace_back(dest,target);
-                } else if (inst.op==Op::FunctionWiden)
-                    flow[{f->name,inst.operands.front()}].users.push_back(dest);
-                else work.emplace_back(dest,nullptr);
-            }
-            for (const auto& edge:block.exit.edges) {
-                const auto& params=f->blocks[edge.target].parameters;
-                for (std::size_t j=0;j<params.size();++j) if (params[j].type.is_callable())
-                    flow[{f->name,edge.arguments.at(j)}].users.emplace_back(f->name,params[j].id);
-            }
-        }
-    }
-    while (!work.empty()) {
-        auto [key,target]=work.back();
-        work.pop_back();
-        auto& node=flow[key];
-        if (node.unknown) continue;
-        if (!target) node.unknown=true;
-        else if (!node.targets.emplace(target->name,target).second) continue;
-        for (auto user:node.users) work.emplace_back(user,target);
-    }
-    for (auto [key,site]:indirect) {
-        const auto& node=flow[key];
-        if (!node.unknown)
-            for (auto [name,target]:node.targets) calls[site].push_back(target);
-    }
-    return calls;
-}
-
 // Join literals over every possible call, skipping the callable operand.
 // The entry and captured values never inherit a caller's literal ceiling.
-static auto argument_ceilings(const NativeGraph& code,const StepCalls& calls) {
+static auto argument_ceilings(const NativeGraph& code,const detail::FiniteCalls& calls) {
     std::unordered_map<const Function*,detail::ArgumentCeilings> result;
     for (auto* caller:code.discovered) {
         const auto& reached=code.blocks.at(caller->name);
@@ -5274,7 +5212,7 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
         enum { Unseen,Active,Done } state=Unseen;
     };
     const auto code=native_graph(module,module.function(entry));
-    const auto calls=step_calls(code);
+    const auto calls=detail::finite_calls(code);
     auto ceilings=argument_ceilings(code,calls);
     std::unordered_map<std::string_view,std::size_t> ids;
     std::vector<Node> nodes(code.discovered.size());
@@ -5391,7 +5329,7 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
 
 std::string step_graph(const VerifiedModule& module,std::string_view entry) {
     const auto code=native_graph(module,module.function(entry));
-    const auto calls=step_calls(code);
+    const auto calls=detail::finite_calls(code);
     auto ceilings=argument_ceilings(code,calls);
     std::unordered_map<std::string_view,std::size_t> ids;
     for (auto* f:code.discovered) ids.emplace(f->name,ids.size());

@@ -1,0 +1,22 @@
+function inc(x: UInt[64]) -> UInt[64]:
+    return x + 1
+
+function dec(x: UInt[64]) -> UInt[64]:
+    var data = array.fill(x, 32)
+    data[x & 31] = x - 1
+    return data[x & 31]
+
+function apply(f: (UInt[64]) -> UInt[64] effects [], x: UInt[64]) -> UInt[64]:
+    return f(x)
+
+function incrementer() -> (UInt[64]) -> UInt[64] effects []:
+    return inc
+
+function decrementer() -> (UInt[64]) -> UInt[64] effects []:
+    return dec
+
+function boot(x: UInt[64]) -> UInt[64]:
+    var make: () -> (UInt[64]) -> UInt[64] effects [] effects [] = incrementer
+    if (x & 1) == 0:
+        make = decrementer
+    return apply(make(), x >> 12) + 1

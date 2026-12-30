@@ -414,19 +414,43 @@ function boot(x: UInt[64]) -> UInt[64]:
                                        "    if x > 0:\n        return dec(x - 1) + 1\n    var data = array.fill(x, 32)"))
     emit(callback, "boot", page, unknown=b"recursive call")
 
-    # A function returned by another call is outside the current analysis.
-    callback.write_text(choice[:choice.index("function boot")] + """function choose(x: UInt[64]) -> (UInt[64]) -> UInt[64] effects []:
-    if x > 3:
+    # All successful returns of a factory flow into the callback site.
+    factory = choice[:choice.index("function boot")] + """function choose(x: UInt[64]) -> (UInt[64]) -> UInt[64] effects []:
+    if (x & 1) == 0:
         return dec
     return inc
 
 function boot(x: UInt[64]) -> UInt[64]:
     return apply(choose(x), x >> 12) + 1
-""")
-    emit(callback, "boot", page, unknown=b"indirect call")
-    assemble(src / "start.S")
+"""
+    callback.write_text(factory)
+    for source in (callback, src / "callbacks.lsyn"):
+        frame, reserve = emit(source, "boot", page)
+        assert frame >= 256 and reserve >= 3 * frame
+        for argument, status in [(0x53000, 0), (0x51001, 0), (0, 2)]:
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {argument}"))
+            link()
+            execute(status, b"")
+
+    # A failed factory must stop before calling its returned value. Both
+    # callbacks would succeed at this input, but the subtraction fails.
+    callback.write_text(factory.replace("if (x & 1) == 0:", "if x - 340000 == 0:"))
+    _, reserve = emit(callback, "boot", page)
+    assemble_at_reserve(reserve)
     link()
-    execute(0, b"")
+    execute(2, b"")
+
+    # A callable extracted from a tuple is opaque. One such return must
+    # keep the indirect call even when the other branch is known.
+    callback.write_text(factory.replace("    return inc", """    val f: (UInt[64]) -> UInt[64] effects [] = inc
+    val (g, n) = (f, x)
+    return g"""))
+    emit(callback, "boot", page, unknown=b"indirect call")
+    for argument in (0x53000, 0x51001):
+        injected.write_text(template.replace("li t0, 0x53000", f"li t0, {argument}"))
+        assemble(injected)
+        link()
+        execute(0, b"")
 
     # Keep logical call depth independent of the actual byte limit. A checked
     # addition after each call prevents tail recursion from erasing the frames.
