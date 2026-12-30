@@ -3824,6 +3824,75 @@ class Coverage {
         }
         return false;
     }
+    // Earlier unguarded rows only accumulate. Once the entire Err
+    // branch following k successes is covered, all remaining inputs have
+    // at least k+1 successes. Never advance on a partial payload test.
+    std::size_t ok_node_{},ok_depth_{};
+    std::size_t proven_ok_prefix() {
+        if (prefixes_.empty()) return 0;
+        for (;;) {
+            tick();
+            const auto& node=prefixes_[ok_node_];
+            if (!node.next[1] || !prefixes_[node.next[1]].origin) return ok_depth_;
+            // A later row may add the missing Ok edge. Keep this cursor
+            // until there is an actual child to continue from.
+            if (!node.next[0]) return ok_depth_+1;
+            ok_node_=node.next[0];
+            ++ok_depth_;
+        }
+    }
+
+    // Outside the proven Ok prefix the terminal rows already cover
+    // everything. Inside it, project only if every other row and the query
+    // leave the success payloads unrestricted. Keep the original origins.
+    std::optional<bool> suffix_useful(const PatternMatrix& rows,const TypedPattern* candidate,
+                                      const Type& type) {
+        const auto count=proven_ok_prefix();
+        if (!count || count>=type.extent) return {};
+        const auto width=type.extent-count;
+        if (rows.size()>budget_ || type.extent>(budget_-rows.size())/(rows.size()-count+1))
+            return {};
+        std::vector<bool> proof(rows.size()),explicit_ok(count);
+        for (std::size_t i=0,index=0;i<count;++i) {
+            const auto& node=prefixes_[index];
+            proof[*prefixes_[node.next[1]].origin]=true;
+            index=node.next[0];
+        }
+        auto project=[&](const TypedPattern* p,PatternRow& row,bool query) {
+            if (any(p)) return true;
+            if (p->kind!=PatternKind::Sequence) return false;
+            for (std::size_t i=0;i<p->children.size();++i) {
+                const auto& child=p->children[i];
+                const auto pos=p->gap && i>=*p->gap?type.extent-p->children.size()+i:i;
+                if (pos>=count) row.cells[pos-count]=&child;
+                else if (!any(&child)) {
+                    if (child.variant!=0 || !std::all_of(child.children.begin(),child.children.end(),unrestricted))
+                        return false;
+                    if (query) explicit_ok[pos]=true;
+                }
+            }
+            return true;
+        };
+        PatternRow query{std::vector<const TypedPattern*>(width)};
+        if (!project(candidate,query,true)) return {};
+        PatternMatrix suffix;
+        for (const auto& row:rows) {
+            if (proof[row.origin]) continue;
+            suffix.push_back({std::vector<const TypedPattern*>(width),row.origin});
+            if (!project(row.cells.front(),suffix.back(),false)) return {};
+        }
+        budget_-=rows.size()+type.extent*(suffix.size()+1);
+        if (useful(suffix,query,PatternTypes(width,&type.elements.front()))) return true;
+        // An explicitly matched Ok is already disjoint from the Err row
+        // at that position, so it needs no citation in E_PATTERN.
+        for (std::size_t i=0,index=0;i<count;++i) {
+            const auto& node=prefixes_[index];
+            if (!explicit_ok[i]) covering_.push_back(*prefixes_[node.next[1]].origin);
+            index=node.next[0];
+        }
+        return false;
+    }
+
     // Keep exact lengths separate from rows that may match several
     // lengths. Merge by local position so diagnostic origins keep their
     // source order even when exact and variable rows are interleaved.
@@ -4281,7 +4350,7 @@ class Coverage {
     // Loop fallbacks must cover every Result. Inside an explicit arm a
     // wildcard may discard a payload if earlier arms excluded every Err.
     bool result_path(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
-                     TypedPattern& root,TypedPattern& start,bool errors_only) {
+                     TypedPattern& root,TypedPattern& start,bool errors_only,std::size_t known_ok=0) {
         auto visit=[&](auto&& self,TypedPattern& node) -> bool {
             stack_.check();
             tick();
@@ -4297,6 +4366,7 @@ class Coverage {
                 for (std::uint32_t i=0;i<current.extent;++i) {
                     node.children.push_back({PatternKind::Wildcard,element,{},{},{},{},{},{},span_});
                     node.gap=node.children.size();
+                    if (&node==&root && i<known_ok) continue;
                     if (self(self,node.children.back())) return true;
                     node.children.back()={PatternKind::Wildcard,element,{},{},{},{},{},{},span_};
                 }
@@ -4378,9 +4448,10 @@ class Coverage {
         return detail;
     }
     void check_array_gap(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
-                         TypedPattern& root,TypedPattern& node,const Span& at) {
+                         TypedPattern& root,TypedPattern& node,const Span& at,std::size_t known_ok) {
         const auto first=*node.gap;
         const auto width=node.type.extent-node.children.size();
+        if (first+width<=known_ok) return;
         const auto& element=node.type.elements.front();
         // Advance the prefix one slot at a time. The suffix stays anchored
         // at the far end, even when the last probe makes the gap empty.
@@ -4388,6 +4459,7 @@ class Coverage {
             node.children.insert(node.children.begin()+i,
                 TypedPattern{PatternKind::Wildcard,element,{},{},{},{},{},{},at});
             node.gap=i+1;
+            if (i<known_ok) continue;
             auto& probe=node.children[i];
             if (result_path(rows,type,view,root,probe,true)) {
                 auto where=width==1?" at index "+std::to_string(first):
@@ -4421,13 +4493,22 @@ public:
         if (!type.contains_result()) return;
         if (view && type.is_array() && !view->extents.empty() &&
             std::all_of(view->extents.begin(),view->extents.end(),[](auto n){return n==0;})) return;
+        // A known Ok still carries obligations when its payload contains
+        // another Result. This summary applies only to the whole subject.
+        const auto known_ok=!view && type.is_array() && type.elements.front().is_result() &&
+            !type.elements.front().type_arguments.front().contains_result()?proven_ok_prefix():0;
+        auto handled=[](const TypedPattern& p) {
+            return p.variant && !p.type.elements[*p.variant].contains_result();
+        };
         auto visit=[&](auto&& self,TypedPattern& node,const MatchPattern& syntax) -> void {
             stack_.check();
             tick();
+            if (handled(node)) return;
             if (node.kind==PatternKind::Wildcard && node.type.contains_result()) {
+                if (&node==&root && known_ok && known_ok==type.extent) return;
                 auto original=std::move(node);
                 node=TypedPattern{PatternKind::Wildcard,original.type,{},{},{},{},{},{},original.span};
-                if (result_path(rows,type,view,root,node,true)) {
+                if (result_path(rows,type,view,root,node,true,known_ok)) {
                     auto detail=result_detail(rows,type,view,root,node);
                     if (original.type.is_collection())
                         fail("E_MUST_USE","'_' may discard Result elements."+detail+
@@ -4438,6 +4519,7 @@ public:
                 }
                 node=std::move(original);
             } else if (node.kind==PatternKind::Alternative) {
+                if (std::all_of(node.children.begin(),node.children.end(),handled)) return;
                 // A different choice must not make an excluded error look
                 // reachable. Probe only the branch containing the wildcard.
                 auto choices=std::move(node);
@@ -4448,11 +4530,17 @@ public:
                 }
                 node=std::move(choices);
             } else {
-                for (std::size_t i=0;i<node.children.size();++i)
+                for (std::size_t i=0;i<node.children.size();++i) {
+                    if (&node==&root && known_ok && node.children[i].kind==PatternKind::Wildcard) {
+                        auto position=node.gap && i>=*node.gap?type.extent-(node.children.size()-i):i;
+                        if (position<known_ok) continue;
+                    }
                     self(self,node.children[i],syntax.children.at(i));
+                }
                 if (node.gap && node.type.is_array() && syntax.name.empty() &&
                     (!view || &node!=&root) && node.type.contains_result() && node.children.size()<node.type.extent)
-                    check_array_gap(rows,type,view,root,node,syntax.rest_span.value_or(syntax.span));
+                    check_array_gap(rows,type,view,root,node,syntax.rest_span.value_or(syntax.span),
+                                    &node==&root?known_ok:0);
                 if (!syntax.rest) return;
                 // Probe one omitted field at a time exactly like an explicit
                 // wildcard. Keep sibling constraints, but never project the
@@ -4503,8 +4591,9 @@ public:
             type.elements.front().elements.size()==2) {
             auto result=prefix_useful(rows,pattern,type.extent);
             if (result && (!*result || !example)) return *result;
-            // Keep witness construction and partial payloads on the general path.
             covering_.clear();
+            if (!example && type.elements.front().is_result())
+                if (auto tail=suffix_useful(rows,pattern,type)) return *tail;
         }
         if (pattern && !rows.empty() && (!view || !type.is_array()) &&
             (type.is_product() || type.is_sum() || type.is_collection())) {

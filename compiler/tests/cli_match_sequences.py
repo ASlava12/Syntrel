@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as work:
 
     # First-error partitions previously exhausted the coverage budget
     # at 48 slots. The last row is essential even after a long Ok prefix.
-    for width in (48, 64, 128):
+    for width in (48, 64, 128, 192):
         subject = f"Array[Result[Int, Bool], {width}]"
         def first_error(i):
             return "[" + ", ".join(["Ok(_)"] * i + ["Err(_)"] +
@@ -118,12 +118,41 @@ with tempfile.TemporaryDirectory() as work:
             msg = check(subject, prior + [prior[-1]], "E_PATTERN")
             assert "main.lsyn:129:14" in msg, msg
             check(subject, prior, "E_MATCH")
+        if width in (64, 192):
             # A partial payload row must never stand in for the whole tag.
             partial = prior[-1].replace("Err(_)", "Err(true)")
             other = prior[-1].replace("Err(_)", "Err(false)")
             msg = check(subject, prior[:-1] + [partial, "[*_]"], "E_MUST_USE")
-            assert "Check index 63." in msg, msg
+            assert f"Check index {width - 1}." in msg, msg
             check(subject, prior[:-1] + [partial, other, "[*_]"])
+
+    # Prior Err arms force the first slot to Ok, but do not determine
+    # its payload. Exhaust all subsets of the four possible error pairs.
+    pair_type = "Array[Result[Bool, Bool], 2]"
+    first = "[Err(_), Ok(_) | Err(_)]"
+    errors = list(itertools.product(("false", "true"), repeat=2))
+    for mask in range(16):
+        rows = [first] + [f"[Ok({x}), Err({y})]" for i, (x, y) in enumerate(errors) if mask & (1 << i)]
+        for flag in ("_", "true", "false"):
+            safe = all(mask & (1 << i) for i, (x, _) in enumerate(errors) if flag in ("_", x))
+            check(pair_type, rows + [f"[Ok({flag}), *_]"] + ([] if flag == "_" else ["pending"]),
+                  None if safe else "E_MUST_USE")
+    # Projection must retain the last position and the original origins.
+    split = [first, "[Ok(_), Err(true)]", "[Ok(_), Err(false)]"]
+    check(pair_type, split + ["[*_]"])
+    msg = check(pair_type, split + ["[*_, Err(_)]"], "E_PATTERN")
+    assert set(map(int, re.findall(r"main\.lsyn:(\d+):", msg))) == {3, 5, 7, 9}, msg
+    msg = check(pair_type, split + ["[Ok(_), Err(_)]"], "E_PATTERN")
+    assert set(map(int, re.findall(r"main\.lsyn:(\d+):", msg))) == {5, 7, 9}, msg
+    check(pair_type, [first, "[*_, _]"], "E_MUST_USE")
+    check(pair_type, [first, "[_, *_]"], "E_MUST_USE")
+    # Ok can contain a further obligation. Neither the prefix summary
+    # nor the explicit-constructor shortcut may discard it.
+    nested_result = "Array[Result[Result[Int, Bool], Bool], 1]"
+    for arm in ("[*_]", "_", "[_]", "[Ok(_)]"):
+        check(nested_result, ["[Err(_)]", arm], "E_MUST_USE")
+    check(nested_result, ["[Ok(_) | Err(_)]"], "E_MUST_USE")
+    check(nested_result, ["[Err(_)]", "[Ok(Err(_))]", "[*_]"])
 
     # Compare tag-prefix coverage to every input in the finite domain.
     # A query may constrain either end. Previously covered subtrees can
