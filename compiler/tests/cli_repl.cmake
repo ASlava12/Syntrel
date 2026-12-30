@@ -177,6 +177,16 @@ var label: Text
 "text"
 ]=] "E_DIVIDE_ZERO.*<repl:6>:1:16" "E_TYPE" "immutable binding 'n'" "immutable binding declared here: <repl:13>:1:10")
 
+repl([=[var n = 41
+val read = () => n + 1
+n = 0
+:type read
+read()
+val create = () => Shared(n).get()
+:type create
+create()
+]=] 0 "() -> Int effects []\n42\n() -> Int effects [identity]\n0\n")
+
 repl([=[val n = 3
 val before: (Int) -> Int effects [] = x => x + n
 :replace n = n * 2

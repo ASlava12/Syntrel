@@ -3989,6 +3989,71 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void inferred_thunks() {
+    auto m=compile(R"LANG(function inc(x: Int) -> Int:
+    return x + 1
+function snapshot(n: Int) -> Int:
+    var count = n
+    val read = () => count + 1
+    count = 0
+    return read()
+function fresh(n: Int) -> Int:
+    return Shared(n).get()
+function call(n: Int) -> Int:
+    val create = () => fresh(n)
+    return create()
+function idle(n: Int) -> Int:
+    effects []
+    val create = () => fresh(n)
+    ignore create
+    return n
+function nested(n: Int) -> Int:
+    val make = () => (() => Shared(n).get())
+    val read = make()
+    return read()
+function generic[T](x: T) -> T:
+    val f = () => x
+    return f()
+function number() -> Int:
+    val f = () => 42
+    return generic(f())
+function choose(n: Int) -> Int:
+    val f = () => inc
+    val cb = f()
+    return cb(n)
+function optional(n: Option[Int]) -> Option[Int]:
+    val f = () => Some(n? + 1)
+    return f()
+function checked(n: Int) -> Result[Int, Bool]:
+    if n == 0:
+        return Err(true)
+    return Ok(n)
+function result(n: Int) -> Result[Int, Bool]:
+    val f = () => Ok(checked(n)? + 1)
+    return f()
+function options() -> Bool:
+    return optional(Some(2)) == Some(3) and optional(None) == None
+function results() -> Bool:
+    return result(2) == Ok(3) and result(0) == Err(true)
+function sibling(n: Int) -> Int:
+    effects []
+    val effectful = () => Shared(n).get()
+    val pure = () => n
+    ignore effectful
+    return pure()
+)LANG");
+    check(interpret(m,"snapshot",{integer("41")}).str()=="42","nullary lambda snapshots mutable input");
+    check(interpret(m,"number").str()=="42" && interpret(m,"choose",{integer("41")}).str()=="42",
+        "infer constant, generic capture and function-valued result");
+    check(m.function("call").inferred_effects==effect_identity &&
+        !m.function("idle").inferred_effects && !m.function("sibling").inferred_effects,
+        "creation stays pure, invocation sees transitive effects, sibling bounds are independent");
+    check(m.function("nested").inferred_effects==effect_identity &&
+        interpret(m,"nested",{integer("41")}).str()=="41","nested lambdas retain their own result and effects");
+    check(interpret(m,"options").str()=="true" && interpret(m,"results").str()=="true",
+        "local propagation in inferred Option and Result lambdas");
+}
+
 void closures() {
     auto m=compile(R"LANG(type Fn = (Int) -> Int effects []
 type Thunk = () -> Int effects []
@@ -4095,6 +4160,14 @@ function result_value(value: Int) -> Result[Int, Bool]:
     return Ok(value)
 )LANG");
     for (const auto& [code,body]:std::vector<std::pair<std::string,std::string>>{
+        {"E_INFER","    val f = () => None\n"},
+        {"E_INFER","    val f = () => []\n"},
+        {"E_PROPAGATE","    val f = () => Some(1)? + 1\n"},
+        {"E_MUTABILITY","    var n = 1\n    val f = () => modify(inout n)\n"},
+        {"E_MOVE","    val n = 1\n    val f = () => consume(take n)\n"},
+        {"E_MUST_USE","    val r = result_value(1)\n    val f = () => r\n"},
+        {"E_EFFECT","    effects []\n    val f = () => Shared(0).get()\n    ignore f()\n"},
+        {"E_EFFECT","    val f: () -> Int effects [] = () => Shared(0).get()\n"},
         {"E_INFER","    val callback = x => x\n"},
         {"E_ARGUMENT","    val callback: Fn = () => 1\n"},
         {"E_NAME","    val callback: (Int, Int) -> Int effects [] = (x, x) => x\n"},
@@ -4386,7 +4459,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

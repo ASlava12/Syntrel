@@ -6137,6 +6137,19 @@ private:
             value.type=target;value.kind=ExprKind::Literal;value.args.clear();
         }
     }
+    // Keep evidence even when lowering eliminates the reference. Only
+    // context-free values may refine their provisional effect bound.
+    EffectMask record_callback_bound(const std::string& target,EffectMask base,const Span& span,bool infer) {
+        if (infer && callback_bounds_) {
+            auto known=callback_bounds_->find(target);
+            if (known!=callback_bounds_->end()) base|=known->second;
+        }
+        if (output_.reference_effects.size()>=limits_.mir.effect_work)
+            fail("E_LIMIT","function reference evidence exceeds effect analysis budget",span);
+        output_.reference_effects.push_back({target,base,span,infer});
+        return base;
+    }
+
     Expression resolve_lambda(const Expr& input,std::size_t nesting,const Type* expected,
                               std::optional<Expression> immediate={},LambdaUse use=LambdaUse::Ordinary,
                               std::optional<GenericAlias> forwarded={}) {
@@ -6146,14 +6159,19 @@ private:
             fail("E_HIR","malformed lambda expression",span);
         const bool task=use==LambdaUse::Task;
         const bool direct=task || immediate.has_value();
-        if (!direct && (!expected || !expected->is_callable()))
+        // An ordinary nullary lambda needs no input types from its context.
+        // Keep it as an escaping value, with the usual snapshot checks.
+        const bool standalone=!direct && !expected && input.lambda_parameters.empty();
+        const bool contextual=!direct && !standalone;
+        if (contextual && (!expected || !expected->is_callable()))
             fail("E_INFER","lambda needs an expected function type (including its effect bound)",span);
-        if (!direct)
+        if (contextual)
             for (std::size_t i=0;i<expected->parameter_count();++i)
                 if (symbolic(expected->elements[i]))
                     fail("E_INFER","cannot infer lambda parameter type yet",span);
-        const bool infer_result=direct?(!expected || use==LambdaUse::PropagatedStage):symbolic(expected->callable_result());
-        if (input.lambda_parameters.size()!=(task?0:immediate?1:expected->parameter_count()))
+        const auto* hint=contextual?&expected->callable_result():expected;
+        const bool infer_result=!hint || use==LambdaUse::PropagatedStage || (contextual && symbolic(*hint));
+        if (input.lambda_parameters.size()!=(contextual?expected->parameter_count():immediate?1:0))
             fail("E_ARGUMENT","lambda parameter count does not match expected type",span);
         // Expression-only syntax has no declaration-bearing expression
         // other than nested lambdas. Track their lexical parameter scopes
@@ -6165,8 +6183,8 @@ private:
         if (child.name.size()>readable_symbol_bytes)
             child.name="<lambda:#"+symbol_digest(child.name)+">";
         child.span=span;
-        child.result=infer_result?Type::unit():(direct?*expected:expected->callable_result());
-        if (!direct) {child.effect_upper=expected->callable_effects;child.effect_span=span;}
+        child.result=infer_result?Type::unit():*hint;
+        if (contextual) {child.effect_upper=expected->callable_effects;child.effect_span=span;}
         for (std::size_t i=0;i<input.lambda_parameters.size();++i) {
             auto name=input.lambda_parameters[i];
             auto site=input.lambda_parameter_spans[i];
@@ -6256,7 +6274,7 @@ private:
         // The outer ? collects the stage error. Supplying a success type
         // should help infer Ok(...), without forcing the stage to return a list.
         auto resolved=infer_result || use==LambdaUse::CollectErrors
-            ?resolver.inferred_lambda_body(input.args[0],direct?expected:&expected->callable_result(),use)
+            ?resolver.inferred_lambda_body(input.args[0],hint,use)
             :resolver.run(child);
         resolved.capture_count=direct?0:captures.size();
         check_access(resolved,signatures_,dependencies_);check_must_use(resolved,dependencies_,false);
@@ -6284,11 +6302,9 @@ private:
             if (captures.empty()) out.argument_modes.clear();
             return out;
         }
-        auto callable=*expected;
-        if (infer_result) {
-            callable.elements.back()=std::move(result);
-            check_type(callable,limits_,span);
-        }
+        auto callable=standalone?Type::callable({},std::move(result),{},record_callback_bound(name,0,span,true)):*expected;
+        if (contextual && infer_result) callable.elements.back()=std::move(result);
+        if (infer_result) check_type(callable,limits_,span);
         return {captures.empty()?ExprKind::FunctionRef:ExprKind::ClosureCreate,std::move(callable),std::move(captures),{},std::move(name),{},span};
     }
     Expression task_call(const Expr& job,std::size_t nesting) {
@@ -6448,23 +6464,11 @@ private:
         if (shortened) forwarded=types;
         auto target=arguments.empty()?resolved_name:demand_specialization(resolved_name,std::move(types),span);
         if (pending_result(result)) result=instance_result(target);
-        const bool infer=!expected && !sig.effect_upper;
-        if (infer && callback_bounds_) {
-            auto known=callback_bounds_->find(target);
-            if (known!=callback_bounds_->end()) bound|=known->second;
-        }
+        if (!sig.effect_upper) bound=record_callback_bound(target,bound,span,!expected);
         auto type=Type::callable(std::move(params),std::move(result),sig.modes,bound);
         check_type(type,limits_,span);
         if (exact_context) expect(type,*expected,span);
         consult(resolved_name,declaration,false);
-        // Type correctness is required even if lowering proves the
-        // enclosing path dead. Retain deferred inferred bound evidence
-        // independently from actual FunctionRef operations.
-        if (!sig.effect_upper) {
-            if (output_.reference_effects.size()>=limits_.mir.effect_work)
-                fail("E_LIMIT","function reference evidence exceeds effect analysis budget",span);
-            output_.reference_effects.push_back({target,bound,span,infer});
-        }
         if (shortened)
             return forwarding_callback(span,nesting,type,{resolved_name,std::move(forwarded),span,input.name});
         return {ExprKind::FunctionRef,std::move(type),{}, {},std::move(target),{},span};

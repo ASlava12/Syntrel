@@ -1875,6 +1875,32 @@ function b(n: Int) -> Int:
 )LANG","forward.lsyn"),5);
 }
 
+void inferred_thunk_queries() {
+    auto ast=frontend::parse(R"LANG(function leaf(n: Int) -> Int:
+    return n
+function read(n: Int) -> Int:
+    val create = () => (() => leaf(n))
+    val callback = create()
+    return callback()
+)LANG","thunk.lsyn");
+    CompilerSession session;
+    auto first=session.compile(ast);
+    auto pure=ast.functions.front().body;
+    auto edit=frontend::parse("function leaf(n: Int) -> Int:\n    return Shared(n + 1).get()\n","edit.lsyn");
+    ast.functions.front().body=edit.functions.front().body;
+    auto changed=session.compile(ast);
+    check(changed.module.get()==hir::compile(ast).get() &&
+        changed.module.function("read").inferred_effects==effect_identity &&
+        interpret(changed.module,"read",{numeric::parse_integer("41")}).str()=="42","nested lambda acquires transitive effect after edit");
+    auto warm=session.compile(ast);
+    check(warm.report.hits==2 && !warm.report.misses && warm.module.get()==changed.module.get(),
+        "nested lambda effect replays on cache hit");
+    ast.functions.front().body=pure;
+    auto restored=session.compile(ast);
+    check(restored.module.get()==first.module.get() && !restored.module.function("read").inferred_effects,
+        "removing transitive effect restores initial nested lambda types");
+}
+
 void callable_queries() {
     CompilerSession session;
     auto ast=frontend::parse(R"LANG(function leaf(x: Int) -> Int:
@@ -2399,7 +2425,7 @@ void entry_queries() {
 }
 int main() {
     try {
-        bool_copy_queries(); queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callback_replay_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
+        bool_copy_queries(); queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callback_replay_queries(); inferred_thunk_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
         chain_queries(); module_queries(); visibility_queries(); shifted_queries(); initializer_queries();
         std::cout<<"Queries: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
