@@ -64,27 +64,18 @@ def loader_visits(functions):
     # The trip counts below are manual invariants. Require a review when
     # their source changes, even if the MIR still has the same loop headers.
     loader = (src / "loader.lsyn").read_bytes()
-    reviewed = [frames[frames.index(b"public function free_ranges["):frames.index(b"public function place_pair(")],
-                frames[frames.index(b"public function plan_runs["):],
+    reviewed = [frames[frames.index(b"public function plan_runs["):],
                 loader[loader.index(b"function validate("):loader.index(b"function dispatch(")]]
     code = [line.partition(b"#")[0].rstrip() for part in reviewed for line in part.splitlines()]
     digest = sha256(b"\n".join(line for line in code if line)).hexdigest()
-    if digest != "84022b0f896509b2dcef195d59f7221bc5bde364ea7fb5c355f74372ede54a02":
+    if digest != "632d087613d3bacfa1bbb2375c6212f5dbe9ae401014f0e7a7d9b84711814d55":
         raise ValueError(f"Review ADR 1128 loop invariants after source change ({digest})")
     # Count header visits, including the final failed condition.
-    records = 40
     gaps = 5
-    batches = (records + 2) // 3
     # Up to three segment decisions, then one stack placement per prefix.
     # If two gaps admit the stack, the other also admits the final tables.
     prefixes = sum(gaps ** i for i in range(4)) + gaps ** 3
     loops = {
-        "free_ranges::[Array[Unit, 80]]": {
-            b"while true:": records + 1,
-            b"while i < end:": None,
-            b"while bits != 0:": None,
-            b"and left < right:": None,
-        },
         "plan_runs::[Array[Unit, 10], Array[Unit, 5]]": {
             b"while depth < N:": prefixes * (gaps + 1) + 1,
             # Each decrement removes one prefix (even a zero request).
@@ -92,14 +83,11 @@ def loader_visits(functions):
             b"while true:": prefixes,
         },
     }
-    # Each record and the trailing gap can start at most one insertion.
-    # Both inner loop costs come from the compiler, not the table sizes.
-    entries = {b"while bits != 0:": batches, b"and left < right:": records + 1}
-    by_name = {name: (blocks, local) for name, blocks, _, local in functions.values()}
+    by_name = {name: blocks for name, blocks, _, _ in functions.values()}
     visits = {}
     for suffix, limits in loops.items():
         name = "std::frames::" + suffix
-        blocks, local = by_name[name]
+        blocks = by_name[name]
         visits[name] = {}
         headers = {j for i, (_, _, edges, _) in blocks.items() for j in edges if j <= i}
         for marker, count in limits.items():
@@ -107,19 +95,7 @@ def loader_visits(functions):
                        if i in headers and frames.startswith(marker, off)]
             if len(matches) != 1:
                 raise ValueError(f"Review loop bound for {name} {marker!r}: {matches}")
-            header = matches[0]
-            if count is None:
-                if header not in local:
-                    raise ValueError(f"Missing per-entry bound for {name} {marker!r}")
-                if marker == b"while i < end:":
-                    # Ordered mode is invariant. On a break, both cursors
-                    # carry over without widening, so all restarts share
-                    # one interval. Charge one initial test per restart and
-                    # a single scan's backedges across the whole traversal.
-                    count = records + local[header] - 1
-                else:
-                    count = entries[marker] * local[header]
-            visits[name][header] = count
+            visits[name][matches[0]] = count
     return visits
 
 
@@ -130,7 +106,7 @@ def check(cli):
     visits = loader_visits(functions)
     totals, depths = costs(functions, visits)
     for fid, (name, _, automatic, local) in functions.items():
-        if name in visits:
+        if name in visits or "free_ranges::" in name:
             print(name, totals[fid], "automatic visits", automatic, "per entry", local)
     assembly = (src / "elf.S").read_text()
     limits = re.findall(r"li a4, (\d+)\s+li a5, (\d+)\s+addi a6, sp, 1016\s+"

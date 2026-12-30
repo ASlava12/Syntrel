@@ -198,6 +198,18 @@ inline LoopVisits loop_visits(const Function& f,
         }
         return std::min(cap,high);
     };
+    auto population=[&](Reg value,U width) {
+        auto cap=[&](Reg r) {
+            auto it=defs.find(r);
+            if (it!=defs.end() && it->second->op==Op::Constant)
+                width=std::min<U>(width,it->second->literal->bits.popcount());
+        };
+        cap(value);
+        auto it=defs.find(value);
+        if (it!=defs.end() && it->second->op==Op::BitAnd)
+            for (auto arg:it->second->operands) cap(arg);
+        return width;
+    };
     LoopVisits result;
     std::vector<std::optional<BlockId>> owner(f.blocks.size());
     using Origins=std::unordered_map<Reg,Reg>;
@@ -389,11 +401,11 @@ inline LoopVisits loop_visits(const Function& f,
         return loop;
     };
     auto analyze=[&](BlockId h,const Loop* outer,const Instruction& test,
-                     const Origins& origins,bool shifting)->std::optional<Loop> {
+                     const Origins& origins,bool mask_loop)->std::optional<Loop> {
         const auto& header=f.blocks[h];
         bool reversed=false;
         std::optional<U> limit;
-        if (shifting) {
+        if (mask_loop) {
             // Only unsigned comparisons equivalent to a nonzero test.
             if (test.literal || (test.op!=Op::NotEqual && test.op!=Op::Greater && test.op!=Op::Less))
                 return {};
@@ -422,18 +434,22 @@ inline LoopVisits loop_visits(const Function& f,
         if (auto it=origins.find(counter);it!=origins.end()) counter=it->second;
         auto param=std::find_if(header.parameters.begin(),header.parameters.end(),
                                [&](const Binding& p){return p.id==counter;});
-        if (param==header.parameters.end() || (!shifting && param->type.overflow!=OverflowPolicy::Checked)) return {};
-        const bool up=!shifting && ((test.op==Op::Less || test.op==Op::LessEqual)!=reversed);
+        if (param==header.parameters.end() || (!mask_loop && param->type.overflow!=OverflowPolicy::Checked)) return {};
+        const bool up=!mask_loop && ((test.op==Op::Less || test.op==Op::LessEqual)!=reversed);
         const bool inclusive=test.op==Op::LessEqual || test.op==Op::GreaterEqual;
         // Flip the sign bit to map signed comparisons to unsigned distances.
         const auto width=param->type.is_big_integer()?64:param->type.bits;
         const U sign=param->type.is_signed()?U{1}<<(width-1):0;
         std::optional<U> start,step;
-        bool valid=true,uniform=true;
+        bool valid=true,uniform=true,clears=false;
+        U ones=0;
         std::vector<std::pair<Reg,bool>> pending;
         for (auto [from,r]:inputs.at(counter)) {
             if (owner[from]==h) pending.emplace_back(r,false);
-            else if (shifting && !start) start=mask_width(r,width);
+            else if (mask_loop && !start) {
+                start=mask_width(r,width);
+                ones=population(r,*start);
+            }
             else if (auto c=literal(r);c && !start) start=*c^sign;
             else valid=false;
         }
@@ -455,13 +471,28 @@ inline LoopVisits loop_visits(const Function& f,
                     if (owner[from]!=h) valid=false;
                     pending.emplace_back(value,updated);
                 }
+            } else if (mask_loop && !updated && defs.contains(r) && defs.at(r)->op==Op::BitAnd) {
+                // Both operands must refer to the current header value.
+                // For nonzero x, x & (x - 1) clears exactly one set bit.
+                const auto& args=defs.at(r)->operands;
+                auto decrement=[&](Reg arg) {
+                    auto source=forwarded_source(arg,h);
+                    if (!source || !defs.contains(*source)) return false;
+                    const auto& sub=*defs.at(*source);
+                    return sub.op==Op::Sub && !sub.literal && literal(sub.operands[1])==1 &&
+                           forwarded_source(sub.operands[0],h)==counter;
+                };
+                const auto side=forwarded_source(args[0],h)==counter?0:1;
+                if (!decrement(args[1-side])) return {};
+                pending.emplace_back(args[side],true);
+                clears=true;
             } else if (auto it=defs.find(r);!updated && it!=defs.end() &&
-                       it->second->op==(shifting?Op::Shr:up?Op::Add:Op::Sub)) {
+                       it->second->op==(mask_loop?Op::Shr:up?Op::Add:Op::Sub)) {
                 const auto& inst=*it->second;
                 const auto& args=inst.operands;
                 const auto side=!inst.literal && up && literal(args[0])?0:1;
                 auto delta=inst.literal?bits(*inst.literal):literal(args[side]);
-                if (shifting) {
+                if (mask_loop) {
                     const auto it=defs.find(args[1]);
                     if (it==defs.end() || it->second->op!=Op::Constant) return {};
                     const auto shifted=numeric::shift_bound(param->type,*it->second->literal);
@@ -476,7 +507,18 @@ inline LoopVisits loop_visits(const Function& f,
                 }
             } else valid=false;
         }
-        if (!valid || !reached || !step) return {};
+        if (!valid || !reached) return {};
+        if (clears) {
+            // A shift may discard only zeroes. Charge every clear to the
+            // initial population, and nonfinal shifts to the initial width.
+            // If a shift ends the loop, at least one clear was unused.
+            const U shifts=step && *start?(*start-1)/step.value():0;
+            const U trips=ones+shifts;
+            const U starts=outer?outer->bodies:1;
+            if (starts>UINT64_MAX/(trips+1)) return {};
+            return Loop{counter,0,0,0,trips,starts,starts*trips,false,false,false};
+        }
+        if (!step) return {};
         // A dependent upper (lower) limit can use the largest (smallest)
         // value reached by the outer counter, even with unequal advances.
         const U stop=dependent?(up==outer->up?outer->last:outer->start):(*limit^sign);
@@ -509,7 +551,7 @@ inline LoopVisits loop_visits(const Function& f,
         const U count=x*y;
         if (groups && count>(UINT64_MAX-starts)/groups) return {};
         const U bodies=count*groups;
-        return Loop{counter,*start,*step,last,trips,starts,bodies,up,uniform,!shifting};
+        return Loop{counter,*start,*step,last,trips,starts,bodies,up,uniform,!mask_loop};
     };
     // Upper endpoint of an unsigned range. Follow forwarding and checked
     // decreases to every seed, including paths around an enclosing loop.
@@ -725,6 +767,75 @@ inline LoopVisits loop_visits(const Function& f,
         }
         return {};
     };
+    // A bitwise AND can preserve the entire mask. Require a comparison
+    // of the actual value carried back to the header with its old value.
+    // Follow the single return path backwards through forwarding blocks.
+    auto mask_tail=[&](BlockId h,const Loop* outer)->std::optional<Loop> {
+        const auto& params=f.blocks[h].parameters;
+        std::vector<Reg> carried;
+        for (const auto& p:params) carried.push_back(p.id);
+        auto id=h;
+        for (;;) {
+            std::optional<BlockId> pred;
+            for (auto from:predecessors[id]) if (owner[from]==h) {
+                if (pred) return {};
+                pred=from;
+            }
+            if (!pred || *pred==h) return {};
+            const auto& exit=f.blocks[*pred].exit;
+            const auto side=exit.edges.front().target==id?0:1;
+            const auto& edge=exit.edges[side];
+            std::unordered_map<Reg,Reg> substitutions;
+            const auto& args=f.blocks[id].parameters;
+            for (std::size_t j=0;j<args.size();++j) substitutions.emplace(args[j].id,edge.arguments[j]);
+            for (auto& r:carried) if (substitutions.contains(r)) r=substitutions.at(r);
+            id=*pred;
+            if (exit.kind!=ExitKind::Branch) continue;
+            if (owner[exit.edges[1-side].target]==h || !defs.contains(*exit.value)) return {};
+            const auto& test=*defs.at(*exit.value);
+            if (test.op!=(side?Op::Equal:Op::NotEqual) || test.literal) return {};
+            for (std::size_t j=0;j<params.size();++j) {
+                const auto& p=params[j];
+                if (p.type.kind!=TypeKind::Unsigned) continue;
+                const auto& cmp=test.operands;
+                if (carried[j]!=cmp[0] && carried[j]!=cmp[1]) continue;
+                const auto old=carried[j]==cmp[0]?cmp[1]:cmp[0];
+                if (forwarded_source(old,h)!=p.id) continue;
+                // At a join, every source must be the old mask or its
+                // intersection with another value. No path may set a bit.
+                std::vector<Reg> work{carried[j]};
+                std::unordered_set<Reg> seen;
+                bool cleared=false;
+                while (!work.empty()) {
+                    auto r=work.back();
+                    work.pop_back();
+                    if (r==p.id || !seen.insert(r).second) continue;
+                    if (auto it=inputs.find(r);it!=inputs.end()) {
+                        for (auto [from,value]:it->second) {
+                            if (owner[from]!=h) return {};
+                            work.push_back(value);
+                        }
+                    } else {
+                        if (!defs.contains(r) || defs.at(r)->op!=Op::BitAnd) return {};
+                        const auto& operands=defs.at(r)->operands;
+                        if (forwarded_source(operands[0],h)!=p.id &&
+                            forwarded_source(operands[1],h)!=p.id) return {};
+                        cleared=true;
+                    }
+                }
+                if (!cleared) return {};
+                std::optional<U> trips;
+                for (auto [from,value]:inputs.at(p.id)) if (owner[from]!=h) {
+                    if (trips) return {};
+                    trips=population(value,mask_width(value,p.type.bits));
+                }
+                const U starts=outer?outer->bodies:1;
+                if (!trips || starts>UINT64_MAX/(*trips+1)) return {};
+                return Loop{p.id,0,0,0,*trips,starts,starts * *trips,false,false,false};
+            }
+            return {};
+        }
+    };
     while (!order.empty()) {
         const auto h=order.back();
         order.pop_back();
@@ -757,11 +868,15 @@ inline LoopVisits loop_visits(const Function& f,
             loop=test.op==Op::IsVariant?range_loop(h,outer,test):infer(h,outer,test,{});
         }
         if (!loop) loop=compound(h,outer,component);
+        const bool tail=!loop;
+        if (tail) loop=mask_tail(h,outer);
         if (loop) {
             const U visits=loop->starts+loop->bodies;
             if (parent[h] && !outer) result.per_entry[h]=visits;
             else {
                 result.total[h]=visits;
+                // Nested loops may run even on the final unchanged mask.
+                if (tail) loop->bodies=visits;
                 loops.emplace(h,*loop);
             }
         }

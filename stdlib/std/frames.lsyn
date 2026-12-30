@@ -151,6 +151,7 @@ public function free_ranges[comptime N](base: UInt[64], limit: UInt[64], used: A
     var second: UInt[64] = N
     var third: UInt[64] = N
     while true:
+        val previous_active = active
         var start = limit
         var finish = limit
         if active != 0:
@@ -218,7 +219,10 @@ public function free_ranges[comptime N](base: UInt[64], limit: UInt[64], used: A
                     left = old_left
                     right = old_right
                 j += 2
-        if start == limit:
+        # No record is removed only when processing the trailing gap.
+        if active == previous_active:
+            if active != 0:
+                return None
             break
         cursor = finish
     return Some(gaps)

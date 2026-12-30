@@ -59,8 +59,8 @@ function recurse(x: Int) -> Int:
     unsupported("wrapper", b"direct synchronous calls", b"return fn(x)")
     unsupported("trial", b"direct synchronous calls",
                 source=Path(__file__).parent / "fixtures/task_scalar_join.lsyn")
-    unsupported("validate", b"unknown number of loop entries", b"6 visits per entry",
-                b"while i < end", b"while depth < N", b"std::frames::plan_runs",
+    unsupported("validate", b"unknown loop visit bound", b"while true:",
+                b"while depth < N", b"std::frames::plan_runs",
                 source=Path(__file__).resolve().parents[2] / "examples/kernel/riscv64/loader.lsyn")
 
     totals, depths = costs(graph("branch"), {})
@@ -784,6 +784,152 @@ function scatter(flag: Bool) -> UInt[64]:
             output = subprocess.check_output([cli, mode, "--steps", str(budget), path,
                                               "bitmap", str(2**64 - 1)], timeout=10)
             assert int(output) == words // 2, output
+
+    # All five loops in the loader's 40-record scan have global bounds.
+    path.write_text("""from std import frames
+
+function free(base: UInt[64], limit: UInt[64], used: Array[UInt[64], 80]) -> Option[Array[UInt[64], 10]]:
+    return frames.free_ranges(base, limit, used)
+""")
+    functions = graph("free")
+    assert sorted(functions[1][2].values()) == [41, 41, 246, 1681, 1681], functions
+    automatic("free", functions)
+
+    # Clearing and shifting are distinct measures. Alternating both on
+    # 255 needs eight clears and seven shifts, not just eight passes.
+    path.write_text("""function sparse(input: UInt[8]) -> Int:
+    var bits = input & 133
+    var i = 0
+    while bits != 0:
+        bits = (bits - 1) & bits
+        i += 1
+    return i
+
+function mixed() -> Int:
+    var bits: UInt[8] = 255
+    var i = 0
+    while bits != 0:
+        if (bits & 1) != 0:
+            bits = bits & (bits - 1)
+        else:
+            bits = bits >> 1
+        i += 1
+    return i
+
+function guarded(input: UInt[8], keep: UInt[8]) -> Int:
+    var bits = input
+    var i = 0
+    while true:
+        val next = bits & keep
+        if next == bits:
+            break
+        bits = next
+        i += 1
+    return i
+
+function wrong(input: UInt[8]) -> Int:
+    var bits = input
+    var i = 0
+    while bits != 0:
+        bits = bits & (bits - 2)
+        i += 1
+    return i
+
+function unchanged(input: UInt[8]) -> UInt[8]:
+    var bits = input
+    while bits != 0:
+        bits = bits & 7
+    return bits
+
+function bypass(input: UInt[8], skip: Bool) -> UInt[8]:
+    var bits = input
+    while bits != 0:
+        if skip:
+            continue
+        bits = bits & (bits - 1)
+    return bits
+
+function stale(input: UInt[8]) -> UInt[8]:
+    var bits = input
+    while bits != 0:
+        bits = bits & (input - 1)
+    return bits
+
+function reset(input: UInt[8]) -> UInt[8]:
+    var bits = input
+    while true:
+        val old = bits
+        bits = bits & 7
+        if old == bits:
+            break
+        bits = input
+    return bits
+
+function toggled(input: UInt[8]) -> UInt[8]:
+    var bits = input
+    while true:
+        val old = bits
+        bits = ~bits
+        if bits == old:
+            break
+    return bits
+
+function inverted(input: UInt[8]) -> UInt[8]:
+    var bits = input
+    while true:
+        val old = bits
+        bits = bits & 7
+        if bits != old:
+            break
+    return bits
+function tail(mask: UInt[8]) -> Int:
+    var bits = mask
+    var i = 0
+    while true:
+        val old = bits
+        if bits != 0:
+            bits = bits & (bits - 1)
+        var j = 0
+        while j < 3:
+            j += 1
+            i += 1
+        if bits == old:
+            break
+    return i
+""")
+    for name, visits, args, expected_value in (
+        ("sparse", [4], ["255"], 3), ("mixed", [16], [], 15),
+        ("guarded", [9], ["255", "7"], 1), ("guarded", [9], ["7", "7"], 0),
+        # The unchanged final pass also enters the nested loop.
+        ("tail", [9, 36], ["255"], 27), ("tail", [9, 36], ["0"], 3),
+    ):
+        functions = graph(name)
+        assert list(functions[0][2].values()) == visits, functions
+        budget = automatic(name, functions)
+        for mode in ("run", "jit"):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path, name, *args],
+                                          timeout=10)
+            assert int(out) == expected_value, (name, args, out)
+    for name in ("wrong", "unchanged", "bypass", "stale", "reset", "toggled", "inverted"):
+        unsupported(name, b"unknown loop visit bound")
+
+    for first in range(0, 256, 64):
+        definitions, calls, expected = [], [], {}
+        for value in range(first, first+64):
+            name = f"clear{value}"
+            count = bin(value).count("1")
+            definitions.append(f"""function {name}() -> Int:
+    var bits: UInt[8] = {value}
+    var n = 0
+    while true:
+        if bits == 0:
+            return n
+        bits = bits & (bits - 1)
+        n += 1
+""")
+            calls.append(f"    assert {name}() == {count}")
+            expected[name] = [count+1]
+        verify_batch(definitions, calls, expected)
 
     # Exhaust all byte values, including zero and shifts beyond the width.
     for step, guard in [(1, "bits != 0"), (3, "0 != bits"), (8, "bits > 0"), (9, "0 < bits")]:
