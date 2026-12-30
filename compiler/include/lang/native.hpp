@@ -52,11 +52,15 @@ struct NativeObject {
     std::string target;
     NativeEntry entry;
     std::vector<std::uint8_t> object;
+    // Empty for the default ABI export. Otherwise the undecorated linker name.
+    std::string export_symbol{};
 };
 NativeIR emit_llvm_ir(const VerifiedModule& module, std::string_view entry, NativeOptions options = {});
 // Undefined link symbols in a generated object, with platform decoration.
 std::vector<std::string> object_imports(const NativeObject& object);
 NativeObject emit_object(const VerifiedModule& module, std::string_view entry, NativeOptions options = {});
+NativeObject emit_named_object(const VerifiedModule& module, std::string_view entry, std::string_view label,
+                               NativeOptions options = {});
 
 // Transient library codegen probe. Internal calling convention, no packed
 // entry or stable linkable ABI. Empty roots only validate the target.

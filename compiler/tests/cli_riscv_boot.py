@@ -7,7 +7,7 @@ import tempfile
 
 cli = sys.argv[1]
 src = Path(__file__).resolve().parents[2] / "examples/kernel/riscv64"
-tools = ["llvm-mc", "llvm-objcopy", "ld.lld", "llvm-nm", "qemu-system-riscv64"]
+tools = ["llvm-mc", "ld.lld", "llvm-nm", "qemu-system-riscv64"]
 missing = [tool for tool in tools if not shutil.which(tool)]
 if missing:
     print("Missing tools:", ", ".join(missing))
@@ -27,9 +27,11 @@ with tempfile.TemporaryDirectory() as work:
         run("llvm-mc", "-triple=riscv64-unknown-none-elf", "-mattr=+m,+a,+c,+zicsr,+zifencei",
             "-filetype=obj", path, "-o", start)
 
-    def emit(source, function, obj):
-        report = run(cli, "emit-object", source, function, obj, "riscv64-virt", "--report")
-        assert b"entry\tsyntrel_entry\n" in report and b"undefined" not in report and b"runtime" not in report
+    def emit(source, function, obj, *options):
+        report = run(cli, "emit-object", source, function, obj, "riscv64-virt", *options, "--report")
+        symbol = b"syntrel_entry_as_fault" if options else b"syntrel_entry"
+        assert b"entry\t" + symbol + b"\n" in report
+        assert b"undefined" not in report and b"runtime" not in report
 
     def link():
         run("ld.lld", "-m", "elf64lriscv", "--no-relax", "--no-undefined", "-static",
@@ -37,6 +39,7 @@ with tempfile.TemporaryDirectory() as work:
         assert not run("llvm-nm", "-u", image)
         symbols = {name: int(address, 16) for address, _, name in
                    (line.split() for line in run("llvm-nm", "--defined-only", image).decode().splitlines())}
+        assert symbols["syntrel_entry"] != symbols["syntrel_entry_as_fault"]
         for vector in ("trap_entry", "nested_trap", "park"):
             assert symbols[vector] % 4 == 0
         assert symbols["trap_stack_top"] % 16 == 0
@@ -56,8 +59,7 @@ with tempfile.TemporaryDirectory() as work:
         execute(status, uart)
 
     assemble(src / "start.S")
-    emit(src / "trap.lsyn", "fault", root / "fault.o")
-    run("llvm-objcopy", "--redefine-sym", "syntrel_entry=syntrel_fault", root / "fault.o", trap)
+    emit(src / "trap.lsyn", "fault", trap, "--export", "fault")
     boot(src / "pages.lsyn", 0, b"S\n")
     original = (src / "pages.lsyn").read_text()
     for expression, status, uart in [
@@ -75,10 +77,10 @@ with tempfile.TemporaryDirectory() as work:
     injected = root / "injected.S"
 
     def inject(insn, prelude="", nested=False, exhausted=False):
-        text = template.replace("    call syntrel_entry",
-                                f"    {prelude}\nfault_site:\n    {insn}\n    call syntrel_entry")
+        text = template.replace("    call syntrel_entry\n",
+                                f"    {prelude}\nfault_site:\n    {insn}\n    call syntrel_entry\n")
         if nested:
-            text = text.replace("    call syntrel_fault", "    ecall")
+            text = text.replace("    call syntrel_entry_as_fault", "    ecall")
         if exhausted:
             text = text.replace("li a4, 1048576", "li a4, 0")
         injected.write_text(text)

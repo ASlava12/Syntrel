@@ -68,7 +68,7 @@ trap_entry:
     li a4, 1048576
     li a5, 16
     addi a6, sp, 28
-    call syntrel_fault
+    call syntrel_entry_as_fault
     bnez a0, report_failed
     lbu t1, 24(sp)
     beqz t1, report_failed

@@ -3,7 +3,7 @@
 Пример вычисляет номер страницы по физическому адресу и выводит его как
 символ через UART. Машина QEMU virt запускает один аппаратный поток
 в машинном режиме без прошивки и гостевой ОС. Нужны Syntrel со сборкой
-LLVM для RISC-V, `llvm-mc`, `llvm-nm`, `llvm-objcopy`, `ld.lld` и `qemu-system-riscv64` в PATH.
+LLVM для RISC-V, `llvm-mc`, `llvm-nm`, `ld.lld` и `qemu-system-riscv64` в PATH.
 
 Из корня репозитория выполните следующие команды.
 
@@ -11,8 +11,7 @@ LLVM для RISC-V, `llvm-mc`, `llvm-nm`, `llvm-objcopy`, `ld.lld` и `qemu-syst
 src=examples/kernel/riscv64
 out=$(mktemp -d)
 syntrel emit-object "$src/pages.lsyn" boot "$out/page.o" riscv64-virt --report
-syntrel emit-object "$src/trap.lsyn" fault "$out/fault.o" riscv64-virt --report
-llvm-objcopy --redefine-sym syntrel_entry=syntrel_fault "$out/fault.o" "$out/trap.o"
+syntrel emit-object "$src/trap.lsyn" fault "$out/trap.o" riscv64-virt --export fault --report
 llvm-mc -triple=riscv64-unknown-none-elf -mattr=+m,+a,+c,+zicsr,+zifencei \
     -filetype=obj "$src/start.S" -o "$out/start.o"
 ld.lld -m elf64lriscv --no-relax --no-undefined -static -T "$src/virt.ld" \
@@ -45,8 +44,9 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
 обработчик переключает вектор на аварийную остановку, считывает `mcause`,
 `mepc` и `mtval` и устанавливает новый `sp`, не читая прежний стек.
 [Функция fault](trap.lsyn) получает три `UInt[64]` по упакованному ABI.
-Оба объекта экспортируют `syntrel_entry`, поэтому для второго объекта
-команда `llvm-objcopy` меняет имя символа перед линковкой.
+Основной объект экспортирует `syntrel_entry`. Для обработчика параметр
+[`--export fault`](../../portable/README.md#имена-экспортируемых-функций-adr-1069)
+задаёт имя `syntrel_entry_as_fault`. Стартовый код вызывает оба символа напрямую.
 
 Функция `riscv_virt.report_trap` выводит букву T и три шестнадцатеричных
 числа через `put_hex`. Каждое занимает 16 знаков. Буфер строки и куча

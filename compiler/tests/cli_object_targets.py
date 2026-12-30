@@ -18,10 +18,10 @@ def run(*args, fail=False):
     return (p.stderr if fail else p.stdout).decode()
 
 
-def check_header(name, data):
+def check_header(name, data, symbol="syntrel_entry"):
     arm = name.endswith("-arm64")
     if name == "aix-ppc64":
-        inspect_entry(data, "syntrel_entry")
+        inspect_entry(data, symbol)
         return
     if name in sunos:
         assert data[7] == 6  # ELFOSABI_SOLARIS
@@ -146,6 +146,22 @@ with tempfile.TemporaryDirectory() as d:
         assert not run("emit-object", source, "add", obj, triple)
         assert data == obj.read_bytes()
 
+        symbol = "syntrel_entry_as_Sum_2"
+        rows = run("emit-object", source, "add", obj, name, "--report", "--export", "Sum_2").splitlines()
+        named = obj.read_bytes()
+        assert rows == [f"target\t{normalized}", f"entry\t{symbol}", "abi\tsyntrel_entry",
+                        f"object_bytes\t{len(named)}"], (name, rows)
+        assert symbol.encode() in named, name
+        check_header(name, named, symbol)
+
+    original = obj.read_bytes()
+    for args in [("--export",), ("--export", "a", "--export", "b"), ("--report", "--report"),
+                 *(("--export", value) for value in ("", "2add", "x-y", "ab.cd", "a b", "a\tb",
+                                                     "a\nb", "имя", "--report"))]:
+        p = subprocess.run([sys.argv[1], "emit-object", source, "add", obj, *args], capture_output=True)
+        assert p.returncode and b"E_ARGUMENT" in p.stderr and not p.stdout, (args, p)
+        assert obj.read_bytes() == original
+
     # A shift by a small literal must not change the packed ABI or pull
     # a heap-backed Int into a fixed-width computation on any target.
     shifts = Path(__file__).parent / "fixtures/fixed_shifts.lsyn"
@@ -157,6 +173,9 @@ with tempfile.TemporaryDirectory() as d:
     for function in ("count", "wider"):
         report = run("emit-object", shifts, function, obj, "linux-x64", "--report")
         assert "runtime\tbigint" in report, (function, report)
+    rows = run("emit-object", shifts, "count", obj, "linux-x64", "--export", "shift", "--report").splitlines()
+    assert "entry\tsyntrel_entry_big_as_shift" in rows and "abi\tsyntrel_entry_big" in rows
+    assert "runtime\tbigint" in rows and b"syntrel_entry_big_as_shift" in obj.read_bytes()
     for mode in ("--both", "--aot"):
         assert "1 passed" in run("test", mode, shifts)
 
@@ -244,6 +263,9 @@ function size(data: Bytes) -> UInt[64]:
         assert {"undefined\tsyntrel_float_enter", "undefined\tsyntrel_float_leave"} <= set(rows)
         check_header(name, obj.read_bytes())
     probe = source.parents[1] / "edge/http/websocket/portable.lsyn"
+    rows = run("emit-object", probe, "inspect", obj, "linux-x64", "--export", "ws", "--report").splitlines()
+    assert "entry\tsyntrel_entry_lists_as_ws" in rows and "abi\tsyntrel_entry_lists" in rows
+    assert b"syntrel_entry_lists_as_ws" in obj.read_bytes()
     for name in sorted(packed | mips):
         rows = run("emit-object", probe, "inspect", obj, name, "--report").splitlines()
         assert "entry\tsyntrel_entry_lists" in rows
@@ -252,6 +274,9 @@ function size(data: Bytes) -> UInt[64]:
         assert {line for line in rows if line.startswith("runtime\t")} == {
             "runtime\tblob", "runtime\tlist"}
     fixture.write_text("@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
+    rows = run("emit-entry", fixture, obj, "--export", "launch", "--report").splitlines()
+    assert "entry\tsyntrel_entry_as_launch" in rows and "abi\tsyntrel_entry" in rows
+    assert b"syntrel_entry_as_launch" in obj.read_bytes()
     assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, "ios-arm64", "--report")
     for name in sorted(packed | extra):
         assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, name, "--report")

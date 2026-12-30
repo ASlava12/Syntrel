@@ -2559,9 +2559,9 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel component-session <expected source> <function> <library> <declared|one-shot|pinned|cold=ms> [typed arguments...]\n"
              <<"  syntrel emit-process [-O0|-O2] [--elide-proven] [limits] <file> <output> [target]\n"
              <<"  syntrel targets                    List packed object targets and LLVM triples\n"
-             <<"  syntrel emit-entry <file> <output> [target] [--report]\n"
+             <<"  syntrel emit-entry <file> <output> [target] [--export label] [--report]\n"
              <<"  syntrel emit-ir <file> <function>\n"
-             <<"  syntrel emit-object <file> <function> <output> [target] [--report]\n";
+             <<"  syntrel emit-object <file> <function> <output> [target] [--export label] [--report]\n";
 }
 bool command_help(std::ostream& out,std::string_view command) {
     std::ostringstream all;
@@ -2586,7 +2586,8 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="build-xcframework")
         out<<"  Create a new iOS device and simulator framework on macOS with Xcode.\n";
     if (command=="emit-object" || command=="emit-entry")
-        out<<"  Use a name from 'syntrel targets' or an LLVM triple. The default is the host.\n"
+        out<<"  --export label appends _as_label to the ABI symbol for linking multiple objects.\n"
+             "  Use a name from 'syntrel targets' or an LLVM triple. The default is the host.\n"
              "  --report lists ABI, runtime requirements and undefined symbols. No linking is performed.\n";
     if (command=="find") out<<"  Search public standard declarations and protocol examples offline. All terms must match.\n"
         "  Use --example to print one runnable program without executing it.\n"
@@ -2899,9 +2900,27 @@ int main(int argc,char** argv) {
             build_bundle(argv[output],profiles,project,packages?&*packages:nullptr,specialize,execution);
             return 0;
         }
-        const bool report=(command=="emit-object" || command=="emit-entry") && argc>2 &&
-                          std::string_view(argv[argc-1])=="--report";
-        if (report) --argc;
+        bool report=false;
+        std::optional<std::string_view> export_label;
+        if (command=="emit-object" || command=="emit-entry") {
+            const int first=command=="emit-object"?5:4;
+            if (argc>=first && (std::string_view(argv[first-1])=="--report" ||
+                               std::string_view(argv[first-1])=="--export"))
+                throw Diagnostic("E_ARGUMENT","missing object output path");
+            int positional=first;
+            for (int i=first;i<argc;++i) {
+                const std::string_view arg=argv[i];
+                if (arg=="--report") {
+                    if (report) throw Diagnostic("E_ARGUMENT","duplicate --report");
+                    report=true;
+                } else if (arg=="--export") {
+                    if (export_label) throw Diagnostic("E_ARGUMENT","duplicate --export");
+                    if (++i==argc) throw Diagnostic("E_ARGUMENT","missing --export label");
+                    export_label=argv[i];
+                } else argv[positional++]=argv[i];
+            }
+            if (argc>=first) argc=positional;
+        }
         const bool mobile=command=="build-xcframework" || command=="build-aar";
         const bool component=mobile || command=="check-component" || command=="build-component" || command=="run-component" || command=="component-session";
         if (((mobile || command=="build-component" || command=="check-component") && argc!=5)
@@ -3012,7 +3031,8 @@ int main(int argc,char** argv) {
             std::ostringstream details;
             auto bytes=[&] {
                 if (!emit_process) {
-                    auto object=emit_object(module,name,options);
+                    auto object=export_label?emit_named_object(module,name,*export_label,options):
+                                             emit_object(module,name,options);
                     if (report) objects::report(details,object);
                     return std::move(object.object);
                 }

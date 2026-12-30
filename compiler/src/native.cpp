@@ -4730,10 +4730,24 @@ std::vector<std::string> object_imports(const NativeObject& object) {
     return imports;
 }
 static NativeObject packed_object(const VerifiedModule& module,std::string_view entry,const NativeOptions& options,
-                                  detail::ResultBuffer mode) {
+                                  detail::ResultBuffer mode,std::string_view label={}) {
     auto generated=detail::prepare_native(module,entry,options,mode);
+    std::string symbol;
+    if (!label.empty()) {
+        // Rename only the packed wrapper, after optimization and before target decoration.
+        // Keep the ABI family in the name so a runtime change breaks stale links.
+        const auto* abi=detail::native_entry_symbol(generated.entry);
+        auto* wrapper=generated.module->getFunction(abi);
+        if (!wrapper || wrapper->isDeclaration()) codegen_error("missing packed entry wrapper");
+        symbol=std::string(abi)+"_as_"+std::string(label);
+        if (generated.module->getNamedValue(symbol))
+            throw Diagnostic("E_ABI","duplicate export symbol "+symbol,generated.entry.span);
+        wrapper->setName(symbol);
+        if (wrapper->getName()!=symbol) codegen_error("packed export symbol was changed");
+    }
     auto bytes=object_bytes(generated);
-    NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes)};
+    NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes),
+                        std::move(symbol)};
     if (objects::freestanding(object.target)) {
         const auto imports=object_imports(object);
         if (!imports.empty()) throw Diagnostic("E_TARGET",object.target+" requires external symbol "+
@@ -4743,6 +4757,15 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
 }
 NativeObject emit_object(const VerifiedModule& module,std::string_view entry,NativeOptions options) {
     return packed_object(module,entry,options,detail::ResultBuffer::Caller);
+}
+NativeObject emit_named_object(const VerifiedModule& module,std::string_view entry,std::string_view label,
+                               NativeOptions options) {
+    auto letter=[](char c){return (c>='a' && c<='z') || (c>='A' && c<='Z');};
+    if (label.empty() || !letter(label.front()) || !std::ranges::all_of(label,[&](char c){
+            return letter(c) || (c>='0' && c<='9') || c=='_';
+        }))
+        throw Diagnostic("E_ARGUMENT","--export expects an ASCII label matching [A-Za-z][A-Za-z0-9_]*");
+    return packed_object(module,entry,options,detail::ResultBuffer::Caller,label);
 }
 NativeObject detail::emit_guarded_object(const VerifiedModule& module,std::string_view entry,const NativeOptions& options) {
     return packed_object(module,entry,options,ResultBuffer::GuardedCaller);
