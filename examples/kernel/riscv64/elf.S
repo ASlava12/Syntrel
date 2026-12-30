@@ -241,7 +241,7 @@ invalid_image:
 .option push
 .option norelax
 # All entries are from a U trap with interrupts masked. The peer lives in
-# other_context. Use the bootstrap stack for loading and leave that frame alone.
+# its own saved frame. Use the bootstrap stack for loading and leave that frame alone.
 retire_program:
     la sp, stack_top
     la s7, active_processes
@@ -318,8 +318,8 @@ release_high:
     sd s8, 8(t0)
 released:
     la a0, trap_stack_top
-    addi a0, a0, -272
-    li a1, 272
+    addi a0, a0, -FRAME_BYTES
+    li a1, FRAME_BYTES
     call scrub
 slot_free:
 dispatch_next:
@@ -370,29 +370,7 @@ publish_image:
     fence.i
     call build_root
     sd s6, 0(s7)
-    # Only the current slot uses the live trap frame. An idle peer needs
-    # an independent saved frame, including x2 instead of mscratch.
-    la t0, state
-    ld t0, 0(t0)
-    bne s0, t0, publish_peer
-    la t0, trap_stack_top
-    addi t0, t0, -272
-    li t1, USER_TOP
-    csrw mscratch, t1
-    j set_entry
-publish_peer:
-    la a0, other_context
-    li a1, 272
-    call scrub
-    la t0, other_context
-    li t1, USER_TOP
-    sd t1, 16(t0)
-set_entry:
-    ld t1, 0(s2)
-    sd t1, 256(t0)
-    sd s0, 64(t0)
-    li t1, 128
-    sd t1, 264(t0)
+    call init_context
     li a0, 0
     call dispatch_event
     j dispatch_next
@@ -443,11 +421,7 @@ slot_idle:
     la t0, state
     ld t1, 8(t0)
     beqz t1, all_done
-    la sp, trap_stack_top
-    addi sp, sp, -272
-    la a7, trap_stack_bottom
-    call choose_task
-    j resume_user
+    j select_after_exit
 
 # a0 is a trusted slot base, a1 a nonzero multiple of eight.
 scrub:

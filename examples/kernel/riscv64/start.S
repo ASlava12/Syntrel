@@ -1,4 +1,5 @@
 # QEMU virt, one hart, M-mode, no firmware.
+.equ FRAME_BYTES, 272          # x0..x31, mepc, mstatus
 .section .text.start,"ax"
 .globl _start
 _start:
@@ -109,7 +110,7 @@ timer_failed:
     .balign 4
 trap_entry:
     csrrw sp, mscratch, sp
-    addi sp, sp, -272
+    addi sp, sp, -FRAME_BYTES
     sd t0, 40(sp)
     la t0, nested_trap
     csrw mtvec, t0
@@ -182,7 +183,7 @@ resume_user:
     la t0, trap_entry
     csrw mtvec, t0
     ld t0, 40(sp)
-    addi sp, sp, 272
+    addi sp, sp, FRAME_BYTES
     csrrw sp, mscratch, sp
     mret
 

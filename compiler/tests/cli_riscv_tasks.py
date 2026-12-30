@@ -53,6 +53,8 @@ with tempfile.TemporaryDirectory() as work:
         symbols = {name: int(address, 16) for address, _, name in
                    (line.split() for line in run("llvm-nm", "--defined-only", image).decode().splitlines())}
         assert symbols["stack_top"] <= symbols["pool_base"] < symbols["pool_limit"] <= symbols["trap_stack_bottom"]
+        assert symbols["contexts"] % 16 == 0
+        assert symbols["contexts_end"] - symbols["contexts"] == 2 * 272
         assert symbols["pool_base"] % 4096 == 0
         assert symbols["tables_base"] % 4096 == 0
         assert symbols["tables_end"] - symbols["tables_base"] == 6 * 4096
@@ -85,15 +87,23 @@ with tempfile.TemporaryDirectory() as work:
         assert n >= 2 and m >= 2, (n, m)
 
     # Only the common virtual range can be resumed, never a physical alias.
-    for bad_sp in ("la t1, pool_limit", "li t1, USER_BOTTOM", "li t1, USER_TOP - 8"):
-        boot(template.replace("li t1, USER_TOP", bad_sp, 1), 6)
+    for slot in (0, 1):
+        for bad_sp in ("la t1, pool_limit", "li t1, USER_BOTTOM", "li t1, USER_TOP - 8"):
+            boot(template.replace("    li t1, USER_TOP", f"""
+    li t1, USER_TOP
+    li t2, {slot}
+    bne s0, t2, sp_ready
+    {bad_sp}
+sp_ready:""", 1), 6)
     boot(template.replace("li a4, 8192", "li a4, 0"), 7)
     # Invalid selections must not become indexes or resume a non-runnable slot.
     for index in (1, 2):
         bad = template.replace("check_switch:", f"""
 check_switch:
+    beq t1, t2, valid_initial_choice
     sd zero, 8(t0)
     li t1, {index}
+valid_initial_choice:
 """)
         boot(bad, 7)
 
@@ -140,11 +150,48 @@ verify_gap:
     # finish and report the exact checksum. Both slots run the same RX code.
     short = template.replace("2000003", "30007").replace("3000007", "50021")
     totals = [sum(i ^ seed for i in range(50021)) for seed in (17, 93)]
+    # Keep distinct integer register patterns live across timer interrupts.
+    # x8 identifies the slot, x30 is scratch and x31 counts down.
+    regs = [i for i in range(1, 30) if i not in (2, 8)]
+    probe = ["task_start:", "    slli x30, s0, 4", "    sub sp, sp, x30"]
+    probe += [f"    addi x{i}, s0, {i * 32}" for i in regs]
+    probe += ["    li x31, 200000", "spin:", "    addi x31, x31, -1", "    bnez x31, spin", "spin_end:"]
+    for i in regs:
+        probe += [f"    addi x30, s0, {i * 32}", f"    bne x{i}, x30, lost_register"]
+    probe += ["    slli x30, s0, 4", "    add sp, sp, x30", "    li x30, USER_TOP",
+              "    beq sp, x30, intact", "lost_register:", "    unimp", "intact:"]
+    stress = short.replace("task_start:", "\n".join(probe))
+    stress = stress.replace("save_context:", """
+save_context:
+    ld t0, 256(sp)
+    la t1, spin
+    bltu t0, t1, outside_spin
+    la t1, spin_end
+    bgeu t0, t1, outside_spin
+    la t0, spun
+    ld t1, 0(t0)
+    li t2, 1
+    sll t2, t2, s0
+    or t1, t1, t2
+    sd t1, 0(t0)
+outside_spin:""")
+    stress = stress.replace("all_done:", """
+all_done:
+    la t0, spun
+    ld t1, 0(t0)
+    li t2, 3
+    bne t1, t2, fail""")
+    stress += "\n.section .bss\n.balign 8\nspun: .zero 8\n"
+    assert boot(stress)[:2] == [
+        sum(i ^ 17 for i in range(30007)), totals[1]]
+
     for slot, instruction, cause in [
         (0, "la t0, pool_limit; ld t1, -8(t0)", 13),
         (1, "la t0, pool_base; sd zero, 0(t0)", 15),
         (0, "la t0, pool_base; li t1, 65536; add t0, t0, t1; sd zero, 0(t0)", 15),
         (0, "la t0, state; ld t1, 0(t0)", 13),
+        (0, "la t0, contexts; ld t1, 16(t0)", 13),
+        (1, "la t0, contexts; sd t1, 256(t0)", 15),
         (0, "la t0, task_start; sw zero, 0(t0)", 15),
         (0, "la t0, user_data_begin; sd zero, 0(t0)", 15),
         (0, "li t0, 0x10000000; sb zero, 0(t0)", 15),
@@ -280,15 +327,15 @@ normal_work:
     for index, mask in [(0, 1), (1, 1), (1, 16), (1, 1024)]:
         corrupt = short.replace("    addi sp, sp, -32\n    li t0, 17",
                                 denied + "    addi sp, sp, -32\n    li t0, 17")
-        corrupt = corrupt.replace("    la t0, other_context\n    li t1, USER_TOP", f"""
+        corrupt = corrupt.replace("roots_ready:", f"""
+roots_ready:
     la t0, tables_base
     li t1, 8192 + ((USER_BOTTOM >> 12) & 511) * 8 + {index * 8}
     add t0, t0, t1
     ld t1, 0(t0)
     xori t1, t1, {mask}
     sd t1, 0(t0)
-    la t0, other_context
-    li t1, USER_TOP""")
+""")
         assert boot(corrupt)[:2] == [sum(i ^ 17 for i in range(30007)), totals[1]]
 
     # Check the compiled array layout and a dynamic count at the U/M boundary.

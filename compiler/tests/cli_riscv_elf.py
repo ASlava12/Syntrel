@@ -238,6 +238,11 @@ peer_live:
     add a0, a0, t1
     li a1, 16
     call check_clean
+    la a0, contexts
+    li a1, 272
+    mul t0, s0, a1
+    add a0, a0, t0
+    call check_clean
     la a0, trap_stack_top
     addi a0, a0, -272
     li a1, 272
@@ -283,11 +288,8 @@ fill_stack:
     li a7, 1
     ecall
 """
-    fresh = """
-    bnez a1, stale
-    bnez a7, stale
-    bnez s1, stale
-    bnez t1, stale
+    fresh = "\n" + "".join(f"    bnez x{i}, stale\n" for i in range(1, 32) if i not in (2, 8))
+    fresh += """
     li t0, 65536
     sub t0, sp, t0
 read_stack:

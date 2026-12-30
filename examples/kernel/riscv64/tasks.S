@@ -43,8 +43,9 @@ roots:
 .balign 16
 task_bounds:
     .zero 32
-other_context:
-    .zero 272
+contexts:
+    .zero 2 * FRAME_BYTES
+contexts_end:
 state:
     .zero 24                    # current, ready mask, absolute deadline
 results:
@@ -217,52 +218,57 @@ map_stack:
     ret
 roots_ready:
 
-    # Construct the suspended task's first mret.
-    la t0, other_context
+    li s0, 0
+    call init_context
+    .ifdef ELF_TASKS
+    la t0, active_processes
+    ld t0, 16(t0)
+    beqz t0, start_ready
+    .endif
+    li s0, 1
+    call init_context
+start_ready:
+    la t0, state
+    li t1, 1
+    beqz s0, boot_mask_ready
+    li t1, 3
+boot_mask_ready:
+    sd t1, 8(t0)
+    la a7, stack_bottom
+    call choose_task
+    li t0, 128
+    csrw mie, t0
+    j restore_selected
+
+# Return the address of a trusted slot in t0. Never use user x8 as an index.
+context_address:
+    li t0, 1
+    bgtu s0, t0, timer_failed
+    li t0, FRAME_BYTES
+    mul t0, t0, s0
+    la t1, contexts
+    add t0, t0, t1
+    ret
+
+# Both initial and replacement processes start in a zeroed slot.
+init_context:
+    mv t6, ra
+    call context_address
     li t1, USER_TOP
     sd t1, 16(t0)
     .ifdef ELF_TASKS
     la t1, programs
-    ld t1, 64(t1)
+    slli t2, s0, 6
+    add t1, t1, t2
+    ld t1, 0(t1)
     .else
     la t1, task_start
     .endif
     sd t1, 256(t0)
-    li t1, 1
-    sd t1, 64(t0)                # s0 = task index
+    sd s0, 64(t0)
     li t1, 128
     sd t1, 264(t0)               # MPP = U, MPIE = 1
-    la t0, state
-    li t1, 3
-    .ifdef ELF_TASKS
-    la t2, active_processes
-    ld t2, 16(t2)
-    ori t1, t2, 1           # second PID is 2 if loaded, zero if deferred
-    .endif
-    sd t1, 8(t0)
-    la a7, stack_bottom
-    call choose_task
-    li t1, USER_TOP
-    csrw mscratch, t1
-    la sp, trap_stack_top
-    addi sp, sp, -272
-    mv t0, sp
-    addi t1, sp, 272
-clear_first:
-    sd zero, 0(t0)
-    addi t0, t0, 8
-    bltu t0, t1, clear_first
-    .ifdef ELF_TASKS
-    la t0, programs
-    ld t0, 0(t0)
-    .else
-    la t0, task_start
-    .endif
-    sd t0, 256(sp)
-    li t0, 128
-    sd t0, 264(sp)
-    csrw mie, t0
-    j resume_user
+    jr t6
 
     .ifndef ELF_TASKS
 .section .user.entry,"ax"
@@ -455,8 +461,7 @@ check_timer:
     addi t3, t3, 32
     bltu t2, t3, complete_task
     bgtu t2, t4, complete_task
-    la a7, trap_stack_bottom
-    j choose_task
+    j timer_select
 
 # ecall 2: write(a0=buffer, a1=count) -> a0=bytes written.
 # Stacked register offsets below include the 96-byte private kernel frame.
@@ -591,6 +596,13 @@ complete_task:
     slli t1, s0, 3
     add t0, t0, t1
     sd t2, 0(t0)
+    # Discard the last timer snapshot even if no replacement is waiting.
+    call context_address
+    addi t1, t0, FRAME_BYTES
+clear_context:
+    sd zero, 0(t0)
+    addi t0, t0, 8
+    bltu t0, t1, clear_context
     .ifdef ELF_TASKS
     j retire_program
     .else
@@ -602,8 +614,7 @@ complete_task:
     and t1, t1, t2
     sd t1, 8(t0)
     beqz t1, all_done
-    la a7, trap_stack_bottom
-    j choose_task
+    j select_after_exit
     .endif
 
 all_done:
@@ -659,49 +670,46 @@ choose_task:
     addi sp, sp, 32
     sd t2, 16(t0)
     ld t2, 0(t0)
-    bne t1, t2, check_switch
-    ld t3, 8(t0)
-    srl t3, t3, t2
-    andi t3, t3, 1
-    beqz t3, timer_failed
-    j same_task
 check_switch:
-    # Only switch from a complete trap frame to a ready slot.
-    la t3, trap_stack_top
-    addi t3, t3, -272
-    bne sp, t3, timer_failed
     li t3, 1
     bgtu t1, t3, timer_failed
+    bgtu t2, t3, timer_failed
     ld t3, 8(t0)
     srl t3, t3, t1
     andi t3, t3, 1
     beqz t3, timer_failed
-    # Check the suspended sp against the incoming task's stack before mret.
-    la t3, other_context
-    ld t3, 16(t3)
-    andi t4, t3, 15
-    bnez t4, stack_failed
-    li t4, USER_BOTTOM
-    li t5, USER_TOP
-    addi t4, t4, 32             # reserve the task_start argument area
-    bltu t3, t4, stack_failed
-    bgtu t3, t5, stack_failed
     sd t1, 0(t0)
+    ret
 
-    csrr t3, mcause
-    bgez t3, swap_context
+# Exits can select a new occupant of the same slot. Never save the old
+# trap frame here, even if a different slot is selected first.
+select_after_exit:
+    la sp, trap_stack_top
+    addi sp, sp, -FRAME_BYTES
+    la a7, trap_stack_bottom
+    call choose_task
+    j restore_selected
+
+timer_select:
+    la t3, trap_stack_top
+    addi t3, t3, -FRAME_BYTES
+    bne sp, t3, timer_failed
+    la a7, trap_stack_bottom
+    call choose_task
+    beq t1, t2, resume_user
+    mv s0, t2
     # Count only switches that interrupted the compiled worker itself.
     ld t3, 256(sp)
     .ifdef ELF_TASKS
     li t4, CODE_VA
-    bltu t3, t4, swap_context
+    bltu t3, t4, save_context
     li t4, CODE_VA + 65536
     .else
     la t4, work_begin
-    bltu t3, t4, swap_context
+    bltu t3, t4, save_context
     la t4, work_end
     .endif
-    bgeu t3, t4, swap_context
+    bgeu t3, t4, save_context
     .ifdef ELF_TASKS
     la t3, active_processes
     slli t4, t2, 4
@@ -717,25 +725,44 @@ check_switch:
     addi t4, t4, 1
     sd t4, 0(t3)
 
-swap_context:
-    csrr t0, mscratch
-    sd t0, 16(sp)
-    la t0, other_context
+save_context:
+    call context_address
+    csrr t1, mscratch
+    sd t1, 16(sp)
     addi t1, sp, 8               # skip x0
     addi t0, t0, 8
-    addi t2, sp, 272
-swap_word:
+    addi t2, sp, FRAME_BYTES
+save_word:
+    ld t3, 0(t1)
+    sd t3, 0(t0)
+    addi t0, t0, 8
+    addi t1, t1, 8
+    bne t1, t2, save_word
+
+restore_selected:
+    la t0, state
+    ld s0, 0(t0)
+    call context_address
+    ld t3, 16(t0)
+    andi t4, t3, 15
+    bnez t4, stack_failed
+    li t4, USER_BOTTOM + 32
+    li t5, USER_TOP
+    bltu t3, t4, stack_failed
+    bgtu t3, t5, stack_failed
+    csrw mscratch, t3
+    la sp, trap_stack_top
+    addi sp, sp, -FRAME_BYTES
+    addi t1, sp, 8
+    addi t0, t0, 8
+    addi t2, sp, FRAME_BYTES
+restore_word:
     ld t3, 0(t0)
-    ld t4, 0(t1)
-    sd t4, 0(t0)
     sd t3, 0(t1)
     addi t0, t0, 8
     addi t1, t1, 8
-    bne t1, t2, swap_word
-    ld t0, 16(sp)
-    csrw mscratch, t0
-same_task:
-    ret
+    bne t1, t2, restore_word
+    j resume_user
 allocation_failed:
     li t0, 0x83333
     j finish
