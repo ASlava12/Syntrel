@@ -486,10 +486,10 @@ user_read:
     j syscall_return
 
 # ecall 2: write(a0=buffer, a1=count) -> a0=bytes written.
-# Stacked register offsets below include the 96-byte private kernel frame.
+# Ten input words, two result words, step count and saved return address.
 user_write:
-    addi sp, sp, -96
-    sd ra, 88(sp)
+    addi sp, sp, -112
+    sd ra, 104(sp)
     .ifdef SMP_ELF
     csrr t1, mhartid
     .else
@@ -508,18 +508,18 @@ user_write:
     # Untrusted addresses only select bounded slots in the trusted leaf.
     # A request of at most 64 bytes spans at most two pages.
     root_address t2, t1, t3
-    # Check both parent entries without following a pointer from memory.
+    # Snapshot satp and both parent entries for the fixed 2 MiB window.
+    # Addresses come from root_address, never from unverified table words.
+    sd t2, 48(sp)
+    csrr t3, satp
+    sd t3, 56(sp)
     ld t3, 16(t2)
+    sd t3, 64(sp)
     li t4, 4096
     add t2, t2, t4
-    srli t5, t2, 2
-    ori t5, t5, 1
-    bne t3, t5, protection_failed
     ld t3, 0(t2)
+    sd t3, 72(sp)
     add t2, t2, t4
-    srli t5, t2, 2
-    ori t5, t5, 1
-    bne t3, t5, protection_failed
     add t4, a0, a1
     addi t4, t4, -1
     srli t3, a0, 12
@@ -535,16 +535,19 @@ user_write:
     sd t3, 32(sp)
     sd t4, 40(sp)
     mv a0, sp
-    li a1, 48
-    addi a2, sp, 48
-    li a3, 8
+    li a1, 80
+    addi a2, sp, 80
+    li a3, 16
     li a4, 4096
     li a5, 16
-    addi a6, sp, 80
+    addi a6, sp, 96
     console_floor
     call syntrel_entry_stack_as_write_source
     bnez a0, error
-    ld t0, 48(sp)
+    ld t0, 80(sp)
+    li t1, 1
+    bne t0, t1, protection_failed
+    ld t0, 88(sp)
     beqz t0, write_return
     mv t1, t0
     ld t0, 24(sp)
@@ -585,8 +588,8 @@ copy_buffer:
     bnez a0, error
     ld t0, 72(sp)
 write_return:
-    ld ra, 88(sp)
-    addi sp, sp, 96
+    ld ra, 104(sp)
+    addi sp, sp, 112
 syscall_return:
     sd t0, 80(sp)
     ld t1, 256(sp)

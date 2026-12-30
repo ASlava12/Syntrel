@@ -15,10 +15,21 @@ function descriptors(bottom: UInt[64], top: UInt[64], root: UInt[64], code: UInt
     val stack_page = sv39.mapping(stack, sv39.EntryKind.ReadWrite).value_or(0)
     return (satp, middle, leaf, text, constants, stack_page)
 
-# The trusted base comes from the window checked by descriptors.
-# Return a physical source address or zero. The only possible frames are
-# the consecutive 16 pages reserved for this task, never physical page zero.
-function write_source(base: UInt[64], physical: UInt[64], address: UInt[64], count: UInt[64], first: UInt[64], last: UInt[64]) -> UInt[64]:
+# The first result distinguishes a broken translation path from a rejected
+# buffer. Input words are snapshots from the task's three trusted frames.
+function write_source(base: UInt[64], physical: UInt[64], address: UInt[64], count: UInt[64], first: UInt[64], last: UInt[64], root: UInt[64], satp: UInt[64], level2: UInt[64], level1: UInt[64]) -> (UInt[64], UInt[64]):
+    if (root >> 56) != 0:
+        return (0, 0)
+    val tables = sv39.Tables(root, root + 4096, root + 8192)
+    match sv39.check_path(tables, base, satp, level2, level1):
+        case None:
+            return (0, 0)
+        case Some(path):
+            return (1, buffer_source(path, base, physical, address, count, first, last))
+
+# The trusted base comes from the window checked by descriptors. The stack
+# occupies consecutive physical frames and never includes physical page zero.
+function buffer_source(path: sv39.CheckedPath, base: UInt[64], physical: UInt[64], address: UInt[64], count: UInt[64], first: UInt[64], last: UInt[64]) -> UInt[64]:
     if address < base or count == 0 or count > 64:
         return 0
     val offset = address - base
@@ -26,10 +37,14 @@ function write_source(base: UInt[64], physical: UInt[64], address: UInt[64], cou
         return 0
     if physical == 0 or (physical & 4095) != 0 or (physical >> 56) != 0:
         return 0
-    val start = physical + offset
-    val finish = start + (count - 1)
-    if not sv39.matches(first, (start >> 12) << 12, true):
+    val delta = count - 1
+    if delta > (~address):
         return 0
-    if not sv39.matches(last, (finish >> 12) << 12, true):
+    val start = physical + offset
+    val finish = start + delta
+    val access = sv39.EntryKind.ReadWrite
+    if sv39.translate(path, address, first, (start >> 12) << 12, access).value_or(0) != start:
+        return 0
+    if sv39.translate(path, address + delta, last, (finish >> 12) << 12, access).value_or(0) != finish:
         return 0
     return start

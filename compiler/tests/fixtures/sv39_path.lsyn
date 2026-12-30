@@ -1,0 +1,95 @@
+from std import sv39
+
+function translated(address: UInt[64]) -> UInt[64]:
+    requires address >= 0x80000000
+    requires address < 0x80200000
+    ensures result == (16384 | (address & 4095))
+    val tables = sv39.Tables(4096, 8192, 12288)
+    match sv39.check_path(tables, 0x80000000, 0x8000000000000001, 2049, 3073):
+        case Some(path):
+            return sv39.translate(path, address, 4311, 16384, sv39.EntryKind.ReadWrite).value_or(0)
+        case None:
+            return 0
+
+function parents(satp: UInt[64], upper: UInt[64], middle: UInt[64]) -> Bool:
+    val tables = sv39.Tables(4096, 8192, 12288)
+    match sv39.check_path(tables, 0, satp, upper, middle):
+        case Some(_):
+            return true
+        case None:
+            return false
+
+function wrong_root(satp: UInt[64], upper: UInt[64], middle: UInt[64]) -> Bool:
+    requires satp != 0x8000000000000001
+    ensures not result
+    return parents(satp, upper, middle)
+
+function wrong_upper(upper: UInt[64], middle: UInt[64]) -> Bool:
+    requires upper != 2049
+    ensures not result
+    return parents(0x8000000000000001, upper, middle)
+
+function wrong_middle(middle: UInt[64]) -> Bool:
+    requires middle != 3073
+    ensures not result
+    return parents(0x8000000000000001, 2049, middle)
+
+function wrong_leaf(entry: UInt[64]) -> Bool:
+    requires entry != 4311
+    ensures not result
+    val tables = sv39.Tables(4096, 8192, 12288)
+    match sv39.check_path(tables, 0, 0x8000000000000001, 2049, 3073):
+        case Some(path):
+            match sv39.translate(path, 42, entry, 16384, sv39.EntryKind.ReadWrite):
+                case Some(_):
+                    return true
+                case None:
+                    return false
+        case None:
+            return false
+
+@test
+function snapshots():
+    val tables = sv39.Tables(4096, 8192, 12288)
+    val satp: UInt[64] = 0x8000000000000001
+    assert parents(satp, 2049, 3073)
+    assert sv39.check_path(tables, 0x4000000000, satp, 2049, 3073) == None
+    assert sv39.check_path(sv39.Tables(4096, 4096, 12288), 0, satp, 1025, 3073) == None
+    assert sv39.check_path(sv39.Tables(4096, 8192, 4096), 0, satp, 2049, 1025) == None
+    assert sv39.check_path(sv39.Tables(4096, 8192, 8192), 0, satp, 2049, 2049) == None
+    assert sv39.check_path(sv39.Tables(4096, 8193, 12288), 0, satp, 2049, 3073) == None
+    assert sv39.check_path(sv39.Tables(4096, 8192, 0x100000000000000), 0, satp, 2049, 1) == None
+    assert translated(0x80000000) == 16384
+    assert translated(0x801fffff) == 20479
+    match sv39.check_path(tables, 0xffffffc000000000, satp, 2049, 3073):
+        case None:
+            assert false
+        case Some(path):
+            val rw = sv39.EntryKind.ReadWrite
+            assert sv39.translate(path, 0xffffffc0001fffff, 4311, 16384, rw) == Some(20479)
+            assert sv39.translate(path, 0xffffffc000200000, 4311, 16384, rw) == None
+            assert sv39.translate(path, 0x4000000000, 4311, 16384, rw) == None
+            assert sv39.translate(path, 0xffffffc000000000, 1239, 4096, rw) == None
+            assert sv39.translate(path, 0xffffffc000000000, 2263, 8192, rw) == None
+            assert sv39.translate(path, 0xffffffc000000000, 3287, 12288, rw) == None
+            assert sv39.translate(path, 0xffffffc000000000, 4311, 16385, rw) == None
+            assert sv39.translate(path, 0xffffffc000000000, 4097, 16384, sv39.EntryKind.Table) == None
+            assert sv39.translate(path, 0xffffffc000000000, 4179, 16384, sv39.EntryKind.ReadOnly) == Some(16384)
+            assert sv39.translate(path, 0xffffffc000000000, 4187, 16384, sv39.EntryKind.ReadExecute) == Some(16384)
+            assert sv39.translate(path, 0xffffffc000000000, 4311, 16384, sv39.EntryKind.ReadOnly) == None
+            var bit: UInt[64] = 0
+            while bit < 64:
+                val mask: UInt[64] = 1 << bit
+                assert not parents(satp ^ mask, 2049, 3073)
+                assert not parents(satp, 2049 ^ mask, 3073)
+                assert not parents(satp, 2049, 3073 ^ mask)
+                assert sv39.translate(path, 0xffffffc000000000, 4311 ^ mask, 16384, rw) == None
+                bit += 1
+
+    # The library allows nonconsecutive trusted table frames and frame zero.
+    match sv39.check_path(sv39.Tables(4096, 16384, 8192), 0, satp, 4097, 2049):
+        case None:
+            assert false
+        case Some(path):
+            assert sv39.translate(path, 0, 83, 0, sv39.EntryKind.ReadOnly) == Some(0)
+            assert sv39.translate(path, 4095, 0x3ffffffffffcd7, 0xfffffffffff000, sv39.EntryKind.ReadWrite) == Some(0xffffffffffffff)

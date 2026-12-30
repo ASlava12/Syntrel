@@ -43,11 +43,14 @@ public function join(parts: VirtualAddress) -> UInt[64]:
 function aligned(address: UInt[64]) -> Bool:
     return (address & 4095) == 0 and (address >> 56) == 0
 
+function root_word(address: UInt[64]) -> UInt[64]:
+    val mode: UInt[64] = 8
+    return (mode << 60) | (address >> 12)
+
 public function root(address: UInt[64]) -> Option[UInt[64]]:
     if not aligned(address):
         return None
-    val mode: UInt[64] = 8
-    return Some((mode << 60) | (address >> 12))
+    return Some(root_word(address))
 
 # Exact encodings used by this kernel. All user leaves have A, only RW has D.
 const LINK = 0x001 as UInt[64]
@@ -131,3 +134,40 @@ public function matches(entry: UInt[64], frame: UInt[64], writable: Bool = false
             return entry == expected
         case None:
             return false
+
+# Trusted physical bases, independent of the words read from table memory.
+public struct Tables:
+    root: UInt[64]
+    middle: UInt[64]
+    leaf: UInt[64]
+
+# A snapshot of one 2 MiB window, valid only while its mappings are unchanged.
+public struct CheckedPath:
+    module tables: Tables
+    module window: UInt[64]
+
+# Caller reads the two words at VPN[2] and VPN[1] from the trusted tables.
+public function check_path(tables: Tables, address: UInt[64], satp: UInt[64], level2: UInt[64], level1: UInt[64]) -> Option[CheckedPath]:
+    if not canonical(address):
+        return None
+    if tables.root == tables.middle or tables.root == tables.leaf or tables.middle == tables.leaf:
+        return None
+    # OR preserves any misalignment or out-of-range high bit.
+    if not aligned(tables.root | tables.middle | tables.leaf):
+        return None
+    if satp != root_word(tables.root):
+        return None
+    if level2 != ((tables.middle >> 2) | LINK) or level1 != ((tables.leaf >> 2) | LINK):
+        return None
+    return Some(CheckedPath(tables, address >> 21))
+
+# Caller reads entry at VPN[0] and supplies the expected owned data frame.
+# Never derive a pointer from an unverified PPN or expose a table as user data.
+public function translate(path: CheckedPath, address: UInt[64], entry: UInt[64], frame: UInt[64], kind: EntryKind) -> Option[UInt[64]]:
+    if (address >> 21) != path.window or kind == EntryKind.Table:
+        return None
+    if frame == path.tables.root or frame == path.tables.middle or frame == path.tables.leaf:
+        return None
+    if not aligned(frame) or entry != ((frame >> 2) | flags(kind)):
+        return None
+    return Some(frame | (address & 4095))

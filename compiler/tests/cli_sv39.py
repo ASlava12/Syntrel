@@ -74,19 +74,36 @@ function stack_windows():
     assert not prepared(0, 4097)
     assert not prepared(4096, 4096)
 
+function copy_source(base: UInt[64], physical: UInt[64], address: UInt[64], count: UInt[64], first: UInt[64], last: UInt[64]) -> UInt[64]:
+    val (valid, source) = write_source(base, physical, address, count, first, last, 0x100000, 0x8000000000000100, 0x40401, 0x40801)
+    assert valid == 1
+    return source
+
+@test
+function path_failures():
+    # A bad path takes precedence even for an empty request.
+    assert write_source(0, 4096, 0, 0, 0, 0, 0x100000, 0, 0x40401, 0x40801) == (0, 0)
+    assert write_source(0, 4096, 0, 1, 1239, 1239, 0xffffffffffffffff, 0, 0, 0) == (0, 0)
+    assert write_source(0, 4096, 0, 1, 1239, 1239, 0x100000, 0x8000000000000100, 0x40801, 0x40401) == (0, 0)
+    assert write_source(0, 4096, 0, 1, 1239, 1239, 0x100000, 0x8000000000000100, 0x40401, 0x40801) == (1, 4096)
+    assert write_source(0, 4096, 0, 1, 0, 1239, 0x100000, 0x8000000000000100, 0x40401, 0x40801) == (1, 0)
+    assert copy_source(0, 0x100000, 0, 1, 0x400d7, 0x400d7) == 0
+    assert copy_source(0, 0xff000, 4095, 2, 0x3fcd7, 0x400d7) == 0
+    assert copy_source(0, 0xff000, 4095, 1, 0x3fcd7, 0x3fcd7) == 0xfffff
+
 @test
 function copies():
-    assert write_source(0xffffffffffff0000, 4096, 0xffffffffffffffff, 1, 16599, 16599) == 69631
-    assert write_source(0, 4096, 4095, 2, 1239, 2263) == 8191
-    assert write_source(0, 4096, 4095, 2, 1239, 1239) == 0
-    assert write_source(0, 4096, 4095, 2, 1107, 2263) == 0
-    assert write_source(0, 4096, 0, 64, 1239, 1239) == 4096
-    assert write_source(0, 4096, 0, 65, 1239, 1239) == 0
-    assert write_source(0, 4096, 0, 0, 1239, 1239) == 0
-    assert write_source(0, 4097, 0, 1, 1239, 1239) == 0
-    assert write_source(1, 4096, 0, 1, 1239, 1239) == 0
-    assert write_source(0, 4096, 18446744073709551615, 2, 1239, 1239) == 0
-    assert write_source(0, 4096, 0, 18446744073709551615, 1239, 1239) == 0
+    assert copy_source(0xffffffffffff0000, 4096, 0xffffffffffffffff, 1, 16599, 16599) == 69631
+    assert copy_source(0, 4096, 4095, 2, 1239, 2263) == 8191
+    assert copy_source(0, 4096, 4095, 2, 1239, 1239) == 0
+    assert copy_source(0, 4096, 4095, 2, 1107, 2263) == 0
+    assert copy_source(0, 4096, 0, 64, 1239, 1239) == 4096
+    assert copy_source(0, 4096, 0, 65, 1239, 1239) == 0
+    assert copy_source(0, 4096, 0, 0, 1239, 1239) == 0
+    assert copy_source(0, 4097, 0, 1, 1239, 1239) == 0
+    assert copy_source(1, 4096, 0, 1, 1239, 1239) == 0
+    assert copy_source(0, 4096, 18446744073709551615, 2, 1239, 1239) == 0
+    assert copy_source(0, 4096, 0, 18446744073709551615, 1239, 1239) == 0
 """
 with tempfile.TemporaryDirectory() as work:
     test = Path(work) / "translation.lsyn"
@@ -105,7 +122,7 @@ with tempfile.TemporaryDirectory() as work:
     test.write_text(src.read_text() + cases + "\n".join(checks) + "\n")
     for mode in ("--both", "--aot"):
         output = subprocess.check_output([cli, "test", mode, test], timeout=30)
-        assert b"6 passed, 0 failed" in output, output
+        assert b"7 passed, 0 failed" in output, output
 
     contracts = Path(__file__).parent / "fixtures/sv39_contracts.lsyn"
     for name in ("accepted", "round_trip", "contained", "layout", "empty", "oversized", "misaligned", "gap"):
@@ -168,3 +185,17 @@ function level_check(raw: UInt[64]) -> Bool:
 """)
             proof = subprocess.check_output([cli, "prove", test, "level_check"], timeout=15)
             assert b"PROVED:" in proof, (flags, level, proof)
+
+    path = contracts.with_name("sv39_path.lsyn")
+    for mode in ("--both", "--aot"):
+        output = subprocess.check_output([cli, "test", mode, path], timeout=30)
+        assert b"1 passed, 0 failed" in output, output
+    for name in ("translated", "wrong_root", "wrong_upper", "wrong_middle", "wrong_leaf"):
+        proof = subprocess.check_output([cli, "prove", path, name], timeout=15)
+        assert b"PROVED:" in proof, proof
+    test.write_text("""from std import sv39
+function fake() -> sv39.CheckedPath:
+    return sv39.CheckedPath(sv39.Tables(4096, 8192, 12288), 0)
+""")
+    invalid = subprocess.run([cli, "check", test], capture_output=True, timeout=15)
+    assert invalid.returncode and b"E_VISIBILITY" in invalid.stderr, invalid

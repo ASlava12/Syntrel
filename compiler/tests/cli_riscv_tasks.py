@@ -330,6 +330,15 @@ normal_work:
     checked = short.replace("    addi sp, sp, -32\n    li t0, 17", requests + "    addi sp, sp, -32\n    li t0, 17")
     assert boot(checked, prefix=b"ZZ" + bytes(range(64, 0, -1)))[:2] == [sum(i ^ 17 for i in range(30007)), totals[1]]
 
+    # Change only a captured parent or satp, leaving the active walk
+    # untouched. Fail closed before the first byte, even on a bad request.
+    for offset in (56, 64, 72):
+        save = f"    sd t3, {offset}(sp)"
+        start, write = checked.split("user_write:", 1)
+        assert save in write
+        damaged = write.replace(save, "    xori t3, t3, 1\n" + save, 1)
+        boot(start + "user_write:" + damaged, 12)
+
     # Remove or change a leaf after boot. A two-page request must fail
     # without leaking its first half, even when only the last PTE is bad.
     split = "li a0, 4064; add a0, s1, a0"
