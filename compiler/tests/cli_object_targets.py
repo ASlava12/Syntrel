@@ -264,6 +264,35 @@ function size(data: Bytes) -> UInt[64]:
         run("emit-object", cases, "page", obj, name, "--stack-guard", fail=True)
         assert obj.read_bytes() == original
 
+        # A loop-carried function and a second caller supply three targets.
+        choices = Path(d) / "choices.lsyn"
+        choices.write_text("""function inc(x: UInt[64]) -> UInt[64]:
+    return x + 1
+
+function dec(x: UInt[64]) -> UInt[64]:
+    return x - 1
+
+function double(x: UInt[64]) -> UInt[64]:
+    return x * 2
+
+function apply(f: (UInt[64]) -> UInt[64] effects [], x: UInt[64]) -> UInt[64]:
+    return f(x)
+
+function boot(x: UInt[64]) -> UInt[64]:
+    var f: (UInt[64]) -> UInt[64] effects [] = inc
+    var i: UInt[64] = 0
+    while i < x:
+        if i > 5:
+            f = dec
+        i += 1
+    return apply(f, x) + apply(double, x)
+""")
+        for target in sorted(bare):
+            rows = run("emit-object", choices, "boot", obj, target, "--stack-guard", "--report")
+            info = dict(row.split("\t") for row in rows.splitlines())
+            assert "stack_unknown" not in info and int(info["stack_reserve_bytes"]) > 0
+            assert int(info["stack_machine_depth"]) > 0
+
         mutual = Path(d) / "mutual.lsyn"
         mutual.write_text("""function left(n: UInt[64]) -> UInt[64]:
     if n == 0:

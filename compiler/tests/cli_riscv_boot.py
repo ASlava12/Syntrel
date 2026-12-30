@@ -44,7 +44,7 @@ with tempfile.TemporaryDirectory() as work:
             chain = rows[b"stack_unknown_path"].split(b" -> ")
             assert chain[:2] == [b"ABI", b"boot"], chain
             if unknown == b"recursive call":
-                assert chain[-2:] == [b"descend", b"descend"], chain
+                assert chain[-1] in chain[1:-1], chain
             else:
                 assert chain[-1] in (b"boot", b"apply"), chain
             assert b"stack_path" not in rows and b"stack_path_origin" not in rows
@@ -195,10 +195,10 @@ parked_mask:
         return 0
     return data[index]
 """)
-    def assemble_at_reserve(reserve):
+    def assemble_at_reserve(reserve, program=template):
         site = "    la a7, stack_bottom\n    call syntrel_entry_stack"
-        assert template.count(site) == 1
-        injected.write_text(template.replace(site, f"    li a7, {reserve}\n    sub a7, sp, a7\n    call syntrel_entry_stack"))
+        assert program.count(site) == 1
+        injected.write_text(program.replace(site, f"    li a7, {reserve}\n    sub a7, sp, a7\n    call syntrel_entry_stack"))
         assemble(injected)
 
     frame, reserve = emit(slots, "boot", page)
@@ -381,22 +381,47 @@ function boot(address: UInt[64]) -> UInt[64]:
     link()
     execute(0, b"")
 
-    # A runtime choice of callback prevents static sizing but must still run.
+    # Resolve both possible callbacks through a join and a local parameter.
+    # Run both branches with the same bound, plus an underflow in dec.
     callback = root / "callback.lsyn"
-    callback.write_text("""function inc(x: UInt[64]) -> UInt[64]:
+    choice = """function inc(x: UInt[64]) -> UInt[64]:
     return x + 1
 
 function dec(x: UInt[64]) -> UInt[64]:
-    return x - 1
+    var data = array.fill(x, 32)
+    data[x & 31] = x - 1
+    return data[x & 31]
 
 function apply(f: (UInt[64]) -> UInt[64] effects [], x: UInt[64]) -> UInt[64]:
     return f(x)
 
 function boot(x: UInt[64]) -> UInt[64]:
     var f: (UInt[64]) -> UInt[64] effects [] = inc
-    if x > 3:
+    if (x & 1) == 0:
         f = dec
     return apply(f, x >> 12) + 1
+"""
+    callback.write_text(choice)
+    frame, reserve = emit(callback, "boot", page)
+    assert frame >= 256 and reserve >= 3 * frame
+    for argument, status in [(0x53000, 0), (0x51001, 0), (0, 2)]:
+        assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {argument}"))
+        link()
+        execute(status, b"")
+
+    # A recursive candidate still invalidates the static bound.
+    callback.write_text(choice.replace("    var data = array.fill(x, 32)",
+                                       "    if x > 0:\n        return dec(x - 1) + 1\n    var data = array.fill(x, 32)"))
+    emit(callback, "boot", page, unknown=b"recursive call")
+
+    # A function returned by another call is outside the current analysis.
+    callback.write_text(choice[:choice.index("function boot")] + """function choose(x: UInt[64]) -> (UInt[64]) -> UInt[64] effects []:
+    if x > 3:
+        return dec
+    return inc
+
+function boot(x: UInt[64]) -> UInt[64]:
+    return apply(choose(x), x >> 12) + 1
 """)
     emit(callback, "boot", page, unknown=b"indirect call")
     assemble(src / "start.S")

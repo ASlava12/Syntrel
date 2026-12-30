@@ -10,6 +10,7 @@
 #include "array_bounds.hpp"
 #include "loop_visits.hpp"
 #include "rv64_stack.hpp"
+#include "finite_calls.hpp"
 #include "native_call.hpp"
 #include "object_targets.hpp"
 #include "component_internal.hpp"
@@ -5038,7 +5039,10 @@ detail::PreparedNative prepare(const NativeGraph& code,const Function& root,cons
         Generator generator(*generated.context,*generated.module,code,root,options,process,source);
         generated.entry=generator.run(mode,{},&stack);
         generated.removed_indices=generator.removed_indices();
-        if (mode==detail::ResultBuffer::BareStack) generator.capture_stack_names(generated);
+        if (mode==detail::ResultBuffer::BareStack) {
+            generator.capture_stack_names(generated);
+            detail::promote_finite_calls(*generated.module);
+        }
         verify_llvm(*generated.module);
         optimize(*generated.module,*generated.target,options.optimization);
         return generated;
