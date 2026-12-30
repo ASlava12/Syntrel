@@ -30,20 +30,16 @@ function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UIn
         starts[3] = pair[1]
         starts[4] = pair[1] + 65536
     else:
-        var sizes = array.fill(0 as UInt[64], 5)
-        sizes[0] = rx
-        sizes[1] = ro
-        sizes[2] = rw_pages
-        sizes[3] = 19
-        starts = frames.plan_runs(gaps, sizes, from_end != 0).value_or(array.fill(0 as UInt[64], 5))
-        if starts[0] != 0:
-            starts[4] = starts[3] + 65536
+        # Stack and tables share one run in the compact layout.
+        val together = Array::[UInt[64], 4](rx, ro, rw_pages, 19)
+        val compact = frames.plan_runs(gaps, together, from_end != 0).value_or(array.fill(0 as UInt[64], 4))
+        if compact[0] != 0:
+            starts = Array::[UInt[64], 5](compact[0], compact[1], compact[2], compact[3], compact[3] + 65536)
         else:
             # Even without 19 adjacent pages, a 16-page stack and three
             # consecutive Sv39 tables can occupy different gaps.
-            sizes[3] = 16
-            sizes[4] = 3
-            starts = frames.plan_runs(gaps, sizes, from_end != 0).value_or(array.fill(0 as UInt[64], 5))
+            val split = Array::[UInt[64], 5](rx, ro, rw_pages, 16, 3)
+            starts = frames.plan_runs(gaps, split, from_end != 0).value_or(array.fill(0 as UInt[64], 5))
         if starts[0] == 0:
             return (0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     var page: UInt[64] = 0

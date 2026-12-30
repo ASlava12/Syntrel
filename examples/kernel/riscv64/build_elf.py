@@ -1,6 +1,7 @@
 """Build RV64 user executables and a kernel with 2–8 slots and an optional queue."""
 import argparse
 from pathlib import Path
+import re
 import subprocess
 
 SRC = Path(__file__).resolve().parent
@@ -66,8 +67,35 @@ def queue_images(out, count, results=False, slots=2, *, reader=1):
             stream.write(f'.quad queued_{i}, queued_end_{i}\n')
 
 
+def verify_loader_budget(report, assembly):
+    # Both single-hart and SMP kernels use the same call site in elf.S.
+    assembly = "\n".join(line.partition("#")[0] for line in assembly.splitlines())
+    call = r"^[ \t]*call[ \t]+syntrel_entry_stack_as_validate[ \t]*$"
+    setup = (r"^[ \t]*li a4, (\d+)\s+li a5, (\d+)\s+addi a6, sp, 1016\s+"
+             r"la a7, stack_bottom\s*\n" + call)
+    limits = re.findall(setup, assembly, re.MULTILINE)
+    if len(limits) != 1 or len(re.findall(call, assembly, re.MULTILINE)) != 1:
+        raise ValueError("Review loader.validate ABI and kernel limits in elf.S")
+    match = re.fullmatch(r"steps\t(\d+)\ncall_depth\t(\d+)\n", report)
+    if not match:
+        raise ValueError("Expected a finite step-bound report for loader.validate")
+    steps, depth = map(int, match.groups())
+    budget, levels = map(int, limits[0])
+    if not 0 < steps <= budget or not 0 < depth <= levels:
+        raise ValueError(f"loader.validate exceeds kernel limits ({steps}/{budget} steps, "
+                         f"{depth}/{levels} call depth)")
+    return steps, depth, budget, levels
+
+
+def loader_budget(cli):
+    report = subprocess.check_output([cli, "step-bound", SRC / "loader.lsyn", "validate"],
+                                     text=True, timeout=20)
+    return verify_loader_budget(report, (SRC / "elf.S").read_text())
+
+
 def build(out, first, second, cli, pending=(), results=False, slots=2, smp=False, *, reader=1):
     validate_reader(reader, len(pending) + 2)
+    loader_budget(cli)
     out.mkdir(parents=True, exist_ok=True)
 
     def emit(source, fn, obj, export=None):
@@ -117,7 +145,7 @@ if __name__ == "__main__":
     try:
         reader = None if value == "none" else int(value)
         validate_reader(reader, len(args.pending) + 2)
+        build(args.out, args.first, args.second, args.cli, args.pending, args.results,
+              args.slots, args.smp, reader=reader)
     except ValueError as error:
         parser.error(str(error))
-    build(args.out, args.first, args.second, args.cli, args.pending, args.results,
-          args.slots, args.smp, reader=reader)

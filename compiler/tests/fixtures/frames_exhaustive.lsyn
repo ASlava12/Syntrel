@@ -1,21 +1,32 @@
 from std import frames
 
-# Decode three capacities and four requests in base five. The oracle
-# enumerates all 3^4 assignments in caller order, without pruning.
+# Decode three capacities and five requests in base five. The oracle
+# enumerates all 3^5 assignments in caller order, without pruning.
 function check_case(code: UInt[64], reverse: Bool) -> Bool:
     val a = code % 5
     val b = (code // 5) % 5
     val c = (code // 25) % 5
     val gaps = Array::[UInt[64], 6](4096, 4096 + a * 4096, 40960, 40960 + b * 4096, 81920, 81920 + c * 4096)
-    val requests = Array::[UInt[64], 4]((code // 125) % 5, (code // 625) % 5, (code // 3125) % 5, (code // 15625) % 5)
+    val requests = Array::[UInt[64], 5]((code // 125) % 5, (code // 625) % 5, (code // 3125) % 5, (code // 15625) % 5, (code // 78125) % 5)
     val answer = frames.plan_runs(gaps, requests, reverse)
+    # The compact loader omits the trailing absent request. Both
+    # specializations must choose exactly the same four addresses.
+    if requests[4] == 0:
+        val short = Array::[UInt[64], 4](requests[0], requests[1], requests[2], requests[3])
+        match frames.plan_runs(gaps, short, reverse):
+            case Some(pos):
+                if answer != Some(Array::[UInt[64], 5](pos[0], pos[1], pos[2], pos[3], 0)):
+                    return false
+            case None:
+                if answer != None:
+                    return false
     var k: UInt[64] = 0
-    while k < 81:
+    while k < 243:
         var remaining = Array::[UInt[64], 3](a, b, c)
-        var starts = Array::[UInt[64], 4](0, 0, 0, 0)
+        var starts = Array::[UInt[64], 5](0, 0, 0, 0, 0)
         var j: UInt[64] = 0
-        var divisor: UInt[64] = 27
-        while j < 4:
+        var divisor: UInt[64] = 81
+        while j < 5:
             val i = (k // divisor) % 3
             val n = requests[j]
             if n > remaining[i]:
@@ -28,14 +39,14 @@ function check_case(code: UInt[64], reverse: Bool) -> Bool:
                 remaining[i] -= n
             divisor = divisor // 3
             j += 1
-        if j == 4:
+        if j == 5:
             return answer == Some(starts)
         k += 1
     return answer == None
 
 function main() -> UInt[64]:
     var code: UInt[64] = 0
-    while code < 78125:
+    while code < 390625:
         if not check_case(code, false) or not check_case(code, true):
             return code
         code += 1

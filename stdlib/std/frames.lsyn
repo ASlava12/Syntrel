@@ -311,8 +311,10 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
         val index = choice[depth]
         val count = pages[depth]
         # An absent request has exactly one choice, at index zero.
-        if count == 0 and index == 0:
-            depth += 1
+        if count == 0:
+            if index == 0:
+                depth += 1
+                continue
         # After an exact fit fails, any solution in a later gap could
         # move this request back and put the displaced pages in its place.
         elif index < G and tried[depth] != count:
@@ -334,21 +336,22 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
                     bounds[index] = low + size
                     starts[depth] = low
                 depth += 1
-        else:
-            choice[depth] = 0
-            tried[depth] = 0
-            while true:
-                if depth == 0:
-                    return None
-                depth -= 1
-                if pages[depth] != 0:
-                    break
+            continue
+        choice[depth] = 0
+        tried[depth] = 0
+        if depth == 0:
+            return None
+        depth -= 1
+        # Undo one level per transition. An absent request owns no
+        # pages and its sole choice is exhausted on the next pass.
+        val placed = pages[depth]
+        if placed != 0:
             val previous = choice[depth]
-            if previous == largest_index and pages[depth] <= second:
-                spare += pages[depth]
+            if previous == largest_index and placed <= second:
+                spare += placed
             if from_end:
-                bounds[previous + 1] = starts[depth] + (pages[depth] << 12)
+                bounds[previous + 1] = starts[depth] + (placed << 12)
             else:
                 bounds[previous] = starts[depth]
-            choice[depth] += 2
+        choice[depth] += 2
     return Some(starts)

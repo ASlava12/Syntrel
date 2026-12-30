@@ -8,6 +8,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "examples/kernel/riscv64"))
+import build_elf
 from loader_bound import check, costs, read_graph
 
 cli = sys.argv[1]
@@ -95,6 +96,28 @@ function recurse(x: Int) -> Int:
             out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "search", flag],
                                           timeout=10)
             assert int(out) == (full if flag == "true" else k+1), out
+
+    # Keep the nested rollback case covered even though the loader now
+    # returns one level at a time. Skipping depth 1 pops two frames.
+    path.write_text(search.replace("""            if d == 0:
+                return ticks
+            choices[d] = 0
+            d -= 1""", """            choices[d] = 0
+            while true:
+                if d == 0:
+                    return ticks
+                d -= 1
+                if d != 1:
+                    break"""))
+    nested = graph("search")
+    _, _, total, local, parents = nested[0]
+    child, = local
+    assert local[child] == 3 and total == {child: 53, parents[child]: 53}, nested
+    budget = automatic("search", nested)
+    for mode in ("run", "jit"):
+        out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "search", "true"],
+                                      timeout=10)
+        assert int(out) == 19, out
 
     # A shorter retry stride must govern the entire prefix count.
     path.write_text(search.replace("choices[d] += 2", "choices[d] += 1", 1))
@@ -1723,4 +1746,43 @@ function main():
     output = subprocess.check_output([cli, "step-bound", main], timeout=10)
     assert b"call_depth\t1\n" in output
 
-check(cli)
+# Use the actual assembly setup, including the call shared with SMP.
+# A one-unit excess in either dimension must fail before emitting objects.
+bound = check(cli)
+assembly = (build_elf.SRC / "elf.S").read_text()
+_, depth, budget, levels = build_elf.loader_budget(cli)
+report = f"steps\t{budget}\ncall_depth\t{levels}\n"
+assert build_elf.verify_loader_budget(report, assembly) == (budget, levels, budget, levels)
+for invalid, code in [
+    (f"steps\t{budget + 1}\ncall_depth\t{levels}\n", assembly),
+    (f"steps\t{budget}\ncall_depth\t{levels + 1}\n", assembly),
+    ("steps\t0\ncall_depth\t1\n", assembly),
+    ("steps\t1\n", assembly),
+    (report, assembly.replace("call syntrel_entry_stack_as_validate", "call other")),
+    (report, assembly + "\ncall syntrel_entry_stack_as_validate\n"),
+]:
+    try:
+        build_elf.verify_loader_budget(invalid, code)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(invalid)
+
+with tempfile.TemporaryDirectory() as work:
+    real = build_elf.SRC
+    try:
+        build_elf.SRC = Path(work)
+        (build_elf.SRC / "loader.lsyn").write_bytes((real / "loader.lsyn").read_bytes())
+        out = build_elf.SRC / "out"
+        for steps, calls in [(bound-1, levels), (budget, depth-1)]:
+            limited = assembly.replace(f"li a4, {budget}", f"li a4, {steps}")
+            limited = limited.replace(f"li a5, {levels}", f"li a5, {calls}")
+            (build_elf.SRC / "elf.S").write_text(limited)
+            try:
+                build_elf.build(out, real / "sum.lsyn", real / "squares.lsyn", cli)
+            except ValueError as exc:
+                assert "exceeds kernel limits" in str(exc) and not out.exists(), exc
+            else:
+                raise AssertionError((steps, calls))
+    finally:
+        build_elf.SRC = real

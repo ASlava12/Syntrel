@@ -93,6 +93,10 @@ def run_cases():
         # A new prefix must forget all failed choices below it.
         ([3, 5, 5], [2, 2, 3, 3, 3]),
         ([3, 5, 5], [2, 0, 2, 3, 3, 3]),
+        # Backtrack across consecutive absent requests, then re-enter.
+        ([3, 5, 5], [2, 0, 0, 2, 3, 3, 3]),
+        ([4, 4], [0, 0, 3, 0, 3, 2]),
+        ([0, 0], [0, 0, 0]),
         ([5, 5, 5, 5, 5], [3, 3, 3, 3, 4, 4]),
         ([8, 3, 3, 2], [3, 2, 3, 0, 8]),
         ([4, 4, 4], [2, 2, 2, 2, 4]),
@@ -131,10 +135,10 @@ function impossible() -> Bool:
         result = subprocess.check_output([cli, mode, "--steps", "3000", src, "impossible"], timeout=10)
         assert result.strip() == b"true", result
     # Compare exact addresses in both directions for every tuple in
-    # [0, 4]^7. The first failing tuple is returned as a base-five number.
+    # [0, 4]^8. The first failing tuple is returned as a base-five number.
     exhaustive = fixture.with_name("frames_exhaustive.lsyn")
-    result = subprocess.check_output([cli, "jit", "--steps", "3000000000", exhaustive, "main"], timeout=15)
-    assert result.strip() == b"78125", result
+    result = subprocess.check_output([cli, "jit", "--steps", "30000000000", exhaustive, "main"], timeout=30)
+    assert result.strip() == b"390625", result
     cases = [fixture.read_text(), "", *gap_cases(), "", *run_cases()]
     requests = [(1, 1, 1, 1, 0), (1, 2, 0, 2, 0), (1, 1, 2, 2, 0), (1, 1, 1, 2, 1)]
     for index, sizes in enumerate(requests):
