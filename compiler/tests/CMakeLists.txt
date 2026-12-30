@@ -916,6 +916,8 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_large_values COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_large_values.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_large_values PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_data_cost COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_data_cost.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_application_limits COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_application_limits.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_application_limits PROPERTIES TIMEOUT 120)

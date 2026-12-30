@@ -1,0 +1,10 @@
+function measure():
+    var items: List[UInt[64]] = []
+    for i in range(0 as UInt[64], 8):
+        items.append(i)
+    val before = items
+    items.append(8)
+    assert before.length() == 8
+    assert items.length() == 9
+
+measure()

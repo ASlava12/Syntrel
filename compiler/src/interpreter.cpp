@@ -150,11 +150,26 @@ Charge charge(const Value& value) {
     auto r=value.resources();
     return {r.bigint,r.blob,r.list};
 }
+std::string_view list_operation(Op op) {
+    switch (op) {
+    case Op::List: return "list literal";
+    case Op::Add: return "list concat";
+    case Op::ListAppend: case Op::ListAppendCow: return "append";
+    case Op::ListInsert: return "insert";
+    case Op::ListRemove: return "remove";
+    case Op::ReplaceIndex: return "index update";
+    case Op::Slice: case Op::TrySlice: return "list/array slice";
+    case Op::Equal: case Op::NotEqual: return "list equality";
+    case Op::ProcessPipeline: return "pipeline statuses";
+    default: return "array";
+    }
+}
 struct Budget {
     unsigned bits;
     std::size_t blob_bytes,list_elements,list_work;
     Charge limit,used{};
     ExecutionMetrics* metrics;
+    DataCosts* costs;
     void verify_bits(const Value& v,const Span& span) const {
         auto r=v.resources();
         if (r.max_list>list_elements) throw Diagnostic("E_LIMIT","List exceeds element budget",span);
@@ -171,13 +186,22 @@ struct Budget {
     }
     // Bound linear materialization/comparison work separately from scalar
     // instruction steps. Count logical bytes, not allocator implementation.
-    void spend_list(Charge amount,const Span& span) {
+    void spend_list(Charge amount,const Instruction& inst,std::string_view mode="materialize") {
         if (!amount.list) return;
         auto remaining=list_work;
         for (auto n:{amount.list,amount.bigint,amount.blob}) {
-            if (n==SIZE_MAX || n>remaining) throw Diagnostic("E_LIMIT","List work budget exhausted",span);
+            if (n==SIZE_MAX || n>remaining) {
+                auto total=amount.list;
+                total+=std::min(amount.bigint,SIZE_MAX-total);
+                total+=std::min(amount.blob,SIZE_MAX-total);
+                auto needed=(total==SIZE_MAX?"at least ":"")+std::to_string(total);
+                throw Diagnostic("E_LIMIT","List work budget exhausted: "+std::string(list_operation(inst.op))+
+                    " ("+std::string(mode)+") needs "+needed+" logical bytes, "+std::to_string(list_work)+
+                    " remaining",inst.span);
+            }
             remaining-=n;
         }
+        if (costs) costs->record(inst.span,list_operation(inst.op),mode,list_work-remaining);
         if (metrics) metrics->list_work_bytes+=list_work-remaining;
         list_work=remaining;
     }
@@ -206,6 +230,15 @@ std::int64_t normalized_index(const Value& value) {
         return std::max(v,-maximum);
     }
     return static_cast<std::int64_t>(value.bits.getLimitedValue(maximum));
+}
+Diagnostic index_error(const Value& index,std::size_t length,const Span& at,bool text=false,bool insert=false) {
+    // Don't expand a very large arbitrary Int just to explain a bad index.
+    const auto width=index.type.is_signed()?index.bits.getSignificantBits():index.bits.getActiveBits();
+    auto position=width<=128?numeric::format_integer(index):std::string("<more than 128 bits>");
+    auto detail=" (index "+position+", length "+std::to_string(length);
+    if (text) detail+=" Unicode scalars";
+    if (insert) detail+=", insertion allows 0 through "+std::to_string(length);
+    return Diagnostic("E_INDEX",sequence_bounds_message(false,text)+detail+")",at);
 }
 // A task cannot acquire a pin on its parent's list storage. Otherwise a
 // list returned unchanged by a worker would force the parent to detach,
@@ -328,7 +361,7 @@ static std::uint64_t extra_integer_steps(Op op,const Arguments& args) {
 }
 
 static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& entry,
-                const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,ExecutionLimits* unused=nullptr,const Arguments* task_inputs=nullptr,bool allow_client=false) {
+                const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,ExecutionLimits* unused=nullptr,const Arguments* task_inputs=nullptr,bool allow_client=false,DataCosts* costs=nullptr) {
     syntrel_console_context console;
     syntrel_console_init(&console,sink,limits.io_bytes,metrics?&metrics->io_written_bytes:nullptr);
     if (!limits.call_depth) throw Diagnostic("E_LIMIT","call depth limit exceeded");
@@ -337,7 +370,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     if (limits.blob_bytes>maximum_blob_bytes)
         throw Diagnostic("E_LIMIT","Text/Bytes byte budget exceeds implementation ceiling");
     if (limits.list_elements>maximum_list_elements) throw Diagnostic("E_LIMIT","List element budget exceeds implementation ceiling");
-    Budget budget{limits.bigint_bits,limits.blob_bytes,limits.list_elements,limits.list_work_bytes,{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes},{},metrics};
+    Budget budget{limits.bigint_bits,limits.blob_bytes,limits.list_elements,limits.list_work_bytes,{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes},{},metrics,costs};
     // A new execution never treats a retained host value as local storage.
     const std::shared_ptr<const void> write_domain=std::make_shared<char>();
     auto file_remaining=limits.file_io_bytes;
@@ -414,7 +447,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     total+=Charge{0,0,list_base_charge(type.elements.front(),type.extent)};
                 }
                 budget.ensure(total,budget.used,inst.span);
-                if (type.indirect_array()) budget.spend_list(total,inst.span);
+                if (type.indirect_array()) budget.spend_list(total,inst);
             };
             if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
                 const auto& module=code.resolve(frame.slot);
@@ -653,7 +686,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     auto offset=normalized_index(*args[1]);
                     if (offset<0 || static_cast<std::uint64_t>(offset)>source.size() ||
                         (!insert && static_cast<std::uint64_t>(offset)==source.size()))
-                        throw Diagnostic("E_INDEX","sequence index is out of bounds",inst.span);
+                        throw index_error(*args[1],source.size(),inst.span,false,insert);
                     index=static_cast<std::size_t>(offset);
                     if (replace || erase) release=charge(source[index]);
                     if (erase) release+=Charge{0,0,slot};
@@ -675,7 +708,8 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 if (detach) work+=input.charge-release;
                 else if (replace) work+=Charge{0,0,slot};
                 else if (insert || erase) work+=Charge{0,0,slot*(source.size()-index)};
-                budget.spend_list(work,inst.span);
+                budget.spend_list(work,inst,detach?(local?"detach shared":"detach nonlocal"):
+                    (insert || erase) && source.size()>index?"shift":"reuse");
                 auto node=frame.locals.extract(inst.operands[0]);
                 auto& owned=node.mapped();
                 if (detach) {
@@ -710,7 +744,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     auto offset=normalized_index(*args[1]);
                     if (offset<0 || static_cast<std::uint64_t>(offset)>args[0]->items().size() ||
                         (erase && static_cast<std::uint64_t>(offset)==args[0]->items().size()))
-                        throw Diagnostic("E_INDEX","sequence index is out of bounds",inst.span);
+                        throw index_error(*args[1],args[0]->items().size(),inst.span,false,!erase);
                     position=static_cast<std::size_t>(offset);
                 }
                 std::size_t count=inst.op==Op::List?args.size():erase?args[0]->items().size()-1:args[0]->items().size()+
@@ -730,7 +764,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 Charge total{0,0,list_base_charge(inst.result.type.sequence_element(),count)};
                 visit([&](const Value& v){total+=charge(v);});
                 budget.ensure(total,budget.used,inst.span);
-                budget.spend_list(total,inst.span);
+                budget.spend_list(total,inst);
                 std::vector<Value> values;values.reserve(count);
                 visit([&](const Value& v){values.push_back(v);});
                 bind(frame,inst.result.id,Value::list(inst.result.type,std::move(values)),budget,inst.span);
@@ -806,7 +840,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     Charge total{0,0,list_base_charge(args[0]->type.sequence_element(),p.count)};
                     visit([&](const Value& v){total+=charge(v);});
                     budget.ensure(total,budget.used,inst.span);
-                    budget.spend_list(total,inst.span);
+                    budget.spend_list(total,inst);
                     std::vector<Value> values;values.reserve(p.count);
                     visit([&](const Value& v){values.push_back(v);});
                     auto value=Value::list(args[0]->type.slice_type(),std::move(values));
@@ -830,7 +864,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 const auto& array=*args[0];
                 auto normalized=normalized_index(*args[1]);
                 if (normalized<0 || static_cast<std::uint64_t>(normalized)>=array.items().size())
-                    throw Diagnostic("E_INDEX","sequence index is out of bounds",inst.span);
+                    throw index_error(*args[1],array.items().size(),inst.span);
                 if (inst.op==Op::CheckIndex)
                     bind(frame,inst.result.id,Value::integer(Type::natural(64),llvm::APInt(64,normalized)),budget,inst.span);
                 else {
@@ -841,7 +875,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         total+=charge(item);
                     }
                     budget.ensure(total,budget.used,inst.span);
-                    if (array.type.heap_sequence()) budget.spend_list(total,inst.span);
+                    if (array.type.heap_sequence()) budget.spend_list(total,inst);
                     std::vector<Value> elements;
                     elements.reserve(array.items().size());
                     for (std::size_t i=0;i<array.items().size();++i)
@@ -852,7 +886,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 const auto& array=*args[0];
                 auto index=normalized_index(*args[1]);
                 if (index<0 || static_cast<std::uint64_t>(index)>=array.items().size()) {
-                    if (inst.op==Op::Index) throw Diagnostic("E_INDEX","sequence index is out of bounds",inst.span);
+                    if (inst.op==Op::Index) throw index_error(*args[1],array.items().size(),inst.span);
                     bind(frame,inst.result.id,Value::variant(inst.result.type,0,{}),budget,inst.span);
                 } else {
                     const auto& element=array.items()[static_cast<std::size_t>(index)];
@@ -992,6 +1026,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     auto spent=propagated?(limits.list_work_bytes==SIZE_MAX?0:job.limits.list_work_bytes)
                                          :job.metrics.list_work_bytes;
                     budget.list_work-=std::min(budget.list_work,spent);
+                    if (costs && spent) costs->record(inst.span,"task group","worker budget",spent);
                     if (metrics) metrics->list_work_bytes+=spent;
                     if (propagated) continue;
                     if (job.failure) std::rethrow_exception(job.failure);
@@ -1211,7 +1246,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 const auto& output=result.type_arguments[0];
                 auto list=Value::list(output.elements[0],std::move(statuses));
                 budget.ensure(charge(list),budget.used,inst.span);
-                budget.spend_list(charge(list),inst.span);
+                budget.spend_list(charge(list),inst);
                 std::vector<Value> fields;
                 fields.push_back(std::move(list));
                 fields.push_back(Value::blob(Type::bytes(),std::move(outcome.standard_output)));
@@ -1239,6 +1274,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     } catch (const std::bad_alloc&) {
                         throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
                     }
+                    if (costs) costs->record(inst.span,inst.result.type.is_text()?"Text join":"Bytes join","output",output.size());
                     bind(frame,inst.result.id,Value::blob(inst.result.type,std::move(output)),budget,inst.span);
                     break;
                 }
@@ -1247,6 +1283,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     if (a.data.size()>budget.blob_bytes || b.data.size()>budget.blob_bytes-a.data.size())
                         throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
                     budget.ensure({0,std::max<std::size_t>(1,a.data.size()+b.data.size())},budget.used,inst.span);
+                    if (costs) costs->record(inst.span,a.type.is_text()?"Text concat":"Bytes concat","output",a.data.size()+b.data.size());
                     bind(frame,inst.result.id,Value::blob(a.type,a.data.bytes()+b.data.bytes()),budget,inst.span);break;
                 }
                 case Op::Index: case Op::GetIndex: {
@@ -1254,7 +1291,8 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     const auto& index=inst.literal?*inst.literal:*args[1];
                     auto element=sequence::index(a.data,a.type.is_text(),normalized_index(index));
                     if (!element) {
-                        if (inst.op==Op::Index) throw Diagnostic("E_INDEX",sequence_bounds_message(false,a.type.is_text()),inst.span);
+                        if (inst.op==Op::Index)
+                            throw index_error(index,a.type.is_text()?a.data.scan().scalars:a.data.size(),inst.span,a.type.is_text());
                         bind(frame,inst.result.id,Value::variant(inst.result.type,0,{}),budget,inst.span);
                     } else {
                         auto value=a.type.is_text()?Value::character(*element):Value::integer(Type::natural(8),llvm::APInt(8,*element));
@@ -1281,6 +1319,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         budget.ensure({0,std::max<std::size_t>(1,size)},budget.used,inst.span);
                         std::string data;data.reserve(size);
                         sequence::walk(a.data,unicode,p,[&](auto piece){data.append(piece);});
+                        if (costs) costs->record(inst.span,a.type.is_text()?"Text slice":"Bytes slice","output",size);
                         auto value=Value::blob(a.type,std::move(data));
                         if (inst.op==Op::TrySlice) value=Value::variant(inst.result.type,0,{std::move(value)});
                         bind(frame,inst.result.id,std::move(value),budget,inst.span);
@@ -1684,7 +1723,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 }
             } else if ((args[0]->type.is_storage_product() || args[0]->type.is_sum() || args[0]->type.is_heap_slots()) && (inst.op==Op::Equal || inst.op==Op::NotEqual)) {
                 auto total=charge(*args[0]);total+=charge(*args[1]);
-                if (args[0]->type.has_list_equality()) budget.spend_list(total,inst.span);
+                if (args[0]->type.has_list_equality()) budget.spend_list(total,inst,"compare");
                 bool equal=language_equal(*args[0],*args[1]);
                 bind(frame,inst.result.id,Value::boolean(inst.op==Op::Equal?equal:!equal),budget,inst.span);
             } else {
@@ -1787,9 +1826,30 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     }
     } catch (const Diagnostic& failure) {
         bool core=failure.span.file==detail::iteration_file;
-        if (!core && !limits.trace_calls) throw;
+        if (!core && !limits.trace_calls && failure.code!="E_LIMIT") throw;
         auto primary=failure.span;
         auto related=failure.related;
+        if (failure.code=="E_LIMIT" && !stack.empty() && stack.back().pc) {
+            const auto& frame=stack.back();
+            const auto& instructions=frame.function->blocks[frame.block].instructions;
+            const auto& site=instructions.at(frame.pc-1);
+            if (site.span==primary && site.transferred.empty() && site.result.type.heap_sequence() &&
+                (site.op==Op::ListAppend || site.op==Op::ListInsert || site.op==Op::ListRemove ||
+                 site.op==Op::ReplaceIndex || site.op==Op::Add)) {
+                for (auto i=frame.pc;i<instructions.size();++i) {
+                    const auto& use=instructions[i];
+                    if (std::find(use.operands.begin(),use.operands.end(),site.operands.front())!=use.operands.end()) {
+                        related.push_back({"previous value used here",use.span});
+                        break;
+                    }
+                }
+            }
+        }
+        if (!core && !limits.trace_calls) {
+            if (related.size()!=failure.related.size())
+                throw Diagnostic(failure.code,failure.what(),std::move(primary),std::move(related));
+            throw;
+        }
         // A suspended frame's pc points just past its active call. The top
         // frame itself has no suspended call except on callee setup failure.
         unsigned frames=0;
@@ -1814,18 +1874,25 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             related.push_back({detail::CallTrace::label(false),call.span});
             ++frames;
         }
-        if (frames || primary!=failure.span)
+        if (frames || primary!=failure.span || related.size()!=failure.related.size())
             throw Diagnostic(failure.code,failure.what(),std::move(primary),std::move(related));
         throw;
     }
     throw Diagnostic("E_INTERNAL","interpreter stack unexpectedly empty");
 }
+void DataCosts::record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes) {
+    auto& row=sites[{span.file,span.begin,span.end,std::string(operation),std::string(mode)}];
+    if (row.calls!=SIZE_MAX) ++row.calls;
+    row.bytes+=std::min(bytes,SIZE_MAX-row.bytes);
+    row.largest=std::max(row.largest,bytes);
+}
 Value interpret(const VerifiedModule& module,std::string_view entry,const std::vector<Value>& arguments,
-                ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access) {
+                ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,DataCosts* costs) {
+    if (costs) costs->sites.clear();
     if (metrics) *metrics={};
     const auto& fn=module.function(entry);
     check_entry_identity(fn);
-    return execute({&module,nullptr,0},0,fn,arguments,limits,metrics,sink,file_access,process_access);
+    return execute({&module,nullptr,0},0,fn,arguments,limits,metrics,sink,file_access,process_access,nullptr,nullptr,false,costs);
 }
 Value interpret_constant(const VerifiedModule& module,std::string_view entry,unsigned bit_limit) {
     const auto& fn=module.function(entry);

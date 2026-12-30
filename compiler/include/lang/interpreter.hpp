@@ -1,6 +1,7 @@
 #pragma once
 #include "lang/mir.hpp"
 #include <map>
+#include <tuple>
 #include "lang/native_abi.h"
 
 namespace lang {
@@ -19,6 +20,16 @@ struct ExecutionMetrics {
     bool entry_precondition_failed{};
 };
 
+// Only populated on request. Keys are source ranges, not runtime values.
+struct DataCosts {
+    using Site=std::tuple<std::string,std::uint64_t,std::uint64_t,std::string,std::string>;
+    struct Row {
+        std::size_t calls{},bytes{},largest{};
+    };
+    std::map<Site,Row> sites;
+    void record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes);
+};
+
 enum class FileAccess {Unavailable,Local,LocalWithStdin};
 enum class ProcessAccess {Unavailable,Local};
 
@@ -27,7 +38,8 @@ enum class ProcessAccess {Unavailable,Local};
 Value interpret(const VerifiedModule& module, std::string_view entry,
                 const std::vector<Value>& arguments = {}, ExecutionLimits limits = {},
                 ExecutionMetrics* metrics = nullptr,const syntrel_console_sink* sink=nullptr,
-                FileAccess files=FileAccess::Unavailable,ProcessAccess processes=ProcessAccess::Unavailable);
+                FileAccess files=FileAccess::Unavailable,ProcessAccess processes=ProcessAccess::Unavailable,
+                DataCosts* costs=nullptr);
 // Evaluate a checked, pure initializer with compiler resource accounting.
 Value interpret_constant(const VerifiedModule& module,std::string_view entry,unsigned bit_limit);
 // The private REPL entry transports interpreter Values directly. Shared

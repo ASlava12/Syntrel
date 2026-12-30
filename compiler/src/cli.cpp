@@ -140,6 +140,80 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
     show(error.span,"here");
     show_related(error,trace,show);
 }
+// A consuming update can reuse storage only if the previous value dies.
+// Report a concrete later operand when it is visible in the same MIR block.
+void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
+    using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
+    std::map<Key,const Span*> sites;
+    for (const auto& fn:module.get().functions) for (const auto& block:fn.blocks) {
+        std::map<Reg,const Span*> later;
+        for (auto it=block.instructions.rbegin();it!=block.instructions.rend();++it) {
+            const auto& inst=*it;
+            auto& at=inst.span;
+            auto& type=inst.result.type;
+            auto report=[&](unsigned priority,std::string_view label,const Span* use=nullptr) {
+                if (at.file.empty() || at.file.front()=='<') return;
+                sites.try_emplace({priority,at.file,at.begin,at.end,label},use);
+            };
+            const bool update=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow ||
+                inst.op==Op::ListInsert || inst.op==Op::ListRemove ||
+                (inst.op==Op::ReplaceIndex && type.heap_sequence()) || (inst.op==Op::Add && type.is_list());
+            if (update) {
+                if (inst.transferred.empty()) {
+                    auto found=later.find(inst.operands[0]);
+                    report(0,"materialize: work scales with the whole result",
+                           found==later.end()?nullptr:found->second);
+                } else if (inst.op==Op::ListAppend) {
+                    report(3,"append: reuse, charge the added element");
+                } else if (inst.op==Op::ListInsert || inst.op==Op::ListRemove) {
+                    report(1,"shift suffix, detach if shared or nonlocal");
+                } else {
+                    report(1,"reuse if local and unique, otherwise detach");
+                }
+            } else if (inst.op==Op::Add && type.is_blob()) {
+                report(2,"concat: output is the sum of both byte lengths");
+            } else if (inst.op==Op::TextJoin || inst.op==Op::JoinList) {
+                report(2,"join: output includes parts and separators");
+            } else if (inst.op==Op::Slice || inst.op==Op::TrySlice) {
+                report(2,"slice: materialize the selected data on success");
+            }
+            for (auto operand:inst.operands) later[operand]=&at;
+        }
+    }
+    std::cerr<<"Data plan | collection updates, slices and joins | no execution\n";
+    unsigned count=0;
+    for (const auto& [key,use]:sites) {
+        if (count++==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
+        const auto& [priority,file,begin,end,label]=key;
+        auto show=[&](const Span& span,std::string_view note) {
+            auto src=project.sources().find(span.file);
+            if (src==project.sources().end()) location(span,{},{},note);
+            else location(span,src->first,src->second,note);
+        };
+        show({file,begin,end},label);
+        if (use) show(*use,"previous value used here");
+    }
+}
+void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,const SourceProject& project,bool partial) {
+    std::cerr<<"Data cost"<<(partial?" (partial)":"")<<" | logical bytes, not heap allocations\n"
+             <<"  list work: "<<metrics.list_work_bytes
+             <<" | peak live: List "<<metrics.peak_list_bytes<<", Text/Bytes "<<metrics.peak_blob_bytes
+             <<", Int "<<metrics.peak_bigint_bytes<<"\n";
+    // The map's source order breaks ties deterministically.
+    std::vector<decltype(costs.sites)::const_iterator> rows;
+    for (auto it=costs.sites.begin();it!=costs.sites.end();++it) rows.push_back(it);
+    std::stable_sort(rows.begin(),rows.end(),[](auto a,auto b){return a->second.bytes>b->second.bytes;});
+    if (rows.size()>10) std::cerr<<"  showing 10 of "<<rows.size()<<" sites\n";
+    for (std::size_t i=0;i<std::min<std::size_t>(10,rows.size());++i) {
+        const auto& [file,begin,end,operation,mode]=rows[i]->first;
+        const auto& row=rows[i]->second;
+        std::cerr<<"  "<<operation<<" ("<<mode<<") | "<<row.bytes<<" bytes | calls "<<row.calls
+                 <<" | max "<<row.largest<<"\n";
+        auto source=project.sources().find(file);
+        if (source==project.sources().end()) location({file,begin,end},{},{},"at");
+        else location({file,begin,end},source->first,source->second,"at");
+    }
+}
 void project_diagnostic(const Diagnostic& error,const SourceProject& project) {
     show_project_diagnostic(error,project,false);
 }
@@ -2534,7 +2608,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
              <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
-             <<"  syntrel check [--trace] [file|directory]\n"
+             <<"  syntrel check [--data-cost] [--trace] [file|directory]\n"
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
@@ -2544,7 +2618,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel effects <file> [function]\n"
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
-             <<"  syntrel start [--steps N] [file|directory] [arguments...]\n"
+             <<"  syntrel start [--data-cost] [--steps N] [file|directory] [arguments...]\n"
              <<"  syntrel start-jit [--steps N] [file|directory] [arguments...]\n"
              <<"  syntrel build [-O0|-O2] [--elide-proven] [--steps N] [--target <name>] <file|directory> <executable>\n"
              <<"  syntrel build [-O0|-O2] [--elide-proven] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
@@ -2578,6 +2652,8 @@ bool command_help(std::ostream& out,std::string_view command) {
     }
     if (command=="start" || command=="start-jit" || command=="check" || command=="build")
         out<<entry_help;
+    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n";
+    if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
     if (command=="build" || command=="emit-process")
@@ -2662,6 +2738,7 @@ int main(int argc,char** argv) {
             init_project(argc==3?argv[2]:".");
             return 0;
         }
+        bool data_cost=false;
         std::set<std::string_view> budgets;
         // Package parsing shifts argv, so keep the original command for budget checks.
         const bool application=driver=="start" || driver=="start-jit" || driver=="build" ||
@@ -2672,6 +2749,12 @@ int main(int argc,char** argv) {
             std::string_view option=argv[index];
             if (!option.starts_with("--")) return false;
             auto name=option.substr(2);
+            if (name=="data-cost") {
+                if (driver!="start" && driver!="check") throw Diagnostic("E_ARGUMENT","--data-cost requires check or start");
+                if (data_cost) throw Diagnostic("E_ARGUMENT","duplicate --data-cost");
+                data_cost=true;
+                return true;
+            }
             if (name=="trace") {
                 if (execution.trace_calls) throw Diagnostic("E_ARGUMENT","duplicate --trace");
                 execution.trace_calls=true;
@@ -2841,7 +2924,7 @@ int main(int argc,char** argv) {
                 } else if (command=="test" && option=="--wall-ms") {
                     if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
                     execution.wall_ms=wall_limit(argv[++first]);
-                } else if (command!="prove" && (command!="check" || option=="--trace") && read_budget(first)) continue;
+                } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost") && read_budget(first)) continue;
                 else if (option=="--session" && (command=="build" || command=="check" || command=="prove") && !session) session=true;
                 else if (option=="--") {
                     if (optional_entry && first+1==argc) {usage(); return 2;}
@@ -2863,6 +2946,7 @@ int main(int argc,char** argv) {
         if (cache_budget && !session)
             throw Diagnostic("E_ARGUMENT","--cache-bytes requires check --session, prove --session or build --session");
         if (session) {
+            if (data_cost) throw Diagnostic("E_ARGUMENT","--data-cost requires a single check without --session");
             auto budget=cache_budget.value_or(SessionLimits{}.cache_bytes);
             if (command=="prove" && argc==4) return proof_session(argv[2],argv[3],budget,manifest,lock_mode);
             if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options);
@@ -2955,6 +3039,7 @@ int main(int argc,char** argv) {
         }
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
         if (command=="check") {
+            if (data_cost) show_data_plan(module,project);
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
             return 0;
         }
@@ -2995,9 +3080,23 @@ int main(int argc,char** argv) {
             auto args=entry_arguments(f,argc-first_arg,argv+first_arg);
             if (f.inferred_effects&effect_io) prepare();
             process_deadline.start(execution.wall_ms);
-            auto value=interpret(module,f.name,args,execution,nullptr,&sink,FileAccess::LocalWithStdin,ProcessAccess::Local);
+            if (data_cost) execution.trace_calls=true;
+            ExecutionMetrics metrics;
+            DataCosts costs;
+            auto run=[&] {
+                try {
+                    return interpret(module,f.name,args,execution,data_cost?&metrics:nullptr,&sink,
+                                     FileAccess::LocalWithStdin,ProcessAccess::Local,data_cost?&costs:nullptr);
+                } catch (const Diagnostic&) {
+                    process_deadline.stop();
+                    if (data_cost) show_data_costs(costs,metrics,project,true);
+                    throw;
+                }
+            };
+            auto value=run();
             auto status=entry_status(f.result,entry_projection(value));
             process_deadline.stop();
+            if (data_cost) show_data_costs(costs,metrics,project,false);
             return status;
         }
         if (command=="step-bound") {

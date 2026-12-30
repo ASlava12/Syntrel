@@ -184,6 +184,17 @@ syntrel run --steps 15 docs/tutorial/examples/numbers.lsyn clamp 12 0 10
 Если оценка невозможна, компилятор укажет на проблемный участок кода.
 [Как считаются шаги и где есть ограничения](docs/implementation.md#верхняя-граница-шагов-функции-adr-1134).
 
+## Как найти дорогую операцию с данными
+
+```sh
+syntrel check --data-cost docs/tutorial/examples/data_cost.lsyn
+syntrel start --data-cost docs/tutorial/examples/data_cost.lsyn
+```
+
+Первая команда показывает, где может понадобиться копия списка, без
+запуска программы. Вторая выводит в stderr затраты по строкам в логических
+байтах. [Как найти и устранить лишнюю копию](docs/tutorial/README.md#как-найти-лишнюю-копию-списка).
+
 ## Как посмотреть историю агента
 
 [Пример на Syntrel](examples/ui/transcript.lsyn) читает по одному сообщению
