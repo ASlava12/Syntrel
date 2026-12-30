@@ -199,6 +199,8 @@ public function checked(n: Int) -> Result[Counter]:
     if n < 0:
         return Err(false)
     return Ok(create(n))
+public function wrap[T](value: T) -> Option[T]:
+    return Some(value)
 public struct Package[T]:
     item: T
 public enum Flag[T]:
@@ -217,6 +219,10 @@ function projected() -> Int:
     val numbers.Counter(step = offset, *_) = numbers.create(42)
     val inc = x => x + offset
     return double(inc(19))
+function inferred_wrap() -> Option[Option[Int]]:
+    val build = x => numbers.wrap(x)
+    return build(None)
+assert inferred_wrap() == Some(None)
 function packaged() -> Result[numbers.Package[Option[Int]], ConstructionError]:
     val make = x => numbers.Package.try_create(x)
     return make(None)

@@ -804,6 +804,26 @@ assert answer() == Ok(Box::[Option[Int]](None))
 Параметр `x` получает тип поля `value`. Замените оба `None` на
 `Some(42)` и запустите пример ещё раз.
 
+### Как вывести тип через функцию
+
+```syntrel
+function wrap[T](x: T) -> Option[T]:
+    return Some(x)
+
+function answer() -> Option[Option[Int]]:
+    val make = x => wrap(x)
+    return make(None)
+
+assert answer() == Some(None)
+```
+
+Начните с результата `answer`. Внешний `Option` создаёт функция `wrap`,
+поэтому её параметр `T` здесь равен `Option[Int]`. Так компилятор узнаёт
+тип `x`, хотя у `None` нет значения, по которому его можно определить.
+
+Замените `make(None)` на `make(Some(42))`, а в проверке ожидайте
+`Some(Some(42))`.
+
 ### Как сохранить функцию между командами
 
 Лямбда запоминает значения из своего окружения. В новом сеансе REPL введите по одной строке.

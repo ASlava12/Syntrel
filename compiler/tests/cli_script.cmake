@@ -453,6 +453,20 @@ foreach(mode run jit)
     run(0 "Result[root::Box[Option[Int]], ConstructionError].Ok(value = root::Box[Option[Int]](value = Option[Int].None))\n" "^$" "${CLI}" "${mode}" "${src}" inferred_checked)
 endforeach()
 
+# Inferring an input through a function must preserve its runtime precondition.
+file(APPEND "${src}" [=[
+function guarded_wrap[T](value: T, allowed: Bool) -> Option[T]:
+    requires allowed
+    return Some(value)
+function guarded_inference(allowed: Bool) -> Option[Option[Int]]:
+    val build = x => guarded_wrap(x, allowed)
+    return build(None)
+]=])
+foreach(mode run jit)
+    run(0 "Option[Option[Int]].Some(value = Option[Int].None)\n" "^$" "${CLI}" "${mode}" "${src}" guarded_inference true)
+    run(1 "" "E_PRECONDITION" "${CLI}" "${mode}" "${src}" guarded_inference false)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

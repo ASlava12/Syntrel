@@ -10825,16 +10825,46 @@ private:
             return &type.elements.front();
         return product_element(value,type,slot);
     }
-    // A constructor exposes only the inputs of this exact nominal type.
-    // Use normal argument ordering, default and access checks before a
-    // field can contribute evidence. Never evaluate an initializer here.
-    std::vector<const Type*> returned_fields(const Expr& call,const Type& result) {
-        if (!result.is_sum() && result.kind!=TypeKind::Struct && !result.is_distinct()) return {};
-        auto found=callable(visible_callee(call),&result,call.span);
-        if (found==signatures_.end() || !found->second.constructor ||
-            (!call.specialization.empty() && !call.owner_specialization.empty()))
-            return {};
-        const auto& sig=hint_signature(found->first,found->second,call.span);
+    // A projected argument can borrow from a signature, an outer result
+    // or a substitution. Keep substitutions stable until the walk ends,
+    // charging all nested expansions against one structural budget.
+    struct ProjectionTypes {
+        std::optional<std::deque<Type>> owned;
+        std::size_t nodes{};
+        const Type* instantiate(const Type& pattern,const std::vector<InferenceSlot>& slots,const Span& at) {
+            if (!symbolic(pattern)) return &pattern;
+            auto type=substitute(pattern,slots,1,nodes,at);
+            if (symbolic(type)) return nullptr;
+            if (!owned) owned.emplace();
+            return &owned->emplace_back(std::move(type));
+        }
+    };
+    std::vector<const Type*> returned_inputs(const Expr& call,const Type& result,ProjectionTypes& storage) {
+        auto found=hint_callee(call,&result);
+        if (found==signatures_.end()) return {};
+        const auto& raw=found->second;
+        if (raw.receiver || raw.owner_parameters || raw.constant || raw.missing) return {};
+        const auto& sig=hint_signature(found->first,raw,call.span);
+        if (!sig.constructor) {
+            // Only the declared contract participates. Never run a body,
+            // evaluate a sibling argument or specialize a function here.
+            if (pending_result(sig.result) || pending_result(result) || symbolic(result) ||
+                call.args.size()!=sig.parameters.size()) return {};
+            consult(found->first,raw,!call.labels.empty());
+            std::vector<InferenceSlot> slots(sig.type_parameters.size());
+            bind_type_prefix(call,sig,slots);
+            if (!infer_type(sig.result,result,slots)) return {};
+            std::vector<std::size_t> positions;
+            if (!hint_positions(call,sig,positions)) return {};
+            std::vector<const Type*> inputs;
+            inputs.reserve(call.args.size());
+            for (std::size_t i=0;i<call.args.size();++i) {
+                auto pos=positions.empty()?i:positions[i];
+                inputs.push_back(storage.instantiate(sig.parameters[pos],slots,call.span));
+            }
+            return inputs;
+        }
+        // Check the nominal owner and field access before projecting.
         // A checked constructor forwards fields only into the success payload.
         if (sig.fallible_constructor && (!result.is_result() || result.type_arguments.size()!=2 ||
             result.type_arguments[1]!=sig.result.type_arguments.at(1))) return {};
@@ -10854,7 +10884,7 @@ private:
         }
         return types;
     }
-    // Index only unchanged parameters in literal aggregates. Paths share
+    // Index unchanged parameters in aggregates and calls. Paths share
     // prefixes and belong to the declaration, including calls via aliases.
     struct ReturnedParameters {
         struct Step {
@@ -10864,7 +10894,7 @@ private:
         std::vector<Step> steps;
         std::map<std::size_t,std::vector<std::size_t>> leaves;
 
-        bool constructor{};
+        bool has_call{};
         template<class Normalize>
         void index(const Expr& lambda,Normalize normalize) {
             if (lambda.args.size()!=1) return;
@@ -10887,7 +10917,7 @@ private:
                         auto* call=normalize(value,names);
                         if (!call) continue;
                         steps[i].value=call;
-                        constructor=true;
+                        has_call=true;
                     }
                     for (std::size_t j=member;j<value.args.size();++j)
                         steps.push_back({&value.args[j],i,j-member});
@@ -10900,6 +10930,7 @@ private:
         bool project_all(Resolver& resolver,const Type& result,Accept accept) const {
             bool matched=false;
             std::vector<const Type*> fields;
+            ProjectionTypes storage;
             std::vector<const Type*> types(steps.size());
             types.front()=&result;
             for (std::size_t i=1;i<steps.size();++i) {
@@ -10908,8 +10939,8 @@ private:
                     const auto& value=*steps[step.parent].value;
                     if (value.kind==ExprKind::Call) {
                         // Siblings are contiguous and in source order.
-                        if (!step.slot) fields=resolver.returned_fields(value,*parent);
-                        if (step.slot<fields.size()) {
+                        if (!step.slot) fields=resolver.returned_inputs(value,*parent,storage);
+                        if (step.slot<fields.size() && fields[step.slot]) {
                             matched=true;
                             types[i]=fields[step.slot];
                         }
@@ -10925,7 +10956,7 @@ private:
             return matched;
         }
         // A nested consumer needs only the requested argument.
-        const Type* project(Resolver& resolver,std::size_t slot,const Type* result) const {
+        const Type* project(Resolver& resolver,std::size_t slot,const Type* result,ProjectionTypes& storage) const {
             if (!result) return nullptr;
             const Type* agreed=nullptr;
             std::vector<std::size_t> path;
@@ -10937,7 +10968,7 @@ private:
                     path.pop_back();
                     const auto& value=*steps[step.parent].value;
                     if (value.kind==ExprKind::Call) {
-                        auto fields=resolver.returned_fields(value,*type);
+                        auto fields=resolver.returned_inputs(value,*type,storage);
                         if (step.slot>=fields.size()) return nullptr;
                         type=fields[step.slot];
                     } else type=aggregate_element(value,*type,step.slot);
@@ -11265,7 +11296,7 @@ private:
                 if (!callee.uses) continue;
                 const auto& params=callee.lambda->lambda_parameters;
                 if (params.size()!=e->args.size()) continue;
-                if (!callee.uses->returned.leaves.empty() || callee.uses->returned.constructor) {
+                if (!callee.uses->returned.leaves.empty() || callee.uses->returned.has_call) {
                     auto& node=producers.at(e);
                     node.returned=&callee.uses->returned;
                     callee.uses->forwarded.push_back({&node,std::nullopt,callee.depth});
@@ -11663,10 +11694,7 @@ private:
                                        resolver.signatures_.contains(constant_key(root));
                             };
                             if (call.kind==ExprKind::MemberCall) return module_constructor(call,shadowed);
-                            if (shadowed(call.name.substr(0,call.name.find('.')))) return nullptr;
-                            auto it=resolver.signatures_.find(resolver.visible_callee(call));
-                            // A short variant can be ambiguous until its owner is known.
-                            return it==resolver.signatures_.end() || it->second.constructor?&call:nullptr;
+                            return shadowed(call.name.substr(0,call.name.find('.')))?nullptr:&call;
                         });
                     } else if (stmt.kind==StmtKind::Val && !stmt.annotation && stmt.expressions.size()==1 &&
                              stmt.expressions.front().kind==ExprKind::Name)
@@ -11976,6 +12004,7 @@ private:
         // A projected element borrows from the enclosing type. Keep the
         // latest substitution alive until the next call consumes it.
         std::optional<Type> owner;
+        ProjectionTypes storage;
         const auto* root=path.empty()?site.source:path.back()->parent;
         const Type* context=peer?lambda_index_->peer(root->expression):
             root->expected?nullptr:assignment_hint(root->expression,site.depth,hints);
@@ -11993,7 +12022,7 @@ private:
             if (!node.expression) return nullptr;
             const auto& value=*node.expression;
             if (!callback && node.returns(slot))
-                return node.returned->project(*this,slot,node.expected?node.expected:context);
+                return node.returned->project(*this,slot,node.expected?node.expected:context,storage);
             if (value.kind==ExprKind::Call) {
                 owner=generic_call_hint(node,site.depth,slot,hints,0,context,callback);
                 return owner && (callback || !symbolic(*owner))?&*owner:nullptr;
@@ -12117,7 +12146,7 @@ private:
         uses.result_hint.reset();
         auto apply=[&](const Type& target) {
             if (!target.is_callable() || target.parameter_count()!=hints.size()) return;
-            if (uses.returned.constructor && !symbolic(target.callable_result()) &&
+            if (uses.returned.has_call && !symbolic(target.callable_result()) &&
                 !pending_result(target.callable_result()) &&
                 uses.returned.project_all(*this,target.callable_result(),[](std::size_t,const Type&){}))
                 result.add(target.callable_result());
@@ -12132,15 +12161,15 @@ private:
         };
         SourceHints sources;
         for (const auto& [type,root,depth]:uses.contextual) {
-            if (!missing && !uses.returned.constructor) break;
+            if (!missing && !uses.returned.has_call) break;
             if (auto* target=type?type:assignment_hint(root,depth,sources)) apply(*target);
         }
         for (const auto& site:uses.passed) {
-            if (!missing && !uses.returned.constructor) break;
+            if (!missing && !uses.returned.has_call) break;
             if (auto target=callback_hint(site,sources))
                 apply(*target);
         }
-        if ((missing || (uses.returned.constructor && !result.type)) &&
+        if ((missing || (uses.returned.has_call && !result.type)) &&
             (!lambda_index_->peers.empty() || !lambda_index_->peer_items.empty())) {
             for (const auto& use:uses.contextual) {
                 if (auto* type=lambda_index_->peer(use.root)) apply(*type);
@@ -12152,19 +12181,19 @@ private:
             }
         }
         ResultHints results;
-        if ((missing || uses.returned.constructor) && (!uses.passed.empty() || !uses.forwarded.empty()) && !lambda_index_->results.empty()) {
+        if ((missing || uses.returned.has_call) && (!uses.passed.empty() || !uses.forwarded.empty()) && !lambda_index_->results.empty()) {
             results=result_hints(uses,sources);
             for (const auto& site:uses.passed) {
-                if ((!missing && !uses.returned.constructor) || results.empty()) break;
+                if ((!missing && !uses.returned.has_call) || results.empty()) break;
                 if (auto target=callback_hint(site,sources,false,&results)) apply(*target);
             }
         }
         // A result constraint can complete a partial constructor (Ok,
         // None, etc.) before numeric arguments acquire their default widths.
-        if ((missing || uses.returned.constructor) && !uses.forwarded.empty()) {
+        if ((missing || uses.returned.has_call) && !uses.forwarded.empty()) {
             std::vector<LambdaIndex::Peers> by_parameter(hints.size());
             for (bool peer:{false,true}) {
-                if (peer && !missing && (!uses.returned.constructor || result.type)) break;
+                if (peer && !missing && (!uses.returned.has_call || result.type)) break;
                 const bool need_result=!peer || !result.type;
                 for (const auto& site:uses.forwarded) {
                     auto type=callback_hint(site,sources,peer,peer?nullptr:&results,false);
