@@ -10751,6 +10751,8 @@ private:
         struct Argument {
             const Expr* value;
             std::size_t depth;
+            const Expr* source;
+            std::size_t source_depth;
             const Type* annotation;
         };
         std::vector<Argument> args;
@@ -10820,6 +10822,15 @@ private:
             }
             captures(p);
         }
+        // A later range may bind its endpoints to names that were not yet
+        // visible at the declaration. Never substitute an outer namesake.
+        std::size_t source_depth(const Expr& source) const {
+            auto depth=lookup(std::string_view(source.name).substr(0,source.name.find('.'))).depth;
+            if (source.kind==ExprKind::Call && source.name=="range")
+                for (const auto& arg:source.args) if (arg.kind==ExprKind::Name)
+                    depth=std::max(depth,lookup(arg.name).depth);
+            return depth;
+        }
         void callbacks(const Expr& call,const Expr* pipe) {
             if (calls.empty() || !call.owner_specialization.empty()) return;
             auto root=std::string_view(call.name).substr(0,call.name.find('.'));
@@ -10843,7 +10854,10 @@ private:
                         auto name=arg->kind==ExprKind::Name?lookup(arg->name):Binding{};
                         auto* decl=name.declaration;
                         auto* type=decl && !name.capture && decl->annotation?&*decl->annotation:nullptr;
-                        source->args.push_back({arg,name.depth,type});
+                        const Expr* init=arg;
+                        if (decl && !name.capture && (decl->kind==StmtKind::Val || decl->kind==StmtKind::Var) &&
+                            decl->expressions.size()==1) init=&decl->expressions.front();
+                        source->args.push_back({arg,name.depth,init,init==arg?source_depth(*arg):name.source_depth,type});
                     }
                 }
                 entry->second.passed.push_back({source,i,local.depth});
@@ -10896,11 +10910,7 @@ private:
                         stmt.expressions.size()==1) {
                         // Resolve the source before binding the item (for x in x).
                         const auto& source=stmt.expressions.front();
-                        auto depth=lookup(source.name).depth;
-                        if (source.kind==ExprKind::Call && source.name=="range")
-                            for (const auto& arg:source.args) if (arg.kind==ExprKind::Name)
-                                depth=std::max(depth,lookup(arg.name).depth);
-                        bind(stmt.pattern->name,&stmt,depth);
+                        bind(stmt.pattern->name,&stmt,source_depth(source));
                     } else if (stmt.kind==StmtKind::For || stmt.kind==StmtKind::Scope) {
                         if (stmt.pattern) pattern(*stmt.pattern);
                         else bind(stmt.name,nullptr);
@@ -10920,9 +10930,8 @@ private:
                     !(stmt.kind==StmtKind::Match && (stmt.match_mode==MatchMode::Val || stmt.match_mode==MatchMode::Var))) continue;
                 if (stmt.pattern) pattern(*stmt.pattern);
                 else {
-                    auto alias=!stmt.annotation && stmt.expressions.size()==1 &&
-                        stmt.expressions.front().kind==ExprKind::Name;
-                    bind(stmt.name,&stmt,alias?lookup(stmt.expressions.front().name).depth:0);
+                    auto depth=!stmt.annotation && stmt.expressions.size()==1?source_depth(stmt.expressions.front()):0;
+                    bind(stmt.name,&stmt,depth);
                     if (needs_lambda_inputs(stmt)) calls.try_emplace(&stmt);
                 }
             }
@@ -10967,6 +10976,44 @@ private:
             endpoint=t;
         }
         return endpoint?*endpoint:Type::big_integer();
+    }
+    // Build the source type, not just its element. Interface equations can
+    // relate a user-defined source, cursor and item through several slots.
+    std::optional<Type> lambda_source_type(const Expr& source) {
+        if (source.kind==ExprKind::List || source.kind==ExprKind::Array) {
+            if (source.args.size()>UINT32_MAX) return {};
+            auto item=lambda_item_type(source);
+            if (!item) return {};
+            return source.kind==ExprKind::List?Type::list(std::move(*item)):
+                Type::array(std::move(*item),static_cast<std::uint32_t>(source.args.size()));
+        }
+        if (source.kind!=ExprKind::Call || !source.owner_specialization.empty() ||
+            bindings_.contains(source.name.substr(0,source.name.find('.')))) return {};
+        auto name=visible_callee(source);
+        auto found=signatures_.find(name);
+        if (found==signatures_.end()) return {};
+        const auto& sig=found->second;
+        if (sig.receiver || sig.variant || sig.constant || pending_result(sig.result)) return {};
+        if (sig.type_parameters.empty()) {
+            consult(name,sig,false);
+            return sig.result;
+        }
+        if (name!="range" || sig.type_parameters.size()!=2 || sig.result.nominal!="Range") return {};
+        auto endpoint=lambda_item_type(source);
+        if (!endpoint) return {};
+        // range(stop) and range(start, stop) have an implicit UInt[1] step.
+        auto stride=Type::natural(1);
+        for (std::size_t i=0;i<source.args.size();++i) {
+            bool named=i<source.labels.size() && !source.labels[i].empty();
+            if (named?source.labels[i]!="step":i!=2) continue;
+            const auto& arg=source.args[i];
+            if (source.specialization.size()>1) stride=source.specialization.at(1);
+            else if (integer_expression_shape(arg)) stride=Type::big_integer();
+            else if (auto* t=lambda_local_type(arg);t && t->is_integer()) stride=*t;
+            else return {};
+        }
+        consult(name,sig,!source.labels.empty());
+        return concrete_type(sig.result,std::vector<Type>{*endpoint,stride},limits_,source.span);
     }
     const Type* lambda_capture_type(const Expr& subject,const MatchPattern& pattern) {
         const auto* type=lambda_local_type(subject);
@@ -11031,6 +11078,12 @@ private:
                     if (slot.kind==TypeKind::GenericParam && slot.bits<slots.size() && !slots[slot.bits])
                         slots[slot.bits]=type;
                 };
+                if (pattern.kind==TypeKind::GenericParam && pattern.bits<slots.size() &&
+                    !slots[pattern.bits] && pattern.bits<sig.constraints.size() &&
+                    !sig.constraints[pattern.bits].empty() && arg.source_depth<site.depth) {
+                    const auto& source=arg.depth>=site.depth?*arg.source:*arg.value;
+                    if (auto type=lambda_source_type(source)) fallback(pattern,*type);
+                }
                 if (pattern.is_list() && arg.value->kind==ExprKind::List) {
                     if (auto item=lambda_item_type(*arg.value)) fallback(pattern.elements.front(),*item);
                 } else if (integer_expression_shape(*arg.value)) fallback(pattern,Type::big_integer());
@@ -11038,6 +11091,13 @@ private:
             }
         }
         std::size_t nodes=0;
+        auto hint=substitute(callback,slots,1,nodes,call.span);
+        // An open result alone does not require interface inference. Leave
+        // the lambda body to determine that result at the ordinary call.
+        if (sig.constraints.empty() ||
+            std::none_of(hint.elements.begin(),hint.elements.end()-1,symbolic)) return hint;
+        infer_interface_arguments(sig,slots,call.span,name);
+        nodes=0;
         return substitute(callback,slots,1,nodes,call.span);
     }
     void infer_lambda_inputs(Expr& lambda,const LambdaUses& uses) {

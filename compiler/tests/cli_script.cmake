@@ -55,6 +55,21 @@ run(0 "" "^$" "${CLI}" build "${src}" "${out}")
 run(0 "41 42\n" "^$" "${out}")
 
 file(WRITE "${src}" [=[
+from std import iter, list
+
+val inc = x => x + 1
+val numbers = list.collect(iter.map(range(4), inc))
+val add = (a, b) => a + b
+val total = iter.fold(numbers, 0, add)
+stdout.write_line(f"{numbers[0]} {numbers[3]} {total}")?
+]=])
+foreach(mode start start-jit)
+    run(0 "1 4 10\n" "^$" "${CLI}" "${mode}" "${src}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${src}" "${out}")
+run(0 "1 4 10\n" "^$" "${out}")
+
+file(WRITE "${src}" [=[
 defer:
     ignore console.write_line("cleanup")
 ignore console.write_line("before")

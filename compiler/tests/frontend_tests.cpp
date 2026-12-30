@@ -3989,6 +3989,71 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void iterable_lambda_inputs() {
+    const auto source=std::string(R"LANG(struct Countdown:
+    number: Int[32]
+impl Iterator[Int[32]] for Countdown:
+    function next(self: Self) -> Option[(Int[32], Self)]:
+        if self.number <= 0:
+            return None
+        return Some((self.number, Countdown(self.number - 1)))
+struct Source:
+    number: Int[32]
+impl Iterable[Countdown] for Source:
+    function iter(self: Self) -> Countdown:
+        return Countdown(self.number)
+function collect[S: Iterable[C], C: Iterator[T], T, U](source: S, transform: (T) -> U effects []) -> List[U]:
+    var result: List[U] = []
+    for value in source:
+        result.append(transform(value))
+    return result
+function custom(values: Source) -> List[Int[32]]:
+    val inc = x => x + 1
+    return collect(values, inc)
+function direct() -> List[Int[32]]:
+    val inc = x => x + 1
+    return collect(Source(3), inc)
+function make(inout n: Int) -> Source:
+    n += 1
+    return Source(2)
+function once() -> Int:
+    var n = 0
+    val inc = x => x + 1
+    ignore collect(make(inout n), inc)
+    return n
+function named(n: UInt[8]) -> List[UInt[8]]:
+    val id = x => x
+    return collect(transform = id, source = range(stop = n, step = 2))
+function descending() -> List[Int]:
+    val inc = x => x + 1
+    return range(4, 0, -1) |> collect(it, inc)
+function later() -> List[Int]:
+    val inc = x => x + 1
+    val values = range(4)
+    return collect(values, inc)
+function array() -> List[Int]:
+    val inc = x => x + 1
+    return collect(Array(1,2), inc)
+function from_local() -> List[Int[32]]:
+    return custom(Source(3))
+)LANG");
+    auto m=compile(source);
+    for (auto name:{"direct","from_local"})
+        check(interpret(m,name).str()=="[4, 3, 2]","derive input through user-defined iter and next");
+    check(interpret(m,"once").str()=="1","source factory executes only at call site");
+    check(interpret(m,"named",{Value::integer(Type::natural(8),llvm::APInt(8,5))}).str()=="[0, 2, 4]",
+        "named range stop determines item width independently of stride");
+    check(interpret(m,"descending").str()=="[5, 4, 3, 2]","pipeline with negative stride");
+    check(interpret(m,"later").str()=="[1, 2, 3, 4]","later range binding");
+    check(interpret(m,"array").str()=="[2, 3]","array literal as iterable source");
+    for (const auto& [code,body]:std::vector<std::pair<std::string,std::string>>{
+        {"E_TYPE","    val f = x => Shared(x).get()\n    ignore collect(range(2), f)\n"},
+        {"E_TYPE","    val f = x => x\n    ignore collect(range(2), f)\n    ignore collect([true], f)\n"},
+        {"E_INTERFACE","    val f = x => x\n    ignore collect(true, f)\n"},
+        {"E_INFER","    val f = x => x\n    if true:\n        val range = (n: Int) => [true]\n        ignore collect(range(2), f)\n"},
+    }) rejects(code,[&]{compile(source+"function test(n: Int):\n"+body);});
+}
+
 void passed_lambda_inputs() {
     auto m=compile(R"LANG(type Transform = (Int) -> Int effects []
 function apply(f: Transform, n: Int) -> Int:
@@ -4769,7 +4834,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';
