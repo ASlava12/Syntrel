@@ -201,6 +201,8 @@ public function checked(n: Int) -> Result[Counter]:
     return Ok(create(n))
 public function wrap[T](value: T) -> Option[T]:
     return Some(value)
+public function choose[T](value: T, fallback: T) -> Bool:
+    return value == fallback
 public struct Package[T]:
     item: T
 public enum Flag[T]:
@@ -219,6 +221,10 @@ function projected() -> Int:
     val numbers.Counter(step = offset, *_) = numbers.create(42)
     val inc = x => x + offset
     return double(inc(19))
+function inferred_sibling() -> Bool:
+    val build = x => numbers.choose(fallback = numbers.wrap(42), value = x)
+    return build(None)
+assert inferred_sibling() == false
 function inferred_wrap() -> Option[Option[Int]]:
     val build = x => numbers.wrap(x)
     return build(None)

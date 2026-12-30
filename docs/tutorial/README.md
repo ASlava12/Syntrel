@@ -824,6 +824,26 @@ assert answer() == Some(None)
 Замените `make(None)` на `make(Some(42))`, а в проверке ожидайте
 `Some(Some(42))`.
 
+### Как один аргумент подсказывает тип другого
+
+```syntrel
+function equal[T](left: T, right: T) -> Bool:
+    return left == right
+
+function answer() -> Bool:
+    val is_answer = x => equal(x, Some(42))
+    return is_answer(None)
+
+assert answer() == false
+```
+
+Оба параметра `equal` имеют один тип `T`. Справа стоит `Some(42)`,
+поэтому слева компилятор ожидает `Option[Int]`. Теперь у `None`
+есть конкретный тип, и сравнение возвращает `false`.
+
+Замените `is_answer(None)` на `is_answer(Some(42))` и ожидайте
+`true` в проверке. Попробуйте поменять аргументы `equal` местами.
+
 ### Как сохранить функцию между командами
 
 Лямбда запоминает значения из своего окружения. В новом сеансе REPL введите по одной строке.

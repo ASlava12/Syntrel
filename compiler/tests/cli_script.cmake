@@ -11,6 +11,37 @@ function(run expected expected_out expected_err)
         fail("Expected ${expected}; command ${ARGN}: got ${status}\n${out}\n${err}")
     endif()
 endfunction()
+# Inferring the type of the fallback must not execute it.
+file(WRITE "${tmp}/sibling.lsyn" [=[
+function observed() -> Option[Int]:
+    effects [io]
+    ignore console.write_line("fallback")
+    return Some(42)
+function same_choice[T](value: T, fallback: T) -> Bool:
+    return value == fallback
+function infer_choice() -> Bool:
+    effects [io]
+    val make = x => same_choice(x, observed())
+    return make(None)
+assert infer_choice() == false
+]=])
+foreach(mode start start-jit)
+    run(0 "fallback\n" "^$" "${CLI}" "${mode}" "${tmp}/sibling.lsyn")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${tmp}/sibling.lsyn" "${tmp}/sibling")
+run(0 "fallback\n" "^$" "${tmp}/sibling")
+
+# The later typed argument fixes the width before the earlier literal defaults.
+file(WRITE "${tmp}/sibling_range.lsyn" [=[
+function same[T](a: T, b: T, c: T) -> Bool:
+    return a == b and a == c
+function answer() -> Bool:
+    val fallback: Option[UInt[8]] = Some(42)
+    val make = x => same(x, Some(300), fallback)
+    return make(None)
+]=])
+run(1 "" "E_LITERAL.*UInt\\[8\\]" "${CLI}" check "${tmp}/sibling_range.lsyn")
+
 string(ASCII 255 invalid)
 set(out "${tmp}/script")
 foreach(mode start start-jit)

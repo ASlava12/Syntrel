@@ -10839,8 +10839,20 @@ private:
             return &owned->emplace_back(std::move(type));
         }
     };
-    std::vector<const Type*> returned_inputs(const Expr& call,const Type& result,ProjectionTypes& storage) {
-        auto found=hint_callee(call,&result);
+    struct ReturnedStep {
+        const Expr* value;
+        std::size_t parent,slot;
+        bool dependent{};
+        std::optional<std::size_t> parameter{};
+    };
+    struct BodyHints {
+        const Expr& lambda;
+        std::vector<const Stmt*>& waiting;
+        bool defaults;
+    };
+    std::vector<const Type*> returned_inputs(const Expr& call,const Type* expected,ProjectionTypes& storage,
+                                             const ReturnedStep* children=nullptr,const BodyHints* body=nullptr) {
+        auto found=hint_callee(call,expected);
         if (found==signatures_.end()) return {};
         const auto& raw=found->second;
         if (raw.receiver || raw.owner_parameters || raw.constant || raw.missing) return {};
@@ -10848,14 +10860,16 @@ private:
         if (!sig.constructor) {
             // Only the declared contract participates. Never run a body,
             // evaluate a sibling argument or specialize a function here.
-            if (pending_result(sig.result) || pending_result(result) || symbolic(result) ||
+            if (pending_result(sig.result) || (expected && (pending_result(*expected) || symbolic(*expected))) ||
                 call.args.size()!=sig.parameters.size()) return {};
             consult(found->first,raw,!call.labels.empty());
             std::vector<InferenceSlot> slots(sig.type_parameters.size());
             bind_type_prefix(call,sig,slots);
-            if (!infer_type(sig.result,result,slots)) return {};
+            if (expected && !infer_type(sig.result,*expected,slots)) return {};
             std::vector<std::size_t> positions;
             if (!hint_positions(call,sig,positions)) return {};
+            if (body && !slots.empty() &&
+                !infer_body_arguments(call,sig,positions,slots,children,*body)) return {};
             std::vector<const Type*> inputs;
             inputs.reserve(call.args.size());
             for (std::size_t i=0;i<call.args.size();++i) {
@@ -10864,6 +10878,8 @@ private:
             }
             return inputs;
         }
+        if (!expected) return {};
+        const auto& result=*expected;
         // Check the nominal owner and field access before projecting.
         // A checked constructor forwards fields only into the success payload.
         if (sig.fallible_constructor && (!result.is_result() || result.type_arguments.size()!=2 ||
@@ -10887,16 +10903,12 @@ private:
     // Index unchanged parameters in aggregates and calls. Paths share
     // prefixes and belong to the declaration, including calls via aliases.
     struct ReturnedParameters {
-        struct Step {
-            const Expr* value;
-            std::size_t parent,slot;
-        };
-        std::vector<Step> steps;
+        std::vector<ReturnedStep> steps;
         std::map<std::size_t,std::vector<std::size_t>> leaves;
 
         bool has_call{};
-        template<class Normalize>
-        void index(const Expr& lambda,Normalize normalize) {
+        template<class Normalize,class Reference>
+        void index(const Expr& lambda,Normalize normalize,Reference reference) {
             if (lambda.args.size()!=1) return;
             std::map<std::string_view,std::size_t> names;
             for (std::size_t i=0;i<lambda.lambda_parameters.size();++i) {
@@ -10907,44 +10919,59 @@ private:
             for (std::size_t i=0;i<steps.size();++i) {
                 const auto& value=*steps[i].value;
                 if (value.kind==ExprKind::Name) {
-                    if (auto it=names.find(value.name);it!=names.end() &&
-                        !lambda.lambda_parameters[it->second].annotation) leaves[it->second].push_back(i);
+                    if (auto it=names.find(value.name);it!=names.end()) {
+                        steps[i].dependent=true;
+                        steps[i].parameter=it->second;
+                        if (!lambda.lambda_parameters[it->second].annotation) leaves[it->second].push_back(i);
+                    } else reference(value);
                 } else if (value.kind==ExprKind::Tuple || value.kind==ExprKind::Record ||
                            value.kind==ExprKind::List || value.kind==ExprKind::Array ||
                            value.kind==ExprKind::Call || value.kind==ExprKind::MemberCall) {
                     const bool member=value.kind==ExprKind::MemberCall;
                     if (member || value.kind==ExprKind::Call) {
                         auto* call=normalize(value,names);
-                        if (!call) continue;
+                        if (!call) {
+                            steps[i].dependent=true;
+                            continue;
+                        }
                         steps[i].value=call;
                         has_call=true;
                     }
                     for (std::size_t j=member;j<value.args.size();++j)
                         steps.push_back({&value.args[j],i,j-member});
+                } else if (value.kind!=ExprKind::Literal && value.kind!=ExprKind::Cast &&
+                           !integer_expression_shape(value) && !float_literal_shape(value)) {
+                    // Opaque subexpressions may hide a parameter reference.
+                    steps[i].dependent=true;
                 }
             }
+            // Mark dependent paths once. Independent siblings can then be
+            // inspected without walking back into the parameter being solved.
+            for (auto i=steps.size();i>1;--i)
+                if (steps[i-1].dependent) steps[steps[i-1].parent].dependent=true;
         }
         // A whole call visits each shared prefix once. Borrow from the
         // result only during this traversal, before its substitution expires.
         template<class Accept>
-        bool project_all(Resolver& resolver,const Type& result,Accept accept) const {
+        bool project_all(Resolver& resolver,const Type* result,Accept accept,const BodyHints* body=nullptr) const {
             bool matched=false;
             std::vector<const Type*> fields;
             ProjectionTypes storage;
             std::vector<const Type*> types(steps.size());
-            types.front()=&result;
+            types.front()=result;
             for (std::size_t i=1;i<steps.size();++i) {
                 const auto& step=steps[i];
-                if (auto* parent=types[step.parent]) {
+                auto* parent=types[step.parent];
+                if (parent || (body && steps[step.parent].dependent)) {
                     const auto& value=*steps[step.parent].value;
                     if (value.kind==ExprKind::Call) {
                         // Siblings are contiguous and in source order.
-                        if (!step.slot) fields=resolver.returned_inputs(value,*parent,storage);
+                        if (!step.slot) fields=resolver.returned_inputs(value,parent,storage,&step,body);
                         if (step.slot<fields.size() && fields[step.slot]) {
                             matched=true;
                             types[i]=fields[step.slot];
                         }
-                    } else types[i]=aggregate_element(value,*parent,step.slot);
+                    } else if (parent) types[i]=aggregate_element(value,*parent,step.slot);
                 }
             }
             for (const auto& [slot,positions]:leaves) {
@@ -10968,7 +10995,7 @@ private:
                     path.pop_back();
                     const auto& value=*steps[step.parent].value;
                     if (value.kind==ExprKind::Call) {
-                        auto fields=resolver.returned_inputs(value,*type,storage);
+                        auto fields=resolver.returned_inputs(value,type,storage);
                         if (step.slot>=fields.size()) return nullptr;
                         type=fields[step.slot];
                     } else type=aggregate_element(value,*type,step.slot);
@@ -11269,6 +11296,15 @@ private:
             // lookup) may now have a concrete local signature to use.
             initializers.clear();
         }
+        void reference(const Expr& value) {
+            auto name=value.name.substr(0,value.name.find('.'));
+            auto local=lookup(name);
+            if (local.depth) references.emplace(&value,local.capture?nullptr:local.declaration);
+            else if (auto it=resolver.bindings_.find(name);it!=resolver.bindings_.end() && !it->second.empty()) {
+                if (name==value.name) outer_locals.emplace(&value,it->second.back());
+                else references.emplace(&value,nullptr);
+            }
+        }
         void expression(const Expr& root) {
             pending.emplace_back(&root,nullptr);
             while (!pending.empty()) {
@@ -11281,15 +11317,7 @@ private:
                 }
                 for (auto it=e->args.rbegin();it!=e->args.rend();++it)
                     pending.emplace_back(&*it,e->kind==ExprKind::Propagate?pipe:nullptr);
-                if (e->kind==ExprKind::Name || e->kind==ExprKind::Call) {
-                    auto name=e->name.substr(0,e->name.find('.'));
-                    auto local=lookup(name);
-                    if (local.depth) references.emplace(e,local.capture?nullptr:local.declaration);
-                    else if (auto it=resolver.bindings_.find(name);it!=resolver.bindings_.end() && !it->second.empty()) {
-                        if (name==e->name) outer_locals.emplace(e,it->second.back());
-                        else references.emplace(e,nullptr);
-                    }
-                }
+                if (e->kind==ExprKind::Name || e->kind==ExprKind::Call) reference(*e);
                 if (e->kind==ExprKind::Call || e->kind==ExprKind::MemberCall || aggregate(e->kind)) callbacks(*e,pipe);
                 if (e->kind!=ExprKind::Call) continue;
                 auto callee=lookup(e->name).origin;
@@ -11695,7 +11723,7 @@ private:
                             };
                             if (call.kind==ExprKind::MemberCall) return module_constructor(call,shadowed);
                             return shadowed(call.name.substr(0,call.name.find('.')))?nullptr:&call;
-                        });
+                        },[&](const Expr& value){reference(value);});
                     } else if (stmt.kind==StmtKind::Val && !stmt.annotation && stmt.expressions.size()==1 &&
                              stmt.expressions.front().kind==ExprKind::Name)
                         origin=lookup(stmt.expressions.front().name).origin;
@@ -12093,6 +12121,38 @@ private:
         }
         return inferred;
     }
+    // Fill only open generic slots, after the result and explicit type
+    // arguments. Typed siblings take precedence over numeric defaults.
+    bool infer_body_arguments(const Expr& call,const Signature& sig,const std::vector<std::size_t>& positions,
+                              std::vector<InferenceSlot>& slots,const ReturnedStep* children,const BodyHints& body) {
+        for (bool defaults:{false,true}) {
+            if (defaults && !body.defaults) break;
+            for (std::size_t i=0;i<call.args.size();++i) {
+                const auto& child=children[i];
+                const Type* known=nullptr;
+                if (child.dependent) {
+                    if (!child.parameter) continue;
+                    const auto& annotation=body.lambda.lambda_parameters[*child.parameter].annotation;
+                    if (!annotation) continue;
+                    known=&*annotation;
+                }
+                const auto& arg=call.args[i];
+                if (defaults!=(!known && numeric_context(arg))) continue;
+                const auto& pattern=sig.parameters[positions.empty()?i:positions[i]];
+                if (!symbolic(pattern)) continue;
+                std::size_t nodes=0;
+                if (!symbolic(substitute(pattern,slots,1,nodes,call.span))) continue;
+                std::optional<Type> inferred;
+                if (!known) {
+                    inferred=lambda_index_->evidence(arg,&body.waiting);
+                    if (!inferred || symbolic(*inferred) || pending_result(*inferred)) continue;
+                    known=&*inferred;
+                }
+                if (!infer_type(pattern,*known,slots)) return false;
+            }
+        }
+        return true;
+    }
     void infer_lambda_inputs(Expr& lambda,LambdaUses& uses,std::vector<const Stmt*>& waiting) {
         std::map<const Stmt*,std::optional<Type>> items;
         // A numeric literal can take a later concrete width. A local has
@@ -12142,13 +12202,13 @@ private:
             if (hints[i].type && !hints[i].flexible) annotation=*hints[i].type;
             if (!annotation) ++missing;
         }
-        LambdaIndex::Peers result;
+        LambdaIndex::Peers result,context;
         uses.result_hint.reset();
         auto apply=[&](const Type& target) {
             if (!target.is_callable() || target.parameter_count()!=hints.size()) return;
             if (uses.returned.has_call && !symbolic(target.callable_result()) &&
                 !pending_result(target.callable_result()) &&
-                uses.returned.project_all(*this,target.callable_result(),[](std::size_t,const Type&){}))
+                uses.returned.project_all(*this,&target.callable_result(),[](std::size_t,const Type&){}))
                 result.add(target.callable_result());
             for (std::size_t i=0;i<hints.size();++i) {
                 auto& annotation=lambda.lambda_parameters[i].annotation;
@@ -12198,12 +12258,14 @@ private:
                 for (const auto& site:uses.forwarded) {
                     auto type=callback_hint(site,sources,peer,peer?nullptr:&results,false);
                     if (!type) continue;
-                    bool matched=uses.returned.project_all(*this,*type,[&](std::size_t slot,const Type& input) {
+                    bool matched=uses.returned.project_all(*this,&*type,[&](std::size_t slot,const Type& input) {
                         auto& agreed=by_parameter[slot];
                         if (!agreed.conflict && !lambda.lambda_parameters[slot].annotation)
                             agreed.add(input);
                     });
                     if (matched && need_result) result.add(std::move(*type));
+                    else if (!matched && missing && need_result && uses.returned.has_call)
+                        context.add(std::move(*type));
                 }
                 for (std::size_t i=0;i<hints.size();++i) {
                     auto& agreed=by_parameter[i];
@@ -12217,6 +12279,22 @@ private:
             }
         }
         if (!result.conflict) uses.result_hint=std::move(result.type);
+        auto from_body=[&](bool defaults) {
+            if (!missing || !uses.returned.has_call || uses.returned.leaves.empty() ||
+                result.conflict || (!uses.result_hint && context.conflict)) return;
+            BodyHints body{lambda,waiting,defaults};
+            const auto& expected=uses.result_hint?uses.result_hint:context.type;
+            uses.returned.project_all(*this,expected?&*expected:nullptr,
+                [&](std::size_t i,const Type& type) {
+                    auto& annotation=lambda.lambda_parameters[i].annotation;
+                    if (annotation || symbolic(type) || pending_result(type)) return;
+                    if (auto* literal=hints[i].type;literal &&
+                        !(literal->is_integer()?type.is_integer():type.is_float())) return;
+                    annotation=type;
+                    --missing;
+                },&body);
+        };
+        from_body(false);
         // Only fill remaining holes. A generic producer or collection
         // can accept context from another call, so do not commit its
         // default element widths ahead of established constraints.
@@ -12230,6 +12308,9 @@ private:
             annotation=std::move(*type);
             --missing;
         }
+        // A producer can also have filled another parameter of this
+        // lambda. Revisit siblings before committing numeric defaults.
+        from_body(true);
         for (std::size_t i=0;i<hints.size();++i)
             if (hints[i].flexible && !lambda.lambda_parameters[i].annotation)
                 lambda.lambda_parameters[i].annotation=*hints[i].type;
