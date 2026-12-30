@@ -174,6 +174,67 @@ parked_mask:
     link()
     execute(0, b"")
 
+    # Forward a misaligned packed array through a call. Include the last
+    # word and a trailing argument to catch incorrect offsets or truncation.
+    unpack = root / "unpack.lsyn"
+    reader = """function read(data: Array[UInt[64], 80], i: UInt[64]) -> UInt[64]:
+    return data[i] + data[79] - data[0]
+
+function boot(data: Array[UInt[64], 80], i: UInt[64]) -> UInt[64]:
+    return read(data, i)
+"""
+    unpack.write_text(reader)
+    frame = emit(unpack, "boot", page)
+    assert frame <= 1024, frame
+
+    def packed(index, size, status, depth=16):
+        body = template.replace("    mv a0, sp\n    li a1, 8\n",
+                                f"    la a0, words\n    li a1, {size}\n")
+        body = body.replace("    li a5, 16", f"    li a5, {depth}")
+        if status:
+            body = body.replace("    bnez a0, error", f"    li t0, {status}\n    bne a0, t0, fail\n    j error")
+        injected.write_text(body + f"""
+.section .rodata
+.balign 8
+    .byte 0
+words:
+    .quad 0x100000002
+    .zero 8 * 38
+    .quad 80
+    .zero 8 * 39
+    .quad 0x100000005
+    .quad {index}
+""")
+        assemble(injected)
+        link()
+        execute(2 if status else 0, b"")
+
+    packed(39, 648, 0)
+    packed(39, 647, 4)
+    packed(39, 649, 4)
+    packed(80, 648, 22)
+    packed(39, 648, 3, depth=1)
+
+    # Split the same bytes across two inputs, starting at the threshold.
+    # The second array must neither alias the first nor include the index.
+    unpack.write_text("""function boot(a: Array[UInt[64], 16], b: Array[UInt[64], 64], i: UInt[64]) -> UInt[64]:
+    if i == b.length():
+        return b.get(i).value_or(83)
+    return b.get(i).value_or(0) + b[63] - a[0]
+""")
+    emit(unpack, "boot", page)
+    packed(23, 648, 0)
+    packed(64, 648, 0)
+
+    # A local update must keep ordinary array value semantics.
+    unpack.write_text(reader.replace("    return read(data, i)", """    var copy = data
+    copy[i] = 81
+    if read(copy, i) != 84:
+        return 0
+    return read(data, i)"""))
+    emit(unpack, "boot", page)
+    packed(39, 648, 0)
+
     # Keep logical call depth independent of the actual byte limit. A checked
     # addition after each call prevents tail recursion from erasing the frames.
     recursive = root / "recursive.lsyn"

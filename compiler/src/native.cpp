@@ -1518,6 +1518,34 @@ class Generator {
         if (entry_.files_runtime) params.push_back(files_remaining_);
         if (entry_.capture_runtime) params.push_back(capture_remaining_);
     }
+    // A private pointer ABI is valid only when every large word array
+    // originates in the packed input and stays read-only across all calls.
+    bool borrow_words_{};
+    static bool word_array(const Type& t) {
+        return t.is_array() && t.extent>=16 && !t.indirect_array() &&
+               t.elements[0].is_fixed_integer() && t.elements[0].bits==64;
+    }
+    bool input_words(const Type& t) const { return borrow_words_ && word_array(t); }
+    bool can_borrow_words() const {
+        if (!bare_stack_ || !std::any_of(entry_.parameters.begin(),entry_.parameters.end(),word_array))
+            return false;
+        for (const auto* f:code_.ordered) {
+            if (f->capture_count || word_array(f->result)) return false;
+            std::unordered_set<Reg> words;
+            for (const auto& p:f->parameters) if (word_array(p.type)) words.insert(p.id);
+            for (const auto& block:f->blocks)
+                for (const auto& p:block.parameters) if (word_array(p.type)) words.insert(p.id);
+            for (const auto& block:f->blocks) for (const auto& inst:block.instructions) {
+                if (word_array(inst.result.type) || inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate ||
+                    inst.op==Op::CallIndirect || !inst.task_callees.empty()) return false;
+                if (inst.op==Op::Call || inst.op==Op::Index || inst.op==Op::GetIndex ||
+                    inst.op==Op::ArrayLength) continue;
+                for (auto r:inst.operands) if (words.contains(r)) return false;
+            }
+        }
+        return true;
+    }
+    llvm::Type* argument_type(const Type& t) { return input_words(t)?ptr():ty(t); }
     llvm::Function* declare(const Function& f) {
         if (auto it=functions_.find(f.name);it!=functions_.end()) return it->second;
         std::vector<llvm::Type*> params{ptr(),ptr(),i64()};
@@ -1532,7 +1560,7 @@ class Generator {
             if (entry_.capture_runtime) params.push_back(ptr());
         }
         params.push_back(ptr()); // uniform invocation-local closure environment
-        for (std::size_t i=0;i<f.visible_parameter_count();++i) params.push_back(ty(f.parameters[i].type));
+        for (std::size_t i=0;i<f.visible_parameter_count();++i) params.push_back(argument_type(f.parameters[i].type));
         auto* signature=llvm::FunctionType::get(result_type(f.result),params,false);
         auto name=partition_?Partition::symbol(f.name):std::to_string(functions_.size());
         auto* native=llvm::Function::Create(signature,partition_?llvm::GlobalValue::ExternalLinkage:
@@ -1800,6 +1828,8 @@ class Generator {
         auto read=[&]() -> llvm::Value* {
             auto& entry=b_.GetInsertBlock()->getParent()->getEntryBlock();
             llvm::IRBuilder<> allocation(&entry,entry.begin());
+            if (input_words(source))
+                return b_.CreateLoad(ty(element),b_.CreateGEP(ty(source),array,{b_.getInt64(0),idx}));
             auto* slot=allocation.CreateAlloca(ty(source),nullptr,"array.index.slot");
             b_.CreateLifetimeStart(slot);
             b_.CreateStore(array,slot);
@@ -3370,7 +3400,7 @@ class Generator {
         for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
             b_.SetInsertPoint(blocks[n]);
             for (auto p : f.blocks[n].parameters) {
-                auto* phi=b_.CreatePHI(ty(p.type),0,"r"+std::to_string(p.id));
+                auto* phi=b_.CreatePHI(argument_type(p.type),0,"r"+std::to_string(p.id));
                 phis[n].push_back(phi); regs.emplace(p.id,phi); types.emplace(p.id,p.type);
                 if (has_cow && (p.type.is_list() || wraps_list(p.type))) local_phis.emplace(p.id,b_.CreatePHI(i32(),0,"list.local"));
             }
@@ -4684,6 +4714,34 @@ class Generator {
             wrapper_guard(b_.CreateICmpULE(output_size,b_.getInt64(UINT32_MAX)),SYNTREL_BAD_ARGUMENT);
         }
     }
+    // RV64 packed inputs are little-endian and may start at any byte.
+    // Copy once to private aligned storage before any user code runs.
+    template<class Check>
+    llvm::Value* unpack_words(const Type& t,llvm::Value* args,llvm::Value* args_size,llvm::Value* offset,
+                              const Check& check,llvm::Function* wrapper) {
+        auto* slot=entry_alloca(ty(t),"array.input");
+        auto* at=b_.CreateAlignedLoad(i64(),offset,llvm::Align(8));
+        check(b_.CreateICmpULE(at,args_size),status(SYNTREL_BAD_ARGUMENT));
+        check(b_.CreateICmpUGE(b_.CreateSub(args_size,at),b_.getInt64(byte_count(t))),status(SYNTREL_BAD_ARGUMENT));
+        auto* input=b_.CreateGEP(b_.getInt8Ty(),args,at);
+        // Use one bounded loop instead of an unrolled chain of byte loads.
+        // A volatile destination keeps LLVM from introducing libc memcpy.
+        auto* before=b_.GetInsertBlock();
+        auto* loop=llvm::BasicBlock::Create(context_,"array.unpack",wrapper);
+        auto* done=llvm::BasicBlock::Create(context_,"array.ready",wrapper);
+        b_.CreateBr(loop);
+        b_.SetInsertPoint(loop);
+        auto* index=b_.CreatePHI(i64(),2);
+        index->addIncoming(b_.getInt64(0),before);
+        auto* word=b_.CreateAlignedLoad(i64(),b_.CreateGEP(i64(),input,index),llvm::Align(1));
+        b_.CreateStore(word,b_.CreateGEP(i64(),slot,index),true);
+        auto* next=b_.CreateAdd(index,b_.getInt64(1));
+        index->addIncoming(next,loop);
+        b_.CreateCondBr(b_.CreateICmpULT(next,b_.getInt64(t.extent)),loop,done);
+        b_.SetInsertPoint(done);
+        b_.CreateAlignedStore(b_.CreateAdd(at,b_.getInt64(byte_count(t))),offset,llvm::Align(8));
+        return slot;
+    }
     void wrapper(detail::ResultBuffer mode) {
         runtime_context_=blob_context_=list_context_=nullptr;slot_scratch_.clear();
         std::vector<llvm::Type*> parameters={ptr(),i64(),ptr(),i64(),i64(),i64(),ptr()};
@@ -4725,8 +4783,13 @@ class Generator {
         auto* offset=bare_stack_?entry_alloca(i64(),"args.offset"):b_.CreateAlloca(i64(),nullptr,"args.offset");
         b_.CreateAlignedStore(b_.getInt64(0),offset,llvm::Align(8));
         auto check=[&](llvm::Value* condition,llvm::Value* failure) { wrapper_guard(condition,static_cast<int32_t>(llvm::cast<llvm::ConstantInt>(failure)->getZExtValue())); };
-        for (const auto& t:entry_.parameters)
-            params.push_back(decode(t,args,args_size,offset,check));
+        for (const auto& t:entry_.parameters) {
+            if (!input_words(t)) {
+                params.push_back(decode(t,args,args_size,offset,check));
+                continue;
+            }
+            params.push_back(unpack_words(t,args,args_size,offset,check,wrapper));
+        }
         check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(SYNTREL_BAD_ARGUMENT));
         wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),SYNTREL_DEPTH_LIMIT);
         auto* returned=b_.CreateCall(target_function(root_.name),params);
@@ -4814,6 +4877,7 @@ public:
     }
     void bodies() {
         inventory();
+        borrow_words_=can_borrow_words();
         for (const auto* fn:code_.ordered) declare(*fn);
         for (const auto* fn:code_.ordered) function(*fn);
     }
