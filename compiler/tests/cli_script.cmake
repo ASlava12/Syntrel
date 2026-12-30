@@ -303,6 +303,35 @@ foreach(mode run jit)
     run(0 "((\"ok\", 42), 1)\n" "^$" "${CLI}" "${mode}" "${src}" projected)
 endforeach()
 
+# Infer through two generic constructors, a default and a callback field.
+file(APPEND "${src}" [=[
+struct Box[T]:
+    value: T
+struct Shift[T]:
+    delta: T
+    extra: T = delta
+function tick(inout count: Int) -> Int:
+    count += 1
+    return 1
+function once() -> (Int, Int):
+    var count = 0
+    val double = n => n * 2
+    val Box(Shift(extra = b, delta = a)) = Box(Shift(tick(inout count)))
+    val adjust = x => x + a + b
+    return (double(adjust(19)), count)
+struct Apply[T]:
+    op: (T) -> T effects []
+    seed: T
+function answer() -> Int:
+    val inc = x => x + 1
+    val Apply(run, value) = Apply(seed = 41, op = inc)
+    return run(value)
+]=])
+foreach(mode run jit)
+    run(0 "(42, 1)\n" "^$" "${CLI}" "${mode}" "${src}" once)
+    run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}" answer)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

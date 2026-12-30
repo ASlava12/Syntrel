@@ -8522,6 +8522,15 @@ private:
         fail("E_MUST_USE",message+". Bind it and handle or explicitly ignore it",at);
     }
 
+    void binding_access(const BindingPattern& p,const Type& type,std::size_t i,std::size_t index) {
+        const auto& site=p.labels.empty()?p.elements[i].span:p.label_spans.at(i);
+        if (!p.labels.empty() && !p.labels.at(i).empty())
+            field_access(type,type.fields.at(index),site);
+        else if (field_restriction(type,type.fields.at(index),site))
+            fail("E_VISIBILITY","positional binding "+std::to_string(i+1)+" of '"+
+                 p.constructor+"' targets a module-only field",site);
+    }
+
     ResolvedPattern bind_pattern(const BindingPattern& pattern,const Type& type,bool mut,std::size_t nesting) {
         depth(nesting,pattern.span);
         ResolvedPattern out{type,{}, {},pattern.span};
@@ -8561,13 +8570,8 @@ private:
                         index=pattern_field(type,type.fields,pattern.labels,used,label,name,site);
                         if (used[index]) fail("E_PATTERN","field '"+label+"' bound twice in "+name,
                                              site,{{"previous binding",*used[index]}});
-                        field_access(type,label,site);
-                    } else {
-                        if (named) fail("E_PATTERN","positional binding follows a named field",site);
-                        if (field_restriction(type,type.fields.at(i),site))
-                            fail("E_VISIBILITY","positional binding "+std::to_string(i+1)+" of '"+
-                                 name+"' targets a module-only field",site);
-                    }
+                    } else if (named) fail("E_PATTERN","positional binding follows a named field",site);
+                    binding_access(pattern,type,i,index);
                     used[index]=site;
                     // Resolve names in source order, but project in storage order.
                     out.elements[index]=bind_pattern(child,type.elements[index],mut,nesting+1);
@@ -10915,6 +10919,8 @@ private:
             // without a hint each leaf shadows its previous lexical binding.
             auto root=p.constructor.substr(0,p.constructor.find('.'));
             bool known=type && type->kind==TypeKind::Struct &&
+                       (p.labels.empty() || (p.labels.size()==p.elements.size() &&
+                                             p.label_spans.size()==p.elements.size())) &&
                        type->fields.size()==type->elements.size() &&
                        !lookup(root).depth && !resolver.bindings_.contains(root) &&
                        resolver.visible_name(p.constructor,p.span)==type->nominal;
@@ -10924,9 +10930,10 @@ private:
                     auto index=i;
                     if (i<p.labels.size() && !p.labels[i].empty())
                         index=field_position(type->fields,p.labels[i]);
-                    if (index<type->fields.size() &&
-                        !resolver.field_restriction(*type,type->fields[index],p.elements[i].span))
+                    if (index<type->fields.size()) {
+                        resolver.binding_access(p,*type,i,index);
                         field=&type->elements[index];
+                    }
                 }
                 pattern(p.elements[i],decl,field);
             }
@@ -11198,11 +11205,12 @@ private:
                     frame.name=resolver.visible_callee(call);
                     auto it=resolver.signatures_.find(frame.name);
                     if (it==resolver.signatures_.end()) return done();
-                    const auto& sig=it->second;
-                    if (sig.receiver || sig.variant || sig.constant) return done();
-                    resolver.consult(frame.name,sig,!call.labels.empty());
+                    const auto& raw=it->second;
+                    if (raw.receiver || raw.variant || raw.constant) return done();
+                    resolver.consult(frame.name,raw,!call.labels.empty());
+                    const auto& sig=resolver.hint_signature(frame.name,raw,call.span);
                     if (!symbolic(sig.result)) return done(sig.result);
-                    if (sig.owner_parameters || sig.constructor || pending_result(sig.result)) return done();
+                    if (sig.owner_parameters || pending_result(sig.result)) return done();
                     if (!resolver.hint_positions(call,sig,frame.positions)) return done();
                     frame.signature=&sig;
                     frame.slots.resize(sig.type_parameters.size());
@@ -11544,11 +11552,26 @@ private:
         const auto& payload=type->elements[tag-type->fields.begin()].elements;
         return payload.size()==1?&payload.front():nullptr;
     }
+    // Generic constructors store their fields and result on the owner.
+    // Keep expanded schemas stable while nested evidence frames are active.
+    std::map<std::string,Signature> hint_constructors_;
+    const Signature& hint_signature(const std::string& name,const Signature& raw,const Span& at) {
+        if (raw.enum_owner.empty()) return raw;
+        auto found=hint_constructors_.find(name);
+        if (found!=hint_constructors_.end()) return found->second;
+        return hint_constructors_.emplace(name,expand(raw,at)).first->second;
+    }
     bool hint_positions(const Expr& call,const Signature& sig,std::vector<std::size_t>& positions) {
+        if ((!call.labels.empty() && call.labels.size()!=call.args.size()) ||
+            (!call.label_spans.empty() && call.label_spans.size()!=call.args.size())) return false;
+        if (sig.constructor) {
+            const auto& owner=sig.fallible_constructor?sig.result.type_arguments.at(0):sig.result;
+            Expression order{};
+            positions=checked_positions(call,sig.names,sig.parameters.size(),&owner,call.name,order);
+            return true;
+        }
         if (call.args.size()>sig.parameters.size()) return false;
         if (!call.labels.empty()) {
-            if (call.labels.size()!=call.args.size() ||
-                (!call.label_spans.empty() && call.label_spans.size()!=call.args.size())) return false;
             Expression order{};
             positions=argument_positions(call,sig.names,sig.parameters.size(),order);
         }
@@ -11586,8 +11609,9 @@ private:
         auto name=visible_callee(call);
         auto found=signatures_.find(name);
         if (found==signatures_.end()) return {};
-        const auto& sig=found->second;
-        if (sig.receiver || sig.owner_parameters || sig.constructor || sig.variant || sig.constant) return {};
+        const auto& raw=found->second;
+        if (raw.receiver || raw.owner_parameters || raw.variant || raw.constant) return {};
+        const auto& sig=hint_signature(name,raw,call.span);
         std::vector<std::size_t> positions;
         if (!hint_positions(call,sig,positions)) return {};
         auto parameter=[&](std::size_t i)->const Type& {
@@ -11596,7 +11620,7 @@ private:
         const auto& wanted=position?parameter(*position):sig.result;
         // An identity-like adapter can carry the entire callable in T.
         if (callback && !wanted.is_callable() && wanted.kind!=TypeKind::GenericParam) return {};
-        consult(name,sig,!call.labels.empty());
+        consult(name,raw,!call.labels.empty());
         if (!symbolic(wanted)) return wanted;
         std::vector<InferenceSlot> slots(sig.type_parameters.size());
         const auto* expected=input.expected?input.expected:context;
