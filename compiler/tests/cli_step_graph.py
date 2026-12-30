@@ -491,4 +491,77 @@ function scatter(flag: Bool) -> UInt[64]:
                 expected[name] = [count + 1]
             verify_batch(definitions, calls, expected)
 
+    # An upper bound is sound only when the guard cannot stay true with
+    # a failed comparison. Evaluate both parenthesizations independently.
+    operators = {"and": operator.and_, "or": operator.or_}
+    flags = list(product((False, True), repeat=2))
+    for pos, x, y, left in product(range(3), operators, operators, (False, True)):
+        terms = ["a", "b"]
+        terms.insert(pos, "i < 9")
+        p, q, r = terms
+        expr = f"({p} {x} {q}) {y} {r}" if left else f"{p} {x} ({q} {y} {r})"
+
+        def guard(a, b, test):
+            values = [a, b]
+            values.insert(pos, test)
+            l, m, n = values
+            if left:
+                return operators[y](operators[x](l, m), n)
+            return operators[x](l, operators[y](m, n))
+
+        path.write_text(f"""function compound(a: Bool, b: Bool) -> Int:
+    var i = 0
+    while {expr}:
+        i += 2
+    return i
+""")
+        functions = graph("compound")
+        required = not any(guard(a, b, False) for a, b in flags)
+        assert list(functions[0][2].values()) == ([6] if required else []), (expr, functions)
+        if required:
+            budget = costs(functions, {})[0][0]
+            for a, b in flags:
+                for mode in ("run", "jit"):
+                    out = subprocess.check_output([cli, mode, "--steps", str(budget), path,
+                                                   "compound", str(a).lower(), str(b).lower()], timeout=10)
+                    assert int(out) == (10 if guard(a, b, True) else 0), (expr, a, b, out)
+
+    path.write_text("""function triangle(flag: Bool) -> Int:
+    var i = 0
+    while flag and i < 10:
+        var j = 0
+        while j < i and flag:
+            j += 2
+        i += 2
+    return i
+
+function shift(flag: Bool, input: UInt[8]) -> UInt[8]:
+    var bits = input
+    while flag and bits != 0:
+        bits = bits >> 2
+    return bits
+
+function bypass(flag: Bool) -> Int:
+    var i = 0
+    while i < 9 and flag:
+        if flag:
+            continue
+        i += 1
+    return i
+
+function unknown(flag: Bool, n: Int) -> Int:
+    var i = 0
+    while i < n:
+        var j = 0
+        while flag and j < 5:
+            j += 1
+        i += 1
+    return i
+""")
+    for name, total, local in [("triangle", [6, 15], []), ("shift", [5], []),
+                               ("bypass", [], []), ("unknown", [], [6])]:
+        functions = graph(name)
+        assert list(functions[0][2].values()) == total, functions
+        assert list(functions[0][3].values()) == local, functions
+
 check(cli)

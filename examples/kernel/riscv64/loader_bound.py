@@ -82,8 +82,8 @@ def loader_visits(functions):
         "free_ranges::[Array[Unit, 80]]": {
             b"while true:": records + 1,
             b"while i < end:": records * 2,
-            b"while bits != 0:": None,  # Only the number of scans is manual.
-            b"and left < right:": (records + 1) * (gaps + 1),
+            b"while bits != 0:": None,
+            b"and left < right:": None,
         },
         "plan_runs::[Array[Unit, 10], Array[Unit, 5]]": {
             b"while depth < N:": prefixes * (gaps + 1) + 1,
@@ -92,6 +92,9 @@ def loader_visits(functions):
             b"while true:": prefixes,
         },
     }
+    # Each record and the trailing gap can start at most one insertion.
+    # Both inner loop costs come from the compiler, not the table sizes.
+    entries = {b"while bits != 0:": batches, b"and left < right:": records + 1}
     by_name = {name: (blocks, local) for name, blocks, _, local in functions.values()}
     visits = {}
     for suffix, limits in loops.items():
@@ -108,7 +111,7 @@ def loader_visits(functions):
             if count is None:
                 if header not in local:
                     raise ValueError(f"Missing per-entry bound for {name} {marker!r}")
-                count = batches * local[header]
+                count = entries[marker] * local[header]
             visits[name][header] = count
     return visits
 

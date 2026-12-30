@@ -147,11 +147,10 @@ inline LoopVisits loop_visits(const Function& f) {
     };
     LoopVisits result;
     std::vector<std::optional<BlockId>> owner(f.blocks.size());
-    auto analyze=[&](BlockId h,const Loop* outer,bool shifting)->std::optional<Loop> {
+    using Origins=std::unordered_map<Reg,Reg>;
+    auto analyze=[&](BlockId h,const Loop* outer,const Instruction& test,
+                     const Origins& origins,bool shifting)->std::optional<Loop> {
         const auto& header=f.blocks[h];
-        const auto& exit=header.exit;
-        if (!defs.contains(*exit.value)) return {};
-        const auto& test=*defs.at(*exit.value);
         bool reversed=false;
         std::optional<U> limit;
         if (shifting) {
@@ -179,7 +178,8 @@ inline LoopVisits loop_visits(const Function& f) {
             }
         }
         const bool dependent=!limit;
-        const auto counter=test.operands[reversed?1:0];
+        auto counter=test.operands[reversed?1:0];
+        if (auto it=origins.find(counter);it!=origins.end()) counter=it->second;
         auto param=std::find_if(header.parameters.begin(),header.parameters.end(),
                                [&](const Binding& p){return p.id==counter;});
         if (param==header.parameters.end() || (!shifting && param->type.overflow!=OverflowPolicy::Checked)) return {};
@@ -271,6 +271,85 @@ inline LoopVisits loop_visits(const Function& f) {
         const U bodies=count*groups;
         return Loop{counter,*start,*step,last,trips,starts,bodies,up,uniform,!shifting};
     };
+    // Short-circuit operands rejoin through Boolean block parameters.
+    // Prove that assuming a comparison false excludes *every* path to
+    // the body, even paths that skipped the comparison altogether.
+    auto compound=[&](BlockId h,const Loop* outer,const std::vector<BlockId>& component)
+            ->std::optional<Loop> {
+        std::vector<BlockId> prefix;
+        Origins origins;
+        for (const auto& p:f.blocks[h].parameters) origins.emplace(p.id,p.id);
+        for (auto id:component) {
+            // Stop before any possible inner loop. Even its first visit
+            // must be excluded when the outer comparison fails.
+            if (id!=h && std::any_of(predecessors[id].begin(),predecessors[id].end(),
+                    [&](BlockId pred){return rank[pred]<=rank[id];})) break;
+            const auto& block=f.blocks[id];
+            if (id!=h) for (const auto& p:block.parameters) {
+                std::optional<Reg> source;
+                for (auto arg:inputs.at(p.id)) {
+                    const auto it=origins.find(arg.value);
+                    if (it==origins.end() || (source && *source!=it->second)) {
+                        source.reset();
+                        break;
+                    }
+                    source=it->second;
+                }
+                if (source) origins.emplace(p.id,*source);
+            }
+            prefix.push_back(id);
+            if (std::any_of(block.exit.edges.begin(),block.exit.edges.end(),
+                    [&](const Edge& e){return owner[e.target]!=h;})) break;
+        }
+        auto required=[&](Reg comparison) {
+            std::unordered_set<BlockId> reached{h};
+            std::unordered_set<Reg> negative{comparison};
+            for (auto id:prefix) {
+                if (!reached.erase(id)) continue;
+                const auto& block=f.blocks[id];
+                for (const auto& inst:block.instructions)
+                    if (inst.op==Op::Constant && inst.result.type.kind==TypeKind::Bool &&
+                        inst.literal->bits.isZero()) negative.insert(inst.result.id);
+                const auto& exit=block.exit;
+                for (std::size_t k=0;k<exit.edges.size();++k) {
+                    const auto& edge=exit.edges[k];
+                    if (owner[edge.target]!=h) continue;
+                    if (exit.kind==ExitKind::Branch && k==0 && negative.contains(*exit.value)) continue;
+                    if (rank[edge.target]>=rank[id]) return false;
+                    // A join keeps false only if every feasible incoming
+                    // argument is false, including parallel branch edges.
+                    const bool first=reached.insert(edge.target).second;
+                    const auto& params=f.blocks[edge.target].parameters;
+                    for (std::size_t j=0;j<params.size();++j) {
+                        if (params[j].type.kind!=TypeKind::Bool) continue;
+                        const Reg arg=edge.arguments[j];
+                        const bool known=negative.contains(arg) || (k==1 && exit.value==arg);
+                        if (!known) negative.erase(params[j].id);
+                        else if (first) negative.insert(params[j].id);
+                    }
+                }
+            }
+            // Any pending successor could still enter the body.
+            return reached.empty();
+        };
+        // Shortlist comparisons on the path taking each true edge. This
+        // skips alternatives in a long OR chain. Only required() can
+        // certify a candidate, and it still examines both branches.
+        BlockId next=h;
+        for (auto id:prefix) {
+            if (id!=next) continue;
+            const auto& block=f.blocks[id];
+            for (const auto& inst:block.instructions) {
+                if (!is_ordering(inst.op) && inst.op!=Op::NotEqual) continue;
+                auto loop=analyze(h,outer,inst,origins,false);
+                if (!loop) loop=analyze(h,outer,inst,origins,true);
+                if (loop && required(inst.result.id)) return loop;
+            }
+            if (block.exit.edges.empty()) break;
+            next=block.exit.edges.front().target;
+        }
+        return {};
+    };
     while (!order.empty()) {
         const auto h=order.back();
         order.pop_back();
@@ -287,11 +366,19 @@ inline LoopVisits loop_visits(const Function& f) {
             }
         }
         const auto& exit=f.blocks[h].exit;
-        if (!single || exit.kind!=ExitKind::Branch || owner[exit.edges[0].target]!=h ||
-            owner[exit.edges[1].target]==h) continue;
+        if (!single || exit.kind!=ExitKind::Branch || owner[exit.edges[0].target]!=h) continue;
+        // Descending DFS finish order is topological before any backedge.
+        std::sort(component.begin()+1,component.end(),[&](BlockId a,BlockId b){
+            return rank[a]>rank[b];
+        });
         const Loop* outer=parent[h] && loops.contains(*parent[h])?&loops.at(*parent[h]):nullptr;
-        auto loop=analyze(h,outer,false);
-        if (!loop) loop=analyze(h,outer,true);
+        std::optional<Loop> loop;
+        if (owner[exit.edges[1].target]==h) loop=compound(h,outer,component);
+        else if (defs.contains(*exit.value)) {
+            const auto& test=*defs.at(*exit.value);
+            loop=analyze(h,outer,test,{},false);
+            if (!loop) loop=analyze(h,outer,test,{},true);
+        }
         if (loop) {
             const U visits=loop->starts+loop->bodies;
             if (parent[h] && !outer) result.per_entry[h]=visits;
@@ -305,11 +392,8 @@ inline LoopVisits loop_visits(const Function& f) {
         // most once per successful test. The original DFS entered through
         // h, so removing edges back to h leaves the body finish order valid.
         // Process that body before moving on to any downstream component.
-        std::sort(component.begin()+1,component.end(),[&](BlockId a,BlockId b){
-            return rank[a]<rank[b];
-        });
-        for (std::size_t i=1;i<component.size();++i) {
-            const auto id=component[i];
+        for (std::size_t i=component.size();i>1;--i) {
+            const auto id=component[i-1];
             owner[id].reset();
             parent[id]=h;
             order.push_back(id);
