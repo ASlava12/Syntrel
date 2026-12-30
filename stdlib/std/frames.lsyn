@@ -1,0 +1,70 @@
+module std.frames
+
+# One allocator per disjoint, page-aligned physical region.
+@noncopyable
+public struct Pool:
+    module base: UInt[64]
+    module epoch: UInt[64]
+    module capacity: UInt[64]
+    module var used: UInt[64]
+    module var serial: UInt[64]
+    module var owners: Array[UInt[64], 64]
+
+public struct Run:
+    module region: UInt[64]
+    module epoch: UInt[64]
+    module slot: UInt[64]
+    module ticket: UInt[64]
+
+extend Run:
+    function pages(borrow self: Self) -> UInt[64]:
+        return (self.ticket & 63) + 1
+
+    function start(borrow self: Self) -> UInt[64]:
+        return self.region + (self.slot << 12)
+
+    function end(borrow self: Self) -> UInt[64]:
+        return self.region + ((self.slot + self.pages()) << 12)
+
+# The upper bound is exclusive. No additions until the range has been checked.
+# Change epoch when reusing the same region while old handles may still exist.
+public function pool(base: UInt[64], limit: UInt[64], epoch: UInt[64] = 0) -> Option[Pool]:
+    if base >= limit or (base & 4095) != 0 or (limit & 4095) != 0:
+        return None
+    val capacity = (limit - base) >> 12
+    if capacity > 64:
+        return None
+    return Some(Pool(base, epoch, capacity, 0, 0, array.fill(0 as UInt[64], 64)))
+
+function mask(count: UInt[64]) -> UInt[64]:
+    val full: UInt[64] = ~0
+    return full >> (64 - count)
+
+extend Pool:
+    function allocate(inout self: Self, count: UInt[64] = 1) -> Option[Run]:
+        if count == 0 or count > self.capacity or self.serial == 288230376151711743:
+            return None
+        var slot: UInt[64] = 0
+        var bits = mask(count)
+        while slot <= self.capacity - count:
+            if (self.used & bits) == 0:
+                self.serial += 1
+                # A nonzero 58-bit serial and the exact run length minus one.
+                val ticket = (self.serial << 6) | (count - 1)
+                self.owners[slot] = ticket
+                self.used = self.used | bits
+                return Some(Run(self.base, self.epoch, slot, ticket))
+            if slot == self.capacity - count:
+                break
+            slot += 1
+            bits <<= 1
+        return None
+
+    function release(inout self: Self, run: Run) -> Bool:
+        if run.region != self.base or run.epoch != self.epoch or run.slot >= self.capacity:
+            return false
+        if run.ticket == 0 or self.owners[run.slot] != run.ticket:
+            return false
+        self.owners[run.slot] = 0
+        self.used = self.used & ~(mask(run.pages()) << run.slot)
+        return true

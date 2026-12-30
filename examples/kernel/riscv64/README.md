@@ -40,6 +40,40 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
 | `address >> 4` | Пусто | 1 | Номер не помещается в байт |
 | `address << 63` | Пусто | 2 | Переполнение при сдвиге |
 
+## Физические страницы (ADR 1073)
+
+[Модуль std.frames](../../../stdlib/std/frames.lsyn) управляет одним участком
+`[base, limit)` из 1–64 страниц по 4 КиБ. Обе границы должны быть выровнены
+по размеру страницы. Метаданные хранятся внутри некопируемого пула.
+
+```syntrel
+from std import frames
+
+function check_region(base: UInt[64], limit: UInt[64]) -> Option[Bool]:
+    var pool = frames.pool(base, limit)?
+    val run = pool.allocate(2)?
+    return Some(pool.release(run))
+```
+
+`allocate()` ищет одну страницу, `allocate(n)` — первые свободные
+`n` страниц подряд. При нехватке места возвращается `None`.
+У участка доступны `start()`, `end()` (исключая верхнюю границу) и `pages()`.
+Повторное освобождение и попытка освободить уже перевыданный участок
+возвращают `false`. Счётчик выделений не зацикливается. После исчерпания
+58 бит пул прекращает выдачу страниц.
+
+Владелец отвечает за непересечение пулов, синхронизацию доступа и очистку
+памяти. При повторном создании пула на том же месте задайте новую
+`epoch` третьим аргументом, если могли сохраниться старые дескрипторы.
+Освобождение не отзывает доступ по ранее полученному числовому адресу.
+
+[При загрузке](stacks.lsyn) из 33 страниц выделяются 16 для первого стека,
+одна для промежутка и 16 для второго. Стеки остаются за задачами до
+остановки системы. Метаданные пула нужны только при загрузке.
+[Тест QEMU](../../../compiler/tests/cli_riscv_tasks.py) заполняет промежуток
+контрольными данными и проверяет их после завершения обеих задач.
+Аппаратной защиты промежутка пока нет.
+
 ## Вытеснение двух задач (ADR 1072)
 
 Второй пример запускает два экземпляра функции `work` с разными входными
@@ -69,11 +103,12 @@ out=$(mktemp -d)
 for fn in work schedule report; do
     syntrel emit-object "$src/tasks.lsyn" "$fn" "$out/$fn.o" riscv64-virt --stack-guard --export "$fn"
 done
+syntrel emit-object "$src/stacks.lsyn" stacks "$out/stacks.o" riscv64-virt --stack-guard --export stacks
 syntrel emit-object "$src/trap.lsyn" fault "$out/trap.o" riscv64-virt --stack-guard --export fault
 llvm-mc -I "$src" -triple=riscv64-unknown-none-elf -mattr=+m,+a,+c,+zicsr,+zifencei \
     -filetype=obj "$src/tasks.S" -o "$out/tasks.o"
 ld.lld -m elf64lriscv --no-relax --no-undefined -static -T "$src/virt.ld" \
-    "$out/tasks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/trap.o" -o "$out/tasks.elf"
+    "$out/tasks.o" "$out/stacks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/trap.o" -o "$out/tasks.elf"
 llvm-nm -u "$out/tasks.elf"
 qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
     -icount shift=3 -monitor none -serial stdio -nic none -kernel "$out/tasks.elf"

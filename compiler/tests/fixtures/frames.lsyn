@@ -1,0 +1,109 @@
+from std import frames
+
+function valid(base: UInt[64], limit: UInt[64]) -> Bool:
+    val made = frames.pool(base, limit)
+    match take made:
+        case Some(_):
+            return true
+        case None:
+            return false
+
+@test
+function ranges():
+    assert not valid(0, 0)
+    assert not valid(8192, 4096)
+    assert not valid(1, 4096)
+    assert not valid(0, 4097)
+    assert not valid(0, 266240)
+    assert valid(0, 4096)
+    assert valid(4096, 266240)
+
+function edges() -> Option[Bool]:
+    var pool = frames.pool(0, 262144)?
+    assert pool.allocate(0) == None
+    assert pool.allocate(65) == None
+    val first = pool.allocate(63)?
+    val last = pool.allocate()?
+    assert first.start() == 0
+    assert first.pages() == 63
+    assert last.start() == 258048
+    assert last.end() == 262144
+    assert pool.allocate() == None
+    assert pool.release(first)
+    assert not pool.release(first)
+    val next = pool.allocate(63)?
+    assert next.start() == first.start()
+    assert not pool.release(first)
+    assert pool.allocate() == None
+    assert pool.release(next)
+    assert pool.release(last)
+    val full = pool.allocate(64)?
+    assert full.pages() == 64
+    assert full.end() == 262144
+    return Some(pool.release(full))
+
+function fragmented() -> Option[Bool]:
+    var pool = frames.pool(4096, 36864)?
+    val a = pool.allocate(2)?
+    val b = pool.allocate(2)?
+    val c = pool.allocate(2)?
+    val d = pool.allocate(2)?
+    assert pool.release(a)
+    assert pool.release(c)
+    assert pool.allocate(3) == None
+    assert pool.release(b)
+    val joined = pool.allocate(6)?
+    assert joined.start() == 4096
+    assert joined.end() == d.start()
+    assert not pool.release(b)
+    assert pool.allocate() == None
+    assert pool.release(joined)
+    return Some(pool.release(d))
+
+function foreign() -> Option[Bool]:
+    var a = frames.pool(4096, 8192, 1)?
+    var b = frames.pool(8192, 12288, 1)?
+    val old = a.allocate()?
+    val other = b.allocate()?
+    assert not b.release(old)
+    assert b.allocate() == None
+    assert b.release(other)
+    assert a.release(old)
+    var replacement = frames.pool(4096, 8192, 2)?
+    val active = replacement.allocate()?
+    assert not replacement.release(old)
+    assert replacement.allocate() == None
+    return Some(replacement.release(active))
+
+function high() -> Option[Bool]:
+    var pool = frames.pool(18446744073709543424, 18446744073709547520)?
+    val page = pool.allocate()?
+    assert page.end() == 18446744073709547520
+    return Some(pool.release(page))
+
+@test
+function allocation():
+    assert edges() == Some(true)
+    assert fragmented() == Some(true)
+    assert foreign() == Some(true)
+    assert high() == Some(true)
+    assert splits() == Some(true)
+
+function splits() -> Option[Bool]:
+    var pool = frames.pool(4096, 266240)?
+    var n: UInt[64] = 1
+    while n < 64:
+        val left = pool.allocate(n)?
+        val right = pool.allocate(64 - n)?
+        assert left.start() == 4096
+        assert left.end() == 4096 + (n << 12)
+        assert left.end() == right.start()
+        assert right.end() == 266240
+        assert pool.allocate() == None
+        assert pool.release(right)
+        val again = pool.allocate(64 - n)?
+        assert not pool.release(right)
+        assert pool.release(left)
+        assert pool.release(again)
+        n += 1
+    return Some(true)

@@ -2,14 +2,16 @@
 .set MULTITASK, 1
 .include "start.S"
 
-.section .task_stack,"aw",@nobits
-.balign 16
-second_bottom:
-    .zero 65536
-second_top:
+.section .task_pool,"aw",@nobits
+.balign 4096
+pool_base:
+    .zero 33 * 4096
+pool_limit:
 
 .section .bss
 .balign 16
+task_bounds:
+    .zero 32
 other_context:
     .zero 272
 state:
@@ -23,9 +25,52 @@ preemptions:
 .option push
 .option norelax
 tasks_start:
+    # Run the allocator on the bootstrap stack before enabling interrupts.
+    addi sp, sp, -32
+    la t0, pool_base
+    la t1, pool_limit
+    sd t0, 0(sp)
+    sd t1, 8(sp)
+    mv a0, sp
+    li a1, 16
+    la a2, task_bounds
+    li a3, 32
+    li a4, 65536
+    li a5, 16
+    addi a6, sp, 16
+    la a7, stack_bottom
+    call syntrel_entry_stack_as_stacks
+    li t0, 40
+    beq a0, t0, stack_failed
+    bnez a0, allocation_failed
+    # Validate the packed result before installing either stack pointer.
+    la t0, task_bounds
+    ld t1, 0(t0)
+    ld t2, 8(t0)
+    ld t3, 16(t0)
+    ld t4, 24(t0)
+    la t5, pool_base
+    bltu t1, t5, allocation_failed
+    la t5, pool_limit
+    bgtu t4, t5, allocation_failed
+    bgeu t1, t2, allocation_failed
+    bgeu t2, t3, allocation_failed
+    bgeu t3, t4, allocation_failed
+    or t5, t1, t3
+    li t6, 4095
+    and t5, t5, t6
+    bnez t5, allocation_failed
+    li t6, 65536
+    sub t5, t2, t1
+    bne t5, t6, allocation_failed
+    sub t5, t4, t3
+    bne t5, t6, allocation_failed
+    addi sp, sp, 32
+
     # Construct the suspended task's first mret. Slot 2 holds its private sp.
     la t0, other_context
-    la t1, second_top
+    la t1, task_bounds
+    ld t1, 24(t1)
     sd t1, 16(t0)
     la t1, task_start
     sd t1, 256(t0)
@@ -38,6 +83,8 @@ tasks_start:
     sd t1, 8(t0)
     la a7, stack_bottom
     call choose_task
+    la t0, task_bounds
+    ld sp, 8(t0)
     li t0, 128
     csrw mie, t0
     csrsi mstatus, 8
@@ -46,11 +93,13 @@ task_start:
     la t0, state
     ld s0, 0(t0)
     addi sp, sp, -32
-    la s1, stack_bottom
+    la s1, task_bounds
+    slli t0, s0, 4
+    add s1, s1, t0
+    ld s1, 0(s1)
     li t0, 17
     li t1, 2000003
     beqz s0, run_task
-    la s1, second_bottom
     li t0, 93
     li t1, 3000007
 run_task:
@@ -144,12 +193,11 @@ choose_task:
     ld t3, 16(t3)
     andi t4, t3, 15
     bnez t4, stack_failed
-    la t4, stack_bottom
-    la t5, stack_top
-    beqz t1, check_incoming
-    la t4, second_bottom
-    la t5, second_top
-check_incoming:
+    la t4, task_bounds
+    slli t5, t1, 4
+    add t4, t4, t5
+    ld t5, 8(t4)
+    ld t4, 0(t4)
     addi t4, t4, 32             # reserve the task_start argument area
     bltu t3, t4, stack_failed
     bgtu t3, t5, stack_failed
@@ -187,4 +235,7 @@ swap_word:
     csrw mscratch, t0
 same_task:
     ret
+allocation_failed:
+    li t0, 0x83333
+    j finish
 .option pop

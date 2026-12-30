@@ -778,6 +778,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_object_targets COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_object_targets.py" "$<TARGET_FILE:syntrel>" "${SYNTREL_MIPS}" "${SYNTREL_ARM}" ${SYNTREL_EXTRA_TARGETS})
     set_tests_properties(cli_object_targets PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_frames COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_frames.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_frames PROPERTIES TIMEOUT 150)
     add_test(NAME cli_scheduler COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_scheduler.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_scheduler PROPERTIES TIMEOUT 90)

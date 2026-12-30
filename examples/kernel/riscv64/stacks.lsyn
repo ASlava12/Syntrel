@@ -1,0 +1,12 @@
+from std import frames
+
+function reserve(base: UInt[64], limit: UInt[64]) -> Option[(UInt[64], UInt[64], UInt[64], UInt[64])]:
+    var pool = frames.pool(base, limit)?
+    val first = pool.allocate(16)?
+    # Keep one page out of both stacks. Hardware protection is a separate step.
+    val gap = pool.allocate()?
+    val second = pool.allocate(16)?
+    return Some((first.start(), first.end(), second.start(), second.end()))
+
+function stacks(base: UInt[64], limit: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64]):
+    return reserve(base, limit).value_or((0, 0, 0, 0))

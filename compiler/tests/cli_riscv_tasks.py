@@ -22,8 +22,8 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     image = root / "tasks.elf"
     objects = []
-    for name in ("work", "schedule", "report", "fault"):
-        source = src / ("trap.lsyn" if name == "fault" else "tasks.lsyn")
+    for name in ("work", "schedule", "report", "fault", "stacks"):
+        source = src / {"fault": "trap.lsyn", "stacks": "stacks.lsyn"}.get(name, "tasks.lsyn")
         obj = root / (name + ".o")
         report = run(cli, "emit-object", source, name, obj, "riscv64-virt",
                      "--stack-guard", "--export", name, "--report")
@@ -44,7 +44,8 @@ with tempfile.TemporaryDirectory() as work:
         assert not run("llvm-nm", "-u", image)
         symbols = {name: int(address, 16) for address, _, name in
                    (line.split() for line in run("llvm-nm", "--defined-only", image).decode().splitlines())}
-        assert symbols["stack_top"] <= symbols["second_bottom"] < symbols["second_top"] <= symbols["trap_stack_bottom"]
+        assert symbols["stack_top"] <= symbols["pool_base"] < symbols["pool_limit"] <= symbols["trap_stack_bottom"]
+        assert symbols["pool_base"] % 4096 == 0
         assert symbols["work_begin"] <= symbols["syntrel_entry_stack_as_work"] < symbols["work_end"]
         # Instruction-count time keeps preemption independent of host speed.
         p = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", "1",
@@ -66,9 +67,9 @@ with tempfile.TemporaryDirectory() as work:
         assert n >= 2 and m >= 2, (n, m)
 
     # A pointer into the other stack or a misaligned pointer cannot be resumed.
-    boot(template.replace("la t1, second_top", "la t1, stack_bottom"), 6)
-    boot(template.replace("la t1, second_top", "la t1, second_bottom"), 6)
-    boot(template.replace("la t1, second_top", "la t1, second_top\n    addi t1, t1, -8"), 6)
+    boot(template.replace("ld t1, 24(t1)", "ld t1, 8(t1)"), 6)
+    boot(template.replace("ld t1, 24(t1)", "ld t1, 16(t1)"), 6)
+    boot(template.replace("ld t1, 24(t1)", "ld t1, 24(t1)\n    addi t1, t1, -8"), 6)
     boot(template.replace("li a4, 8192", "li a4, 0"), 7)
     # Invalid selections must not become indexes or resume a non-runnable slot.
     for index in (1, 2):
@@ -78,3 +79,34 @@ with tempfile.TemporaryDirectory() as work:
     li t1, {index}
 """)
         boot(bad, 7)
+
+    # Keep one full page between live stacks. Check every byte after switching.
+    marker = """
+    li t4, 0x5aa5a55a
+mark_gap:
+    sd t4, 0(t2)
+    addi t2, t2, 8
+    bltu t2, t3, mark_gap
+"""
+    verify = """
+    la t0, task_bounds
+    ld t2, 8(t0)
+    ld t3, 16(t0)
+    sub t4, t3, t2
+    li t5, 4096
+    bne t4, t5, fail
+    li t4, 0x5aa5a55a
+verify_gap:
+    ld t5, 0(t2)
+    bne t4, t5, fail
+    addi t2, t2, 8
+    bltu t2, t3, verify_gap
+"""
+    marked = template.replace("    # Construct the suspended", marker + "    # Construct the suspended")
+    marked = marked.replace("all_done:\n", "all_done:\n" + verify)
+    assert boot(marked)[2] >= 2
+    boot(marked.replace("verify_gap:\n", "    sd zero, 0(t2)\nverify_gap:\n"), 1)
+    # Too few pages, a misaligned input and a corrupt overlapping allocation.
+    boot(template.replace(".zero 33 * 4096", ".zero 32 * 4096"), 8)
+    boot(template.replace("    la t0, pool_base", "    la t0, pool_base\n    addi t0, t0, 1"), 8)
+    boot(template.replace("    ld t3, 16(t0)", "    mv t3, t2"), 8)

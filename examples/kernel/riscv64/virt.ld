@@ -20,7 +20,7 @@ SECTIONS {
         . += 64K;
         stack_top = .;
     } > ram
-    .task_stack (NOLOAD) : ALIGN(16) { *(.task_stack) } > ram
+    .task_pool (NOLOAD) : ALIGN(4096) { *(.task_pool) } > ram
     .trap_stack (NOLOAD) : ALIGN(16) {
         trap_stack_bottom = .;
         . += 16K;
