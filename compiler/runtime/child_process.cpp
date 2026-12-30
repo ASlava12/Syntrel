@@ -514,7 +514,7 @@ Reply start(Context& ctx,const Command& cmd,std::string_view input,std::optional
         auto result=entry.reader.open(cmd,std::move(owned),timeout,limit);
         if (result.status==SYNTREL_CHILD_OK) return {0,token};
         ctx->entries.erase(it);
-        return {result.status,result.argument_index};
+        return {static_cast<uint64_t>(result.status),result.argument_index};
     } catch (const std::bad_alloc&) {return {SYNTREL_CHILD_MEMORY};}
 }
 Reply pull(Context& ctx,uint64_t token,std::optional<uint32_t> wait,uint64_t size) {
@@ -527,7 +527,7 @@ Reply pull(Context& ctx,uint64_t token,std::optional<uint32_t> wait,uint64_t siz
     if (event.kind==Read::Kind::Pending) return {12};
     if (event.kind==Read::Kind::Data) return {0,0,std::move(event.bytes)};
     ctx->entries.erase(it);
-    if (event.kind==Read::Kind::Failed) return {event.error};
+    if (event.kind==Read::Kind::Failed) return {static_cast<uint64_t>(event.error)};
     return event.exit.signaled?Reply{14,event.exit.signal}:Reply{13,event.exit.code};
 }
 void release(Context& ctx,uint64_t token) {
