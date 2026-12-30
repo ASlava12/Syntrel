@@ -4837,11 +4837,45 @@ class Resolver {
             auto found=bit_bounds_.find(*source.local);
             if (found!=bit_bounds_.end()) return found->second;
         }
-        if (source.kind==ExprKind::Shr ||
-            (source.kind==ExprKind::Chain && source.steps.back().kind==ExprKind::Shr)) {
+        const bool chain=source.kind==ExprKind::Chain;
+        auto last=chain?source.steps.back().kind:source.kind;
+        if (last==ExprKind::Shr) {
             const auto& count=source.args.back();
             if (count.kind==ExprKind::Literal && count.literal)
                 return numeric::shift_bound(source.type,*count.literal);
+        }
+        if (source.type.kind==TypeKind::Unsigned) {
+            auto operand=[&](Expression& e) {
+                if (e.kind==ExprKind::Literal && e.literal)
+                    return numeric::BitBound{e.literal->bits.getActiveBits(),false};
+                return bit_bound(e).value_or(numeric::BitBound{e.type.bits,false});
+            };
+            if (last==ExprKind::Cast && source.args[0].type.kind==TypeKind::Unsigned &&
+                source.args[0].type.bits<=source.type.bits)
+                return operand(source.args[0]);
+            if (last==ExprKind::BitOr) {
+                auto bound=operand(source.args.front());
+                for (std::size_t i=1;i<source.args.size();++i)
+                    bound=bound.joined(operand(source.args[i]));
+                return bound;
+            }
+            if (last==ExprKind::Shl) {
+                auto bound=operand(source.args.front());
+                for (std::size_t i=1;i<source.args.size();++i) {
+                    auto& count=source.args[i];
+                    if (count.kind!=ExprKind::Literal || !count.literal) return std::nullopt;
+                    if (chain && source.steps[i-1].kind==ExprKind::Shr) {
+                        auto right=numeric::shift_bound(source.type,*count.literal);
+                        if (!right) return std::nullopt;
+                        bound=*right;
+                    } else {
+                        auto left=numeric::left_count(source.type,*count.literal);
+                        if (!left) return std::nullopt;
+                        bound=bound.shifted_left(*left,source.type.bits);
+                    }
+                }
+                return bound;
+            }
         }
         auto mask=[](const Expression& e) -> std::optional<numeric::BitBound> {
             if (e.kind==ExprKind::Literal && e.literal) return numeric::mask_bound(*e.literal);

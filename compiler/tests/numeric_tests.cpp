@@ -205,6 +205,25 @@ void conversion() {
     reject("E_MIR",[&]{loop_mask(6,256);});
     reject("E_MIR",[&]{loop_mask(0,255);});
     reject("E_MIR",[&]{loop_mask(4,255,true);});
+    // Forwarding with OR can preserve a bound. A positive shift on
+    // the same backedge can grow past it after arbitrarily many trips.
+    auto loop_pack=[&](Op op,int value) {
+        auto word=Type::natural(32);
+        Function f{"loop_pack",{{0,source},{1,Type::boolean()}},source,{
+            {{},{{{2,word},Op::ConvertExact,{0},{},{},site}},
+                {ExitKind::Jump,{},{{1,{2}}},site}},
+            {{{3,word}},{{{4,word},Op::Constant,{},number(word,value),{},site},
+                         {{5,word},op,{3,4},{},{},site}},
+                {ExitKind::Branch,1,{{1,{5}},{2,{3}}},site}},
+            {{{6,word}},{{{7,source},Op::ConvertExact,{6},{},{},site}},
+                {ExitKind::Return,7,{},site}}},site};
+        return VerifiedModule::verify({{f}});
+    };
+    (void)loop_pack(Op::BitOr,255);
+    (void)loop_pack(Op::Shl,0);
+    reject("E_MIR",[&]{loop_pack(Op::BitOr,256);});
+    reject("E_MIR",[&]{loop_pack(Op::Shl,1);});
+    reject("E_MIR",[&]{loop_pack(Op::Add,1);});
     auto invalid=Type{TypeKind::Bool,1,OverflowPolicy::Saturating};
     reject("E_MIR",[&]{VerifiedModule::verify({{operation(invalid,Op::Equal)}});});
 }

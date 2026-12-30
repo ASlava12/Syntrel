@@ -13,9 +13,12 @@ struct BitBound {
     unsigned bits;
     bool may_be_negative;
     bool fits(const Type& target) const;
+    BitBound joined(BitBound other) const;
+    BitBound shifted_left(unsigned count,unsigned width) const;
     auto operator<=>(const BitBound&) const = default;
 };
 std::optional<BitBound> mask_bound(const Value& mask);
+std::optional<unsigned> left_count(const Type& source,const Value& count);
 std::optional<BitBound> shift_bound(const Type& source,const Value& count);
 // Compare the original integer to distinct bounds, without materializing
 // a converted value (including when the successful type would be BigInt).

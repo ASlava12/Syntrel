@@ -97,6 +97,20 @@ std::optional<BitBound> shift_bound(const Type& source,const Value& count) {
     const unsigned shifted=count.bits.getLimitedValue(digits);
     return BitBound{digits-shifted,source.is_signed()};
 }
+std::optional<unsigned> left_count(const Type& source,const Value& count) {
+    if (source.kind!=TypeKind::Unsigned || !count.type.is_integer() ||
+        (count.type.is_signed() && count.bits.isNegative())) return std::nullopt;
+    return static_cast<unsigned>(count.bits.getLimitedValue(source.bits));
+}
+BitBound BitBound::joined(BitBound other) const {
+    return {std::max(bits,other.bits),may_be_negative || other.may_be_negative};
+}
+BitBound BitBound::shifted_left(unsigned count,unsigned width) const {
+    // All overflow policies agree when the shifted range fits. Otherwise
+    // retain only the result type, without assuming truncation or success.
+    if (!bits) return *this;
+    return {count>=width || bits>=width-count ? width : bits+count,false};
+}
 bool BitBound::fits(const Type& target) const {
     return target.is_fixed_integer() && (!may_be_negative || target.is_signed()) &&
            bits<=target.bits-unsigned(target.is_signed());

@@ -1,4 +1,4 @@
-"""Exact narrowing after fixed-width masks and right shifts across Syntrel backends."""
+"""Exact narrowing after fixed-width masks, shifts and packed fields across Syntrel backends."""
 from pathlib import Path
 import subprocess
 import sys
@@ -71,6 +71,31 @@ function shifts():
     assert (word >> 15) as UInt[1] == 1
     assert (word >> 8) as Wrapping[UInt[8]] == 255
 
+function packed(hi: UInt[8], lo: UInt[8]) -> UInt[11]:
+    ensures (result as UInt[64]) == ((((hi & 7) as UInt[64]) << 8) | (lo as UInt[64]))
+    val top = ((hi & 7) as UInt[64]) << 8
+    val part = top | (lo as UInt[64])
+    return part as UInt[11]
+
+function assemble(a: UInt[8], b: UInt[8], c: UInt[8]) -> UInt[20]:
+    val first = ((a & 15) as UInt[32]) << 16
+    var i: UInt[8] = 0
+    while i < 2:
+        i += 1
+    val middle = (b as UInt[32]) << 8
+    return (first | middle | (c as UInt[32])) as UInt[20]
+
+@test
+function packing():
+    assert packed(255, 255) == 2047
+    assert packed(8, 1) == 1
+    assert assemble(255, 255, 255) == 1048575
+    assert assemble(1, 2, 3) == 66051
+    val hi: UInt[257] = 15
+    assert (((hi & 15) << 192) | 3) as UInt[196] == ((15 << 192) | 3)
+    assert (((hi & 15) << 2 << 2) | 1) as UInt[8] == 241
+    assert (((hi & 7) << 4) | 15) as Int[8] == 127
+
 function extract(x: UInt[16]) -> UInt[8]:
     val bits = (x >> 4) & 0xff
     return bits as UInt[8]
@@ -130,15 +155,13 @@ with tempfile.TemporaryDirectory() as work:
     src.write_text(source)
     for mode in ("--both", "--aot"):
         result = subprocess.check_output([cli, "test", mode, src], timeout=30)
-        assert b"5 passed, 0 failed" in result, result[-200:]
+        assert b"6 passed, 0 failed" in result, result[-200:]
     if b"riscv64-none\t" in subprocess.check_output([cli, "targets"]):
-        report = subprocess.check_output([cli, "emit-object", src, "extract", Path(work) / "mask.o",
-                                          "riscv64-none", "--stack-guard", "--report"])
-        assert b"runtime" not in report and b"undefined" not in report, report
-        report = subprocess.check_output([cli, "emit-object", src, "high", Path(work) / "high.o",
-                                          "riscv64-none", "--stack-guard", "--report"])
-        assert b"runtime" not in report and b"undefined" not in report, report
-    for name in ("low", "high"):
+        for name in ("extract", "high", "packed"):
+            report = subprocess.check_output([cli, "emit-object", src, name, Path(work) / f"{name}.o",
+                                              "riscv64-none", "--stack-guard", "--report"])
+            assert b"runtime" not in report and b"undefined" not in report, report
+    for name in ("low", "high", "packed"):
         proof = subprocess.check_output([cli, "prove", src, name], timeout=10)
         assert b"PROVED" in proof, proof
     src.write_text(source.replace("== (x & 255)", "== (x & 127)"))
@@ -170,6 +193,9 @@ with tempfile.TemporaryDirectory() as work:
         assert p.returncode and b"E_CONVERSION" in p.stderr, (binding, p)
 
     for expression, target in [
+        ("((x & 15) << 5) | 1", "UInt[8]"), ("((x & 15) << 4) | 256", "UInt[8]"),
+        ("((x & 15) << 4) | 1", "Int[8]"), ("(x & 7) << n", "UInt[8]"),
+        ("(x & 255) | x", "UInt[8]"), ("(x & 7) << 18446744073709551616", "UInt[8]"),
         ("x >> 55", "UInt[8]"), ("x >> 56", "Int[8]"),
         ("s >> 56", "UInt[8]"), ("s >> 55", "Int[8]"),
         ("s >> 64", "UInt[1]"), ("x >> n", "UInt[8]"),

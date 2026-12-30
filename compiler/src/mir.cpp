@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <bit>
 #include <numeric>
-#include <queue>
 #include <ranges>
 #include <limits>
 #include <unordered_map>
@@ -901,66 +900,126 @@ void define(Types& scope, std::unordered_set<Reg>& ids, const Binding& binding, 
 void verify_bit_bounds(const Function& f,const std::vector<const Instruction*>& casts) {
     if (casts.empty()) return;
     using numeric::BitBound;
-    constexpr BitBound unknown{std::numeric_limits<unsigned>::max(),true};
-    std::unordered_map<Reg,BitBound> bounds;
-    std::unordered_map<Reg,std::vector<Reg>> users;
+    struct Node {
+        BitBound full{};
+        std::optional<BitBound> bound;
+        unsigned shift{};
+        std::vector<Reg> inputs,users;
+        bool visited{},assigned{};
+    };
+    std::unordered_map<Reg,Node> nodes;
+    auto add=[&](const Binding& b) {
+        if (b.type.is_fixed_integer())
+            nodes[b.id].full={b.type.bits-unsigned(b.type.is_signed()),b.type.is_signed()};
+    };
+    for (const auto& p:f.parameters) add(p);
+    for (const auto& block:f.blocks) {
+        for (const auto& p:block.parameters) add(p);
+        for (const auto& inst:block.instructions) add(inst.result);
+    }
+    auto link=[&](Reg arg,Reg dest) {
+        nodes.at(dest).inputs.push_back(arg);
+        nodes.at(arg).users.push_back(dest);
+    };
     for (const auto& block:f.blocks) {
         std::unordered_map<Reg,const Value*> literals;
         for (const auto& inst:block.instructions) {
-            if (inst.op==Op::Constant) {
-                literals.emplace(inst.result.id,&*inst.literal);
-            } else if (inst.op==Op::BitAnd) {
-                auto best=unknown;
+            if (inst.op==Op::Constant) literals.emplace(inst.result.id,&*inst.literal);
+            if (!inst.result.type.is_fixed_integer()) continue;
+            const auto id=inst.result.id;
+            auto& node=nodes.at(id);
+            if (inst.op==Op::BitAnd) {
                 for (auto r:inst.operands) {
                     auto it=literals.find(r);
-                    if (it!=literals.end())
-                        if (auto bound=numeric::mask_bound(*it->second)) best=std::min(best,*bound);
+                    if (it==literals.end()) continue;
+                    if (auto mask=numeric::mask_bound(*it->second))
+                        node.bound=std::min(node.bound.value_or(*mask),*mask);
                 }
-                if (best!=unknown) bounds.emplace(inst.result.id,best);
             } else if (inst.op==Op::Shr) {
                 auto it=literals.find(inst.operands[1]);
-                if (it!=literals.end())
-                    if (auto bound=numeric::shift_bound(inst.result.type,*it->second))
-                        bounds.emplace(inst.result.id,*bound);
+                if (it!=literals.end()) node.bound=numeric::shift_bound(inst.result.type,*it->second);
+            } else if (!node.full.may_be_negative) {
+                if (inst.op==Op::Constant) node.bound=numeric::mask_bound(*inst.literal);
+                else if (inst.op==Op::BitOr) {
+                    for (auto r:inst.operands) link(r,id);
+                } else if (inst.op==Op::Shl) {
+                    auto it=literals.find(inst.operands[1]);
+                    if (it==literals.end()) continue;
+                    if (auto n=numeric::left_count(inst.result.type,*it->second)) {
+                        node.shift=*n;
+                        link(inst.operands[0],id);
+                    }
+                } else if (inst.op==Op::ConvertExact) {
+                    // Only widening is transparent. Narrowing casts are
+                    // checked separately, including those on backedges.
+                    auto it=nodes.find(inst.operands[0]);
+                    if (it!=nodes.end() && !it->second.full.may_be_negative &&
+                        it->second.full.bits<=node.full.bits) link(it->first,id);
+                }
             }
         }
-        for (const auto& param:block.parameters)
-            if (param.type.is_fixed_integer()) users.try_emplace(param.id);
-    }
-    std::priority_queue<std::pair<BitBound,Reg>> pending;
-    for (const auto& block:f.blocks) for (const auto& edge:block.exit.edges) {
-        const auto& params=f.blocks[edge.target].parameters;
-        for (std::size_t i=0;i<params.size();++i) {
-            if (!params[i].type.is_fixed_integer()) continue;
-            auto arg=edge.arguments[i],dest=params[i].id;
-            if (auto it=users.find(arg);it!=users.end()) it->second.push_back(dest);
-            else pending.emplace(bounds.contains(arg)?bounds.at(arg):unknown,dest);
+        for (const auto& edge:block.exit.edges) {
+            const auto& params=f.blocks[edge.target].parameters;
+            for (std::size_t i=0;i<params.size();++i)
+                if (params[i].type.is_fixed_integer()) link(edge.arguments[i],params[i].id);
         }
     }
-    // Largest width first. A narrower signed input can still add a
-    // negative possibility, so propagate at most twice per parameter.
-    while (!pending.empty()) {
-        auto [bound,id]=pending.top();
-        pending.pop();
-        auto [it,first]=bounds.emplace(id,bound);
-        if (!first) {
-            if (!bound.may_be_negative || it->second.may_be_negative) continue;
-            it->second.may_be_negative=true;
+    // Iterative Kosaraju: evaluate each strongly connected component once,
+    // in dependency order, independent of the integer widths.
+    std::vector<Reg> order,component;
+    std::vector<std::pair<Reg,std::size_t>> stack;
+    for (auto& [root,node]:nodes) {
+        if (node.visited) continue;
+        node.visited=true;
+        stack.emplace_back(root,0);
+        while (!stack.empty()) {
+            auto& [id,next]=stack.back();
+            const auto& users=nodes.at(id).users;
+            if (next==users.size()) {
+                order.push_back(id);
+                stack.pop_back();
+            } else {
+                auto dest=users[next++];
+                if (nodes.at(dest).visited) continue;
+                nodes.at(dest).visited=true;
+                stack.emplace_back(dest,0);
+            }
         }
-        for (auto dest:users.at(id)) pending.emplace(it->second,dest);
     }
-    // A disconnected cycle cannot itself establish a proof, even at a
-    // join where another incoming edge supplies a valid mask.
-    std::vector<Reg> missing;
-    for (const auto& [id,_]:users) if (!bounds.contains(id)) missing.push_back(id);
-    while (!missing.empty()) {
-        auto id=missing.back();
-        missing.pop_back();
-        for (auto dest:users.at(id)) if (bounds.erase(dest)) missing.push_back(dest);
+    while (!order.empty()) {
+        auto root=order.back();
+        order.pop_back();
+        auto& node=nodes.at(root);
+        if (node.assigned) continue;
+        component.clear();
+        component.push_back(root);
+        node.assigned=true;
+        auto bound=node.bound;
+        bool grows=false;
+        for (std::size_t i=0;i<component.size();++i) {
+            auto& current=nodes.at(component[i]);
+            grows|=current.shift!=0;
+            for (auto arg:current.inputs) {
+                auto& input=nodes.at(arg);
+                if (!input.assigned) {
+                    input.assigned=true;
+                    component.push_back(arg);
+                } else if (input.bound) {
+                    bound=bound?bound->joined(*input.bound):input.bound;
+                }
+            }
+        }
+        // Forwarding and OR only join widths. A positive left shift on a
+        // cycle can keep growing. Unseeded cycles give no evidence either.
+        if (grows && (component.size()>1 || node.inputs.front()==root)) bound.reset();
+        else if (grows && bound) bound=bound->shifted_left(node.shift,node.full.bits);
+        for (auto id:component) {
+            auto& current=nodes.at(id);
+            current.bound=bound.value_or(current.full);
+        }
     }
     for (auto cast:casts) {
-        auto it=bounds.find(cast->operands[0]);
-        if (it==bounds.end() || !it->second.fits(cast->result.type))
+        if (!nodes.at(cast->operands[0]).bound->fits(cast->result.type))
             fail("exact conversion is not proven by the source type or bit bound",cast->span);
     }
 }
