@@ -189,6 +189,20 @@ foreach(mode run jit)
     run(0 "[1, 42]\n" "^$" "${CLI}" "${mode}" "${src}" nested_input)
 endforeach()
 
+# A later alias is still a callable even after querying its result.
+file(APPEND "${src}" [=[
+function composed() -> Int:
+    val inc = x => x + 1
+    val double = n => n * 2
+    val alias = inc
+    val value = 20 |> alias |> double
+    assert double(inc(20)) == value
+    return value
+]=])
+foreach(mode run jit)
+    run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}" composed)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

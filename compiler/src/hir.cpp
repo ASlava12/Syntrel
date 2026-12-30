@@ -10944,7 +10944,14 @@ private:
         // Deferred argument queries can run after additional locals have
         // been bound. Remember the original local ID, never a vector address.
         std::map<const Expr*,LocalId> outer_locals;
+        std::map<const Stmt*,LocalId> checked;
         mutable std::map<const Stmt*,std::optional<Type>> initializers;
+        void remember(const Stmt& declaration,LocalId local) {
+            checked.emplace(&declaration,local);
+            // An initializer examined during indexing (including a failed
+            // lookup) may now have a concrete local signature to use.
+            initializers.clear();
+        }
         void expression(const Expr& root) {
             pending.emplace_back(&root,nullptr);
             while (!pending.empty()) {
@@ -10962,8 +10969,7 @@ private:
                     auto local=lookup(name);
                     if (local.depth) references.emplace(e,local.capture?nullptr:local.declaration);
                     else if (auto it=resolver.bindings_.find(name);it!=resolver.bindings_.end() && !it->second.empty()) {
-                        if (e->kind==ExprKind::Name && name==e->name)
-                            outer_locals.emplace(e,it->second.back());
+                        if (name==e->name) outer_locals.emplace(e,it->second.back());
                         else references.emplace(e,nullptr);
                     }
                 }
@@ -11037,34 +11043,45 @@ private:
                 result=std::move(type);
                 return nullptr;
             };
-            if (frame.cache) {
-                *frame.cache=result;
-                return nullptr;
-            }
             const auto& call=hint_stage(value);
+            // A cached initializer always describes the binding itself.
+            // Project the result only at a call, including a pipeline stage.
+            auto use=[&](const Type& type) -> const Expr* {
+                if (call.kind!=ExprKind::Call) return done(type);
+                if (!type.is_callable() || type.parameter_count()!=call.args.size() ||
+                    !call.specialization.empty() || !call.owner_specialization.empty()) return done();
+                return done(type.callable_result());
+            };
+            if (frame.cache) {
+                *frame.cache=std::move(result);
+                return *frame.cache?use(**frame.cache):done();
+            }
             if (!frame.signature && !frame.next) {
-                if (value.kind==ExprKind::Name) {
-                    auto ref=references.find(&value);
+                if (value.kind==ExprKind::Name || call.kind==ExprKind::Call) {
+                    if (auto it=outer_locals.find(&call);it!=outer_locals.end())
+                        return use(resolver.output_.locals[it->second].type);
+                    auto ref=references.find(&call);
                     if (ref!=references.end()) {
                         auto* decl=ref->second;
-                        if (!decl || (decl->kind!=StmtKind::Val && decl->kind!=StmtKind::Var)) return done();
-                        if (decl->annotation) return done(*decl->annotation);
+                        if (!decl || decl->name!=call.name ||
+                            (decl->kind!=StmtKind::Val && decl->kind!=StmtKind::Var)) return done();
+                        if (auto it=checked.find(decl);it!=checked.end())
+                            return use(resolver.output_.locals[it->second].type);
+                        if (decl->annotation) return use(*decl->annotation);
                         if (decl->expressions.size()!=1) return done();
                         // The empty entry also breaks any cyclic dependency.
                         auto [it,inserted]=initializers.try_emplace(decl);
-                        if (!inserted) return done(it->second);
+                        if (!inserted) return it->second?use(*it->second):done();
                         frame.cache=&it->second;
                         return &decl->expressions.front();
                     }
-                    auto it=outer_locals.find(&value);
-                    if (it==outer_locals.end()) return done();
-                    return done(resolver.output_.locals[it->second].type);
+                    if (value.kind==ExprKind::Name) return done();
                 }
                 if (auto* type=resolver.lambda_local_type(value)) return done(*type);
                 if (integer_expression_shape(value)) return done(Type::big_integer());
                 if (float_literal_shape(value)) return done(Type::floating(64));
                 if (call.kind==ExprKind::Call) {
-                    if (references.contains(&call) || !call.owner_specialization.empty()) return done();
+                    if (!call.owner_specialization.empty()) return done();
                     frame.name=resolver.visible_callee(call);
                     auto it=resolver.signatures_.find(frame.name);
                     if (it==resolver.signatures_.end()) return done();
@@ -11288,7 +11305,7 @@ private:
             restore(base);
         }
     };
-    const LambdaIndex* lambda_index_{};
+    LambdaIndex* lambda_index_{};
     const Type* lambda_local_type(const Expr& arg) const {
         if (arg.kind==ExprKind::Cast && arg.target) return &*arg.target;
         if (arg.kind==ExprKind::Literal && arg.literal) return &arg.literal->type;
@@ -11761,7 +11778,7 @@ private:
         std::vector<Statement> result;
         bool falls = true;
         std::unique_ptr<LambdaIndex> index;
-        llvm::SaveAndRestore<const LambdaIndex*> scope(lambda_index_);
+        llvm::SaveAndRestore<LambdaIndex*> scope(lambda_index_);
         for (const auto& stmt : body) {
             if (split_tail && &stmt==&body.back()) break;
             auto prior_break=loop_has_break_;
@@ -11783,6 +11800,8 @@ private:
                 infer_lambda_inputs(inferred->expressions.front(),lambda_index_->calls.at(&stmt));
             }
             auto [typed, next_falls] = statement(inferred?*inferred:stmt, nesting);
+            if (lambda_index_ && typed.local && (stmt.kind==StmtKind::Val || stmt.kind==StmtKind::Var))
+                lambda_index_->remember(stmt,*typed.local);
             if (!falls) loop_has_break_=prior_break;
             result.push_back(std::move(typed));
             // Still check unreachable statements, without restoring reachability.
