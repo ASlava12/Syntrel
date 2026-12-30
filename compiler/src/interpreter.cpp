@@ -341,6 +341,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     // A new execution never treats a retained host value as local storage.
     const std::shared_ptr<const void> write_domain=std::make_shared<char>();
     auto file_remaining=limits.file_io_bytes;
+    child_process::Context children;
     tcp::Context sockets;
     files::Streams streams;
     Arguments initial;
@@ -1130,6 +1131,37 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     if (propagate) value=wrap(result,0,std::move(value));
                     bind(frame,inst.result.id,std::move(value),budget,inst.span);
                 }
+            } else if (inst.op==Op::Child) {
+                const auto& a=*args[0];
+                child_process::Reply reply;
+                if (process_access==ProcessAccess::Local) {
+                    if (args.size()==5) {
+                        if (!limits.process_attempts)
+                            throw Diagnostic("E_LIMIT","process capture attempt budget exhausted",inst.span);
+                        --limits.process_attempts;
+                        auto items=args[1]->items();
+                        auto argument=[](const void* input,std::size_t i)->std::string_view {
+                            return static_cast<const Value*>(input)[i].data;
+                        };
+                        auto input=args[3]->data.bytes();
+                        std::shared_ptr<void> pin;
+                        if (!input.empty()) {
+                            auto bytes=charge(*args[3]);
+                            budget.add(bytes,inst.span);
+                            pin={&budget,[bytes](Budget* owner){owner->used-=bytes;}};
+                        }
+                        reply=child_process::start(children,{a.data.bytes(),items.data(),items.size(),argument},
+                            input,timeout_value(*args[2]),args[4]->bits.getZExtValue(),std::move(pin));
+                    } else if (args.size()==2) {
+                        reply=child_process::pull(children,a.bits.getZExtValue(),timeout_value(*args[1]),budget.blob_bytes);
+                    } else child_process::release(children,a.bits.getZExtValue());
+                }
+                if (reply.status==SYNTREL_CHILD_MEMORY)
+                    throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
+                auto number=[](uint64_t n){return Value::integer(Type::natural(64),llvm::APInt(64,n));};
+                std::vector<Value> fields{number(reply.status),number(reply.value)};
+                if (args.size()==2) fields.push_back(Value::blob(Type::bytes(),std::move(reply.bytes)));
+                bind(frame,inst.result.id,Value::tuple(std::move(fields)),budget,inst.span);
             } else if (inst.op==Op::ProcessPipeline) {
                 const auto& result=inst.result.type;
                 const auto& error=result.type_arguments[1];

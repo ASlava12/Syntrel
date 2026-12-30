@@ -1413,7 +1413,8 @@ class Generator {
                 if (inst.op==Op::StdinBegin && process_) entry_.blob_runtime=true;
                 if (inst.op==Op::ClosureCreate) entry_.list_runtime=true;
                 if (is_console_write(inst.op)) entry_.io_runtime=true;
-                if (process_ && (inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline)) entry_.capture_runtime=true;
+                if (process_ && inst.op==Op::Child) entry_.blob_runtime=true;
+                if (process_ && (inst.op==Op::Child || inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline)) entry_.capture_runtime=true;
                 if (process_ && (inst.op==Op::Tcp || inst.op==Op::TcpClient)) entry_.tcp_runtime=true;
                 if (process_ && (inst.op==Op::Tcp || inst.op==Op::TcpClient || inst.op==Op::ReadGroup || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op))) entry_.files_runtime=true;
             }
@@ -2159,6 +2160,42 @@ class Generator {
         output=b_.CreateInsertValue(output,b_.CreateExtractValue(outcome,{0,6}),{2});
         return b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_CHILD_OK)),
             result_ok(result,output),result_error_value(result,failure));
+    }
+    llvm::Value* child_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
+                                 llvm::Value* error_site,uint32_t location,const Type& return_type) {
+        llvm::Value* result=zero(inst.result.type);
+        if (!entry_.capture_runtime) {
+            if (args.size()==2) {
+                auto* empty=runtime("syntrel_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
+                    {blob_context_,null(),b_.getInt64(0),b_.getInt32(0)});
+                result=b_.CreateInsertValue(result,checked_blob(empty,error_site,location,return_type),{2});
+            }
+            return b_.CreateInsertValue(result,b_.getInt64(SYNTREL_CHILD_UNAVAILABLE),{0});
+        }
+        if (args.size()==1) {
+            runtime("syntrel_child_release",b_.getVoidTy(),{ptr(),i64()},{blob_context_,args[0]});
+            return result;
+        }
+        auto* detail=entry_alloca(i64(),"child.detail");
+        llvm::Value* code;
+        if (args.size()==5) {
+            auto* attempts=b_.CreateLoad(i64(),capture_remaining_);
+            guard(b_.CreateICmpNE(attempts,b_.getInt64(0)),error_site,location,SYNTREL_PROCESS_ATTEMPT_LIMIT,return_type);
+            b_.CreateStore(b_.CreateSub(attempts,b_.getInt64(1)),capture_remaining_);
+            auto [timed,ms]=process_timeout(args[2]);
+            code=runtime("syntrel_child_start",i64(),{ptr(),ptr(),ptr(),i32(),i32(),ptr(),i64(),ptr()},
+                         {blob_context_,args[0],args[1],timed,ms,args[3],args[4],detail});
+            guard(b_.CreateICmpNE(code,b_.getInt64(SYNTREL_CHILD_MEMORY)),error_site,location,SYNTREL_BLOB_MEMORY,return_type);
+        } else {
+            auto [timed,ms]=process_timeout(args[1]);
+            auto* status_slot=entry_alloca(i64(),"child.status");
+            auto* bytes=runtime("syntrel_child_pull",ptr(),{ptr(),i64(),i32(),i32(),ptr(),ptr()},
+                                {blob_context_,args[0],timed,ms,status_slot,detail});
+            result=b_.CreateInsertValue(result,checked_blob(bytes,error_site,location,return_type),{2});
+            code=b_.CreateLoad(i64(),status_slot);
+        }
+        result=b_.CreateInsertValue(result,code,{0});
+        return b_.CreateInsertValue(result,b_.CreateLoad(i64(),detail),{1});
     }
     llvm::Value* process_capture(const Instruction& inst,const std::vector<llvm::Value*>& args,
                                  llvm::Value* error_site,uint32_t location,const Type& return_type) {
@@ -3665,6 +3702,8 @@ class Generator {
                     value=stream_operation(inst,args,error_site,location,f.result);
                 else if (inst.op==Op::ReadGroup)
                     value=read_group(inst,args,error_site,location,f.result);
+                else if (inst.op==Op::Child)
+                    value=child_operation(inst,args,error_site,location,f.result);
                 else if (inst.op==Op::ProcessPipeline)
                     value=process_pipeline(inst,args,error_site,location,f.result);
                 else if (inst.op==Op::ArrayFill && inst.result.type.indirect_array())

@@ -1,6 +1,8 @@
 #include "lang/child_process.hpp"
 #include "lang/process_deadline.hpp"
 #include <algorithm>
+#include "blob_storage.hpp"
+#include <map>
 #include <cstring>
 
 #if defined(LANG_LINUX_STANDALONE_CAPTURE)
@@ -239,9 +241,9 @@ syntrel_child_status prepare(SpawnActions& actions,SpawnAttributes& attributes,c
 
 syntrel_child_status collect(Fd& source,std::string& stream,const std::string& other,
                               uint64_t maximum_blob,uint64_t headroom,const OutputSink* sink,bool discard=false,
-                              uint64_t* remaining=nullptr) {
+                              uint64_t* remaining=nullptr,uint64_t chunk_size=8192) {
     char buffer[8192];
-    auto got=::read(source.value,buffer,sizeof(buffer));
+    auto got=::read(source.value,buffer,std::min<uint64_t>(sizeof(buffer),chunk_size));
     if (got<0) return errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR?
         SYNTREL_CHILD_OK:SYNTREL_CHILD_IO_FAILURE;
     if (!got) {
@@ -292,6 +294,7 @@ struct Running {
 struct Pull {
     uint64_t output_left,error_left;
     Clock::time_point until;
+    uint64_t chunk_size=8192;
 };
 Capture read_child(Running& job,std::string_view& input,uint64_t maximum_blob,uint64_t headroom,
                    const OutputSink* sink,Pull* pull=nullptr) {
@@ -326,7 +329,7 @@ Capture read_child(Running& job,std::string_view& input,uint64_t maximum_blob,ui
         if (pollset[2].revents && !feed(in.write,input)) return {SYNTREL_CHILD_IO_FAILURE};
         if (pollset[0].revents) {
             auto code=collect(out.read,result.standard_output,result.standard_error,maximum_blob,headroom,sink,
-                              false,pull?&pull->output_left:nullptr);
+                              false,pull?&pull->output_left:nullptr,pull?pull->chunk_size:8192);
             if (code!=SYNTREL_CHILD_OK) return {code};
         }
         if (pollset[1].revents) {
@@ -455,9 +458,11 @@ Capture Reader::open(const Command& command,std::string input,std::optional<uint
     } catch (const std::bad_alloc&) {return {SYNTREL_CHILD_MEMORY};}
 }
 
-Read Reader::next(std::optional<uint32_t> wait_ms) {
+bool Reader::fed() const {return !state_ || state_->input.empty();}
+Read Reader::next(std::optional<uint32_t> wait_ms,uint64_t chunk_size) {
     if (!state_) return {Read::Kind::Failed,{},{},SYNTREL_CHILD_UNAVAILABLE};
     auto& s=*state_;
+    s.pull.chunk_size=std::max<uint64_t>(1,chunk_size);
     s.pull.until=wait_ms?Clock::now()+std::chrono::milliseconds(*wait_ms):Clock::time_point::max();
     try {
         auto result=read_child(s.job,s.input,UINT64_MAX,UINT64_MAX,nullptr,&s.pull);
@@ -483,9 +488,51 @@ Read Reader::next(std::optional<uint32_t> wait_ms) {
 #else
 struct Reader::State {};
 Capture Reader::open(const Command&,std::string,std::optional<uint32_t>,uint64_t) {return {};}
-Read Reader::next(std::optional<uint32_t>) {return {Read::Kind::Failed,{},{},SYNTREL_CHILD_UNAVAILABLE};}
+bool Reader::fed() const {return true;}
+Read Reader::next(std::optional<uint32_t>,uint64_t) {return {Read::Kind::Failed,{},{},SYNTREL_CHILD_UNAVAILABLE};}
 static Capture run_pipeline(std::span<const Command>,std::optional<uint32_t>,uint64_t,uint64_t,std::string_view,const OutputSink*) {return {};}
 #endif
+
+struct Registry {
+    struct Entry {
+        Reader reader;
+        std::shared_ptr<void> input_charge;
+    };
+    std::map<uint64_t,Entry> entries;
+    uint64_t next=1;
+};
+Reply start(Context& ctx,const Command& cmd,std::string_view input,std::optional<uint32_t> timeout,
+            uint64_t limit,std::shared_ptr<void> charge) {
+    try {
+        if (!ctx) ctx=std::make_shared<Registry>();
+        if (!ctx->next) return {SYNTREL_CHILD_UNAVAILABLE};
+        std::string owned(input);
+        auto token=ctx->next++;
+        auto it=ctx->entries.try_emplace(token).first;
+        auto& entry=it->second;
+        entry.input_charge=std::move(charge);
+        auto result=entry.reader.open(cmd,std::move(owned),timeout,limit);
+        if (result.status==SYNTREL_CHILD_OK) return {0,token};
+        ctx->entries.erase(it);
+        return {result.status,result.argument_index};
+    } catch (const std::bad_alloc&) {return {SYNTREL_CHILD_MEMORY};}
+}
+Reply pull(Context& ctx,uint64_t token,std::optional<uint32_t> wait,uint64_t size) {
+    if (!ctx) return {};
+    auto it=ctx->entries.find(token);
+    if (it==ctx->entries.end()) return {};
+    auto& entry=it->second;
+    auto event=entry.reader.next(wait,size);
+    if (entry.reader.fed()) entry.input_charge.reset();
+    if (event.kind==Read::Kind::Pending) return {12};
+    if (event.kind==Read::Kind::Data) return {0,0,std::move(event.bytes)};
+    ctx->entries.erase(it);
+    if (event.kind==Read::Kind::Failed) return {event.error};
+    return event.exit.signaled?Reply{14,event.exit.signal}:Reply{13,event.exit.code};
+}
+void release(Context& ctx,uint64_t token) {
+    if (ctx) ctx->entries.erase(token);
+}
 
 Reader::Reader()=default;
 Reader::~Reader()=default;
@@ -600,4 +647,37 @@ extern "C" int32_t syntrel_child_pipeline_bounded(const syntrel_list* commands,u
             reinterpret_cast<const uint8_t*>(result.statuses.data()),count,1);
         return outcome->statuses?SYNTREL_OK:syntrel_list_status(lists);
     } catch (const std::bad_alloc&) {return SYNTREL_BLOB_MEMORY;}
+}
+
+extern "C" uint64_t syntrel_child_start(syntrel_blob_context* c,const syntrel_blob* path,const syntrel_list* args,
+        uint32_t timed,uint32_t ms,const syntrel_blob* input,uint64_t limit,uint64_t* detail) {
+    *detail=0;
+    try {
+        auto bytes=view(input);
+        auto* account=syntrel_blob_domain(c)->account;
+        std::shared_ptr<void> charge;
+        if (auto n=bytes.size()) {
+            if (n>account->limit-account->live) return SYNTREL_CHILD_MEMORY;
+            account->live+=n;
+            account->peak=std::max(account->peak,account->live);
+            charge={account,[n](syntrel_payload_account* owner){owner->live-=n;}};
+        }
+        auto reply=lang::child_process::start(lang::detail::children(c),
+            {view(path),args,syntrel_list_length(args),argument},bytes,timed?std::optional{ms}:std::nullopt,
+            limit,std::move(charge));
+        *detail=reply.value;
+        return reply.status;
+    } catch (const std::bad_alloc&) {return SYNTREL_CHILD_MEMORY;}
+}
+extern "C" syntrel_blob* syntrel_child_pull(syntrel_blob_context* c,uint64_t token,uint32_t timed,uint32_t ms,
+        uint64_t* status,uint64_t* detail) {
+    auto reply=lang::child_process::pull(lang::detail::children(c),token,timed?std::optional{ms}:std::nullopt,
+                                        syntrel_blob_domain(c)->value_limit);
+    *status=reply.status;
+    *detail=reply.value;
+    if (reply.status==SYNTREL_CHILD_MEMORY) return lang::detail::fail_blob(c,SYNTREL_BLOB_MEMORY);
+    return lang::detail::adopt_blob(c,std::move(reply.bytes));
+}
+extern "C" void syntrel_child_release(syntrel_blob_context* c,uint64_t token) {
+    lang::child_process::release(lang::detail::children(c),token);
 }

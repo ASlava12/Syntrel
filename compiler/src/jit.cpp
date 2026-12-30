@@ -324,6 +324,9 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         add("syntrel_console_write",&syntrel_console_write);
     }
     if (capture) {
+        add("syntrel_child_start",&syntrel_child_start);
+        add("syntrel_child_pull",&syntrel_child_pull);
+        add("syntrel_child_release",&syntrel_child_release);
         add("syntrel_child_pipeline_optional",&syntrel_child_pipeline_optional);
         add("syntrel_child_pipeline_bounded",&syntrel_child_pipeline_bounded);
         add("syntrel_child_capture_optional",&syntrel_child_capture_optional);

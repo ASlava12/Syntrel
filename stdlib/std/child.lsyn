@@ -1,0 +1,68 @@
+module std.child
+
+@resource
+public struct Stream:
+    module token: UInt[64]
+
+public enum Event:
+    Data(bytes: Bytes)
+    Pending
+    Finished(status: ProcessStatus)
+
+function launch(path: Text, arguments: List[Text], timeout_ms: Option[UInt[32]], input: Bytes, limit: UInt[64]) -> (UInt[64], UInt[64]):
+    effects [io]
+    return child_exchange(path, arguments, timeout_ms, input, limit)
+
+function pull(token: UInt[64], wait: Option[UInt[32]]) -> (UInt[64], UInt[64], Bytes):
+    effects [io]
+    return child_exchange(token, wait)
+
+function release(token: UInt[64]) -> (UInt[64], UInt[64]):
+    effects [io]
+    return child_exchange(token)
+
+function failure(code: UInt[64], detail: UInt[64]) -> ProcessError:
+    if code == 1:
+        return ProcessError.Unavailable
+    if code == 2:
+        return ProcessError.InvalidPath
+    if code == 3:
+        return ProcessError.InvalidArgument(detail)
+    if code == 4:
+        return ProcessError.NotFound
+    if code == 5:
+        return ProcessError.PermissionDenied
+    if code == 6:
+        return ProcessError.ArgumentsTooLarge
+    if code == 7:
+        return ProcessError.SpawnFailed
+    if code == 9:
+        return ProcessError.TimedOut
+    if code == 10:
+        return ProcessError.OutputLimit
+    return ProcessError.IoFailure
+
+## Start one executable without a shell. Read stdout with next and always close the stream.
+public function start(executable: Text, arguments: List[Text] = [], timeout_ms: Option[UInt[32]] = None, stdin: Bytes = b"", max_output_bytes: UInt[64] = 18446744073709551615) -> Result[Stream, ProcessError]:
+    val (code, detail) = launch(executable, arguments, timeout_ms, stdin, max_output_bytes)
+    if code != 0:
+        return Err(failure(code, detail))
+    return Ok(Stream(detail))
+
+extend Stream:
+    ## Wait for bytes or exit. Some(0) polls once. Stderr is drained and discarded.
+    function next(borrow self: Self, wait_ms: Option[UInt[32]] = None) -> Result[Event, ProcessError]:
+        val (code, detail, data) = pull(self.token, wait_ms)
+        if code == 0:
+            return Ok(Event.Data(data))
+        if code == 12:
+            return Ok(Event.Pending)
+        if code == 13 and detail <= 255:
+            return Ok(Event.Finished(ProcessStatus.Exited((detail & 255) as UInt[8])))
+        if code == 14 and detail <= 4294967295:
+            return Ok(Event.Finished(ProcessStatus.Signaled((detail & 4294967295) as UInt[32])))
+        return Err(failure(code, detail))
+
+    ## Stop the process group if still running and release the stream.
+    function close(take self: Self):
+        ignore release(self.token)

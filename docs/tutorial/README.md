@@ -7857,6 +7857,47 @@ val result = process.capture("/usr/bin/sort", stdin = lines, max_output_bytes = 
 
 Оба вызова по умолчанию ждут завершения. Чтобы ограничить ожидание двумя секундами, добавьте `timeout_ms = 2000`. Значение `None` снимает ограничение, а ноль даёт немедленную ошибку таймаута до запуска.
 
+### Как читать ответ до завершения процесса
+
+Сохраните [child_stream.lsyn](examples/child_stream.lsyn) и запустите
+`syntrel start child_stream.lsyn`. На macOS и Linux программа передаёт
+строку `hello` в /bin/cat и выводит ответ.
+
+```syntrel
+from std import child
+
+@entry
+function main() -> Result[ExitStatus, ProcessError]:
+    with val stream = child.start("/bin/cat", stdin = b"hello\n")?:
+        while true:
+            match stream.next()?:
+                case child.Event.Data(bytes):
+                    ignore stdout.write_bytes(bytes)
+                case child.Event.Pending:
+                    continue
+                case child.Event.Finished(status):
+                    if status != ProcessStatus.Exited(0):
+                        return Ok(ExitStatus(1))
+                    break
+    return Ok(ExitStatus(0))
+```
+
+`with` закроет поток при выходе из блока. Чтобы отменить работающую
+программу, выйдите из блока, например через `return`. Если остановить
+только цикл, закрытие произойдёт при выходе из окружающего `with`.
+
+`next()` ждёт данные или завершение. В интерфейсе можно вызвать
+`stream.next(Some(0))` для однократной проверки или `stream.next(Some(50))`
+для ожидания до 50 мс. Событие Pending означает, что можно заняться
+другой работой и повторить чтение позже. Граница блока может проходить
+внутри символа UTF-8. Для простого копирования используйте байты.
+
+При запуске можно передать `timeout_ms = Some(15000)` и
+`max_output_bytes = 16384`. Общий таймаут проверяется при чтении.
+Пока программа не вызывает `next`, чтение приостановлено. Поток ошибок
+вычитывается и отбрасывается. Если нужны оба вывода целиком, используйте
+`process.capture`. [Подробнее об ограничениях и закрытии](../implementation.md#поток-дочернего-процесса-в-syntrel-adr-1221).
+
 ### Как читать и записывать CSV
 
 Допустим, в одной ячейке таблицы записано название товара с запятой, а в другой хранится код с начальным нулём. Модуль `std.csv` разделяет поля с учётом кавычек и возвращает каждое значение как `Text`. Первую запись можно использовать как заголовок.

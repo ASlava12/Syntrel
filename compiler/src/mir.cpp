@@ -1469,6 +1469,19 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(args[0],Type::list(Type::list(Type::text())),s);
         if (args[1]!=Type::option(Type::natural(32))) expect(args[1],Type::natural(32),s);
         expect(inst.result.type,Type::pipeline_result(),s);break;
+    case Op::Child: {
+        const auto u64=Type::natural(64),timeout=Type::option(Type::natural(32));
+        if (args.size()==5) {
+            expect(args[0],Type::text(),s);expect(args[1],Type::list(Type::text()),s);
+            expect(args[2],timeout,s);expect(args[3],Type::bytes(),s);expect(args[4],u64,s);
+        } else {
+            if (args.size()==2) expect(args[1],timeout,s);
+            else arity(1);
+            expect(args[0],u64,s);
+        }
+        expect(inst.result.type,args.size()==2?Type::tuple({u64,u64,Type::bytes()}):Type::tuple({u64,u64}),s);
+        break;
+    }
     case Op::ProcessCapture:
         if (args.size()==5) expect(args[4],Type::natural(64),s);
         else if (args.size()!=4) arity(3);
@@ -2133,7 +2146,7 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
             if (inst.op==Op::Tcp)
                 throw Diagnostic("E_TASK","task functions cannot use blocking TCP",inst.span);
             if (is_file_write(inst.op) || is_console_write(inst.op) ||
-                inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline)
+                inst.op==Op::Child || inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline)
                 throw Diagnostic("E_TASK","task function '"+f.name+"' may read files but cannot write, print or launch processes",inst.span);
         }
     }

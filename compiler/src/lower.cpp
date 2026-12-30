@@ -236,7 +236,7 @@ public:
                 expression.kind==ExprKind::FilesWriteText || expression.kind==ExprKind::FilesWriteBytes ||
                 expression.kind==ExprKind::FilesAppendBytes || expression.kind==ExprKind::FilesReplaceBytes)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform file I/O",expression.span);
-            if (expression.kind==ExprKind::ProcessCapture || expression.kind==ExprKind::ProcessPipeline)
+            if (expression.kind==ExprKind::Child || expression.kind==ExprKind::ProcessCapture || expression.kind==ExprKind::ProcessPipeline)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot start an external process",expression.span);
             if (expression.kind==ExprKind::SharedCreate)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot create a fresh identity",expression.span);
@@ -478,6 +478,7 @@ private:
         case ExprKind::ParseInt: return Op::ParseInt;
         case ExprKind::ParseFloat: return Op::ParseFloat;
         case ExprKind::ProcessPipeline: return Op::ProcessPipeline;
+        case ExprKind::Child: return Op::Child;
         case ExprKind::ProcessCapture: return Op::ProcessCapture;
         case ExprKind::FilesReadText: return Op::FilesReadText;
         case ExprKind::FilesReadBytes: return Op::FilesReadBytes;

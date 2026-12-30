@@ -26,6 +26,11 @@ typedef struct syntrel_pipeline_outcome {
     syntrel_list* statuses;
 } syntrel_pipeline_outcome;
 
+uint64_t syntrel_child_start(syntrel_blob_context*,const syntrel_blob*,const syntrel_list*,uint32_t,uint32_t,
+                             const syntrel_blob*,uint64_t,uint64_t*);
+syntrel_blob* syntrel_child_pull(syntrel_blob_context*,uint64_t,uint32_t,uint32_t,uint64_t*,uint64_t*);
+void syntrel_child_release(syntrel_blob_context*,uint64_t);
+
 /* has_timeout is 0 for an indefinite wait, 1 for any explicit UInt[32],
  * including 0 (immediate timeout) and UINT32_MAX. */
 int32_t syntrel_child_pipeline_optional(const syntrel_list* commands,uint32_t has_timeout,uint32_t timeout_ms,

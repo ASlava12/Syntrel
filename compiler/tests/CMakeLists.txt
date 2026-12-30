@@ -626,6 +626,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_package_versions.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_package_versions PROPERTIES TIMEOUT 90)
     if(APPLE OR LANG_HAVE_SPAWN_CLOSEFROM)
+        add_test(NAME cli_child COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_child.py" "$<TARGET_FILE:syntrel>")
+        set_tests_properties(cli_child PROPERTIES TIMEOUT 90)
         add_test(NAME cli_git_sources COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/cli_git_sources.py" "$<TARGET_FILE:syntrel>")
         add_test(NAME cli_git_scale COMMAND "${Python3_EXECUTABLE}"

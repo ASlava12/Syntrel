@@ -55,9 +55,19 @@ public:
                  uint64_t max_output_bytes=UINT64_MAX);
     // A zero wait makes one nonblocking poll. The overall timeout is
     // independent of this wait and is checked whenever the reader runs.
-    Read next(std::optional<uint32_t> wait_ms={});
+    Read next(std::optional<uint32_t> wait_ms={},uint64_t chunk_size=8192);
+    bool fed() const;
     void close();
 };
+struct Registry;
+using Context=std::shared_ptr<Registry>;
+struct Reply {
+    uint64_t status=SYNTREL_CHILD_UNAVAILABLE,value=0;
+    std::string bytes{};
+};
+Reply start(Context&,const Command&,std::string_view,std::optional<uint32_t>,uint64_t,std::shared_ptr<void>);
+Reply pull(Context&,uint64_t,std::optional<uint32_t>,uint64_t);
+void release(Context&,uint64_t);
 // Internal streaming consumer. Drain stderr without retaining it and
 // deliver stdout synchronously while continuing to feed stdin.
 using OutputSink=std::function<void(std::string_view)>;

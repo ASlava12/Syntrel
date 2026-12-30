@@ -27,6 +27,7 @@ struct syntrel_blob_context {
     unsigned available{};
     // Separate storage so an empty result never inherits a heap buffer.
     lang::detail::BlobCache buffers{};
+    std::shared_ptr<lang::child_process::Registry> children{};
     lang::tcp::Context sockets{};
     std::shared_ptr<lang::files::Readers> streams{};
 };
@@ -120,6 +121,7 @@ int32_t transfer_refs(syntrel_blob_context* c,syntrel_blob* const* acquire,syntr
 }
 }
 syntrel_blob* lang::detail::fail_blob(syntrel_blob_context* c,int32_t status) { return fail(c,status); }
+std::shared_ptr<lang::child_process::Registry>& lang::detail::children(syntrel_blob_context* c) { return c->children; }
 lang::tcp::Context& lang::detail::sockets(syntrel_blob_context* c) { return c->sockets; }
 std::shared_ptr<lang::files::Readers>& lang::detail::streams(syntrel_blob_context* context) {
     return context->streams;
@@ -155,6 +157,7 @@ void syntrel_blob_context_destroy(syntrel_blob_context* c) {
     if (!c) return;
     // Queued writes release blob references into this context, including
     // during abnormal process teardown. Drain them before freeing the arena.
+    c->children.reset();
     c->sockets.reset();
     while (c->head) unlink(c,c->head);
     delete c;

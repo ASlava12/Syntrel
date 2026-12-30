@@ -9418,6 +9418,19 @@ private:
             out.type=reg->read?Type::natural(reg->bits):Type::unit();
             return out;
         }
+        if (input.kind==ExprKind::Child) {
+            const auto u64=Type::natural(64),timeout=Type::option(Type::natural(32));
+            std::vector<Type> types{u64};
+            if (input.args.size()==5) types={Type::text(),Type::list(Type::text()),timeout,Type::bytes(),u64};
+            else if (input.args.size()==2) types={u64,timeout};
+            else arity(1);
+            for (std::size_t i=0;i<types.size();++i) {
+                out.args.push_back(expr(input.args[i],nesting+1,&types[i]));
+                expect(out.args.back().type,types[i],out.args.back().span);
+            }
+            out.type=types.size()==2?Type::tuple({u64,u64,Type::bytes()}):Type::tuple({u64,u64});
+            return out;
+        }
         if (input.kind==ExprKind::Tcp || input.kind==ExprKind::TcpClient) {
             if (input.kind==ExprKind::TcpClient) arity(3);
             const bool blocks=input.args.size()==6;
@@ -12658,11 +12671,25 @@ private:
         expect(start.type,type,start.span);
         return start;
     }
-    Expression open_context(const Stmt& input,Expression acquisition,std::vector<Statement>& prefix,std::size_t nesting) {
+    std::optional<Expression> open_context(const Stmt& input,Expression acquisition,std::vector<Statement>& prefix,std::size_t nesting) {
         const auto& s=input.span;
         const auto type=acquisition.type;
         auto provide=protocol_method(type,"provide",s);
         auto close=protocol_method(type,"close",s);
+        // An infallible resource can be its own binding. A declared
+        // provider always takes precedence, including fallible contexts.
+        if (!provide && close && !input.pattern && protocol_result(*close,s)==Type::unit()) {
+            auto marker=observe_signature(noncopyable_key(type.nominal));
+            if (marker!=signatures_.end() && marker->second.resource_marker) {
+                auto owner=bind(input.name,type,false,s);
+                prefix.push_back({StmtKind::Val,owner,{std::move(acquisition)},{},{},s});
+                auto finish=protocol_call(*close,local_value(owner,s),nesting+1,s,ParameterMode::Take);
+                Statement cleanup{StmtKind::Defer,{},{},{},{},s};
+                cleanup.body.push_back({StmtKind::Evaluate,{},{std::move(finish)},{},{},s});
+                prefix.push_back(std::move(cleanup));
+                return std::nullopt;
+            }
+        }
         if (!provide || !close)
             fail("E_INTERFACE","with requires Context with provide(borrow self) and close(take self) -> Unit",s);
         auto value=protocol_result(*provide,s);
@@ -12733,7 +12760,9 @@ private:
         auto provided=open_context(input,std::move(acquisition),out.body,nesting);
         scopes_.emplace_back();
         auto cleanup=out.body.size()-1;
-        bool falls=scope_body(input,out,nesting,value,bind_context(input,std::move(provided),nesting));
+        std::optional<Statement> binding;
+        if (provided) binding=bind_context(input,std::move(*provided),nesting);
+        bool falls=scope_body(input,out,nesting,value,std::move(binding));
         if (auto& action=out.body.at(cleanup).fallible_cleanup; action && out.scope_result) {
             const auto& result=output_.locals.at(*out.scope_result).type;
             if (result.is_result()) {

@@ -291,6 +291,15 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                 call.name.clear();
             }
         }
+        if (contents && file=="<std.child>") {
+            for (auto& def:unit.program.functions) if (def.name=="launch" || def.name=="pull" || def.name=="release") {
+                auto& call=def.body.at(0).expressions.at(0);
+                if (call.kind!=hir::ExprKind::Call || call.name!="child_exchange")
+                    throw Diagnostic("E_HIR","invalid std.child primitive",def.span);
+                call.kind=hir::ExprKind::Child;
+                call.name.clear();
+            }
+        }
         if (contents && file=="<std.net>") {
             for (auto& def:unit.program.functions) if (def.name=="client_exchange" || def.name=="exchange" || def.name=="exchange_pair" || def.name=="exchange_blocks" || def.name=="exchange_range") {
                 auto& call=def.body.at(0).expressions.at(0);

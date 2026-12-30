@@ -1,0 +1,16 @@
+from std import child
+
+@entry
+function main() -> Result[ExitStatus, ProcessError]:
+    with val stream = child.start("/bin/cat", stdin = b"hello\n")?:
+        while true:
+            match stream.next()?:
+                case child.Event.Data(bytes):
+                    ignore stdout.write_bytes(bytes)
+                case child.Event.Pending:
+                    continue
+                case child.Event.Finished(status):
+                    if status != ProcessStatus.Exited(0):
+                        return Ok(ExitStatus(1))
+                    break
+    return Ok(ExitStatus(0))

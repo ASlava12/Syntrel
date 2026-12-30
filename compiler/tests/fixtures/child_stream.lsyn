@@ -1,0 +1,67 @@
+from std import child
+
+function early() -> Result[Unit, ProcessError]:
+    with val stream = child.start("/bin/sh", ["-c", "printf ready; kill -STOP $$"], timeout_ms = Some(5000))?:
+        var data = b""
+        while data.byte_length() < 5:
+            match stream.next()?:
+                case child.Event.Data(block):
+                    data = data + block
+                case _:
+                    assert false
+        assert data == b"ready"
+        assert stream.next(Some(0))? == child.Event.Pending
+        assert stream.next(Some(5))? == child.Event.Pending
+        return Ok(())
+
+function collect(borrow stream: child.Stream) -> Result[Bytes, ProcessError]:
+    var data = b""
+    while true:
+        match stream.next()?:
+            case child.Event.Data(block):
+                assert not block.is_empty()
+                data = data + block
+            case child.Event.Pending:
+                assert false
+            case child.Event.Finished(status):
+                assert status == ProcessStatus.Exited(0)
+                break
+    return Ok(data)
+
+function invalid(path: Text, arguments: List[Text]) -> Result[Unit, ProcessError]:
+    with val stream = child.start(path, arguments)?:
+        ignore stream.next()
+    return Ok(())
+
+@entry
+function main() -> Result[ExitStatus, ProcessError]:
+    early()?
+    assert invalid("", []) == Err(ProcessError.InvalidPath)
+    assert invalid("/bin/cat", ["ok", "a\0b"]) == Err(ProcessError.InvalidArgument(1))
+    assert invalid("/syntrel-does-not-exist/child", []) == Err(ProcessError.NotFound)
+    val first = child.start("/bin/cat", stdin = b"a\0b", max_output_bytes = 3)?
+    defer:
+        child.Stream.close(take first)
+    val second = child.start("/bin/sh", ["-c", "printf ignored >&2; printf xyz"])?
+    defer:
+        child.Stream.close(take second)
+    assert collect(second)? == b"xyz"
+    assert collect(first)? == b"a\0b"
+    assert first.next() == Err(ProcessError.Unavailable)
+    val failed = child.start("/bin/sh", ["-c", "exit 17"])?
+    defer:
+        child.Stream.close(take failed)
+    assert failed.next()? == child.Event.Finished(ProcessStatus.Exited(17))
+    val signal = child.start("/bin/sh", ["-c", "kill -TERM $$"])?
+    defer:
+        child.Stream.close(take signal)
+    assert signal.next()? == child.Event.Finished(ProcessStatus.Signaled(15))
+    val limited = child.start("/bin/cat", stdin = b"abcd", max_output_bytes = 3)?
+    defer:
+        child.Stream.close(take limited)
+    assert collect(limited) == Err(ProcessError.OutputLimit)
+    val timed = child.start("/bin/sh", ["-c", "kill -STOP $$"], timeout_ms = Some(150))?
+    defer:
+        child.Stream.close(take timed)
+    assert timed.next() == Err(ProcessError.TimedOut)
+    return Ok(ExitStatus(0))

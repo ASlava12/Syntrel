@@ -31,7 +31,7 @@ EffectMask intrinsic_effects(Op op) {
     if (op==Op::SharedCreate) return effect_identity;
     if (atomic_arity(op) || is_virt_io(op) || op==Op::Tcp || op==Op::TcpClient ||
         is_console_write(op) || is_stream(op) || is_file_read(op) || is_file_write(op) ||
-        op==Op::ProcessCapture || op==Op::ProcessPipeline) return effect_io;
+        op==Op::Child || op==Op::ProcessCapture || op==Op::ProcessPipeline) return effect_io;
     return 0;
 }
 // Trace SSA values backwards from actual invocations only. The session
