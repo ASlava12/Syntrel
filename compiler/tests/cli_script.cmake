@@ -267,6 +267,22 @@ foreach(mode run jit)
     run(0 "((42, 1), (44, 0))\n" "^$" "${CLI}" "${mode}" "${src}" selected_both)
 endforeach()
 
+# Two different positions from the same declaration, in reverse capture order.
+file(APPEND "${src}" [=[
+function adjustments(inout calls: Int) -> (Int, (Bool, Int)):
+    calls += 1
+    return (3, (true, 2))
+function tuple_input() -> (Int, Int):
+    var calls = 0
+    val double = n => n * 2
+    val (delta, (_, shift)) = adjustments(inout calls)
+    val adjust = x => x - shift + delta
+    return (double(adjust(20)), calls)
+]=])
+foreach(mode run jit)
+    run(0 "(42, 1)\n" "^$" "${CLI}" "${mode}" "${src}" tuple_input)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

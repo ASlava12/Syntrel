@@ -5001,6 +5001,66 @@ function outer(n: Text) -> Int:
         interpret(m,"capture",{integer("42")}).str()=="42","match arm propagates callback effect");
 }
 
+void tuple_binding_inputs() {
+    auto m=compile(R"LANG(function produce(inout calls: Int) -> (Int, (Bool, Int)):
+    calls += 1
+    return (3, (true, 2))
+function once() -> (Int, Int):
+    var calls = 0
+    val double = n => n * 2
+    val (delta, (_, shift)) = produce(inout calls)
+    val adjust = x => x - shift + delta
+    return (double(adjust(20)), calls)
+function mixed() -> (Text, Int):
+    val id = n => n
+    val (name, (offset, _)) = ("answer", (1, false))
+    val inc = x => (name, x + offset)
+    return id(inc(41))
+function writes() -> Int:
+    val double = n => n * 2
+    var (first, last) = (0, 3)
+    first += 4
+    val inc = x => x + first - last
+    first = 0
+    last = 0
+    return 20 |> inc |> double
+function selected(flag: Bool) -> Int:
+    val double = n => n * 2
+    val (offset, extra) = match flag:
+        case true:
+            (2, 1)
+        case false:
+            (5, 3)
+    val inc = x => x + offset - extra
+    return double(inc(20))
+function both() -> (Int, Int):
+    return (selected(true), selected(false))
+function direct() -> (Bool, Int):
+    val pair = (a, b) => (a, b)
+    val (offset, flag) = (42, true)
+    return pair(flag, offset)
+function alias() -> Int:
+    val double = n => n * 2
+    val (offset, _) = (1, true)
+    val step = offset
+    val inc = x => x + step
+    return double(inc(20))
+)LANG");
+    for (auto name:{"writes","alias"})
+        check(interpret(m,name).str()=="42","tuple leaves preserve aliases and capture time");
+    check(interpret(m,"once").str()=="(42, 1)","nested tuple initializer runs once");
+    check(interpret(m,"mixed").str()=="(\"answer\", 42)","distinct captured field types");
+    check(interpret(m,"direct").str()=="(true, 42)","direct call uses projected inputs in argument order");
+    check(interpret(m,"both").str()=="(42, 44)","tuple capture from a match result");
+    for (const auto& [code,line]:std::vector<std::pair<std::string,std::string>>{
+        {"E_NAME","val (offset, offset) = (1, 2)"},
+        {"E_MUTABILITY","val (offset, _) = (1, 2)\n    offset += 1"},
+        {"E_MUST_USE","val (offset, _) = (1, token)"}
+    }) rejects(code,[&]{compile("function bad(token: Result[Int, Bool]) -> Int:\n"
+        "    val double = n => n * 2\n    "+line+
+        "\n    val inc = x => x + offset\n    return double(inc(20))\n");});
+}
+
 void match_binding_inputs() {
     auto m=compile(R"LANG(function bump(inout calls: Int) -> Int:
     calls += 1
@@ -6132,7 +6192,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); tuple_binding_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

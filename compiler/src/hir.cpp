@@ -6159,7 +6159,12 @@ private:
 
     // A prepared closure may know a capture's type before its local ID
     // exists. Keep only the declaration and capture slot until emission.
-    using CaptureSlots=std::vector<std::pair<std::size_t,const Stmt*>>;
+    struct CaptureSlot {
+        std::size_t position;
+        const Stmt* declaration;
+        std::string name;
+    };
+    using CaptureSlots=std::vector<CaptureSlot>;
     struct FutureCaptures {
         const Expr& lambda;
         std::map<std::string,std::pair<const Stmt*,Type>> types;
@@ -6230,7 +6235,7 @@ private:
                         fail("E_MUST_USE","lambda cannot snapshot a Result-bearing capture '"+name+"'; handle it before capture",site,
                             {{"binding declared here",decl->span}});
                     if (captures.size()>=UINT32_MAX) fail("E_LIMIT","too many captures in lambda",site);
-                    future.slots.emplace_back(captures.size(),decl);
+                    future.slots.push_back({captures.size(),decl,name});
                     child.parameters.push_back({name,type,site,ParameterMode::Borrow});
                     captures.push_back({ExprKind::Name,type,{},{},{},{},site});
                     decl=nullptr;
@@ -10886,9 +10891,20 @@ private:
                 path.pop_back();
             }
         }
-        void pattern(const BindingPattern& p) {
-            bind(p.name,nullptr);
-            for (const auto& child:p.elements) pattern(child);
+        // Each leaf has a distinct name within its declaration. Store
+        // projected types in stable nodes shared by calls and captures.
+        using Fields=std::map<std::string,std::optional<Type>,std::less<>>;
+        std::map<const Stmt*,Fields> fields;
+        void pattern(const BindingPattern& p,const Stmt* decl=nullptr,const Type* type=nullptr) {
+            bind(p.name,decl);
+            if (decl && !p.name.empty() && p.name!="_") {
+                auto& field=fields[decl][p.name];
+                if (type) field=*type;
+            }
+            bool tuple=type && p.constructor.empty() && type->is_tuple() &&
+                       type->elements.size()==p.elements.size();
+            for (std::size_t i=0;i<p.elements.size();++i)
+                pattern(p.elements[i],decl,tuple?&type->elements[i]:nullptr);
         }
         void captures(const MatchPattern& p) {
             if (p.kind==PatternKind::Capture || p.kind==PatternKind::Sequence) bind(p.name,nullptr);
@@ -10965,9 +10981,9 @@ private:
                     sites.push_back(&source);
                 }
                 if (literal) continue;
-                auto* type=decl && !local.capture?binding_hint(*decl):nullptr;
+                auto* type=decl && !local.capture?binding_hint(*decl,arg->name):nullptr;
                 const Expr* init=arg;
-                if (decl && !local.capture && (decl->kind==StmtKind::Val || decl->kind==StmtKind::Var) &&
+                if (decl && !decl->pattern && !local.capture && (decl->kind==StmtKind::Val || decl->kind==StmtKind::Var) &&
                     decl->expressions.size()==1) init=&decl->expressions.front();
                 source.args.push_back({arg,local.depth,init,init==arg?source_depth(*arg):local.source_depth,type});
             }
@@ -10978,12 +10994,24 @@ private:
         // Deferred argument queries can run after additional locals have
         // been bound. Remember the original local ID, never a vector address.
         std::map<const Expr*,LocalId> outer_locals;
-        std::map<const Stmt*,LocalId> checked;
+        std::map<std::pair<const Stmt*,std::string>,LocalId> checked;
         std::map<const Stmt*,Expression> prepared;
         std::map<const Stmt*,CaptureSlots> pending_captures;
         mutable std::map<const Stmt*,std::optional<Type>> initializers;
-        void remember(const Stmt& declaration,LocalId local) {
-            checked.emplace(&declaration,local);
+        void remember(const Stmt& declaration,const Statement& typed) {
+            auto record=[&](LocalId local) {
+                checked.emplace(std::make_pair(&declaration,resolver.output_.locals[local].name),local);
+            };
+            if (typed.local) record(*typed.local);
+            if (typed.pattern) {
+                std::vector<const ResolvedPattern*> scan{&*typed.pattern};
+                while (!scan.empty()) {
+                    auto* item=scan.back();
+                    scan.pop_back();
+                    if (item->local) record(*item->local);
+                    for (const auto& child:item->elements) scan.push_back(&child);
+                }
+            }
             // An initializer examined during indexing (including a failed
             // lookup) may now have a concrete local signature to use.
             initializers.clear();
@@ -11056,7 +11084,14 @@ private:
         // The expression stored on a match is its subject. Only the
         // annotation or the independently known arm results describe the
         // new binding, and only after all arm scopes have been restored.
-        const Type* binding_hint(const Stmt& decl) const {
+        const Type* binding_hint(const Stmt& decl,std::string_view name={}) const {
+            if (decl.pattern && !name.empty()) {
+                auto it=fields.find(&decl);
+                if (it==fields.end()) return nullptr;
+                auto field=it->second.find(name);
+                if (field==it->second.end() || !field->second) return nullptr;
+                return &*field->second;
+            }
             if (decl.annotation) return &*decl.annotation;
             if (decl.kind!=StmtKind::Match) return nullptr;
             auto it=groups.find(&decl);
@@ -11110,11 +11145,11 @@ private:
                     auto ref=references.find(&call);
                     if (ref!=references.end()) {
                         auto* decl=ref->second;
-                        if (!decl || decl->name!=call.name || !declares_in_block(*decl)) return done();
-                        if (auto it=checked.find(decl);it!=checked.end())
+                        if (!decl || (!decl->pattern && decl->name!=call.name) || !declares_in_block(*decl)) return done();
+                        if (auto it=checked.find({decl,call.name});it!=checked.end())
                             return use(resolver.output_.locals[it->second].type);
-                        if (auto* type=binding_hint(*decl)) return use(*type);
-                        if (decl->kind==StmtKind::Match || decl->expressions.size()!=1) return done();
+                        if (auto* type=binding_hint(*decl,call.name)) return use(*type);
+                        if (decl->pattern || decl->kind==StmtKind::Match || decl->expressions.size()!=1) return done();
                         if (decl->expressions.front().kind==ExprKind::Lambda) {
                             if (auto it=prepared.find(decl);it!=prepared.end()) return use(it->second.type);
                             if (waiting && (call.kind==ExprKind::Name ||
@@ -11353,8 +11388,16 @@ private:
                     restore(outer);
                 }
                 if (!declares_in_block(stmt)) continue;
-                if (stmt.pattern) pattern(*stmt.pattern);
-                else {
+                if (stmt.pattern) {
+                    // Resolve the whole initializer before binding any leaf.
+                    const Type* type=binding_hint(stmt);
+                    std::optional<Type> inferred;
+                    if (!type && stmt.kind!=StmtKind::Match && stmt.expressions.size()==1) {
+                        inferred=evidence(stmt.expressions.front());
+                        if (inferred) type=&*inferred;
+                    }
+                    pattern(*stmt.pattern,&stmt,type);
+                } else {
                     auto depth=stmt.kind!=StmtKind::Match && !stmt.annotation && stmt.expressions.size()==1?
                         source_depth(stmt.expressions.front()):0;
                     Origin origin;
@@ -11592,7 +11635,8 @@ private:
             if (!decl || binding.capture) return nullptr;
             if (decl->kind!=StmtKind::Var &&
                 !(decl->kind==StmtKind::Match && decl->match_mode==MatchMode::Var && decl->annotation)) return nullptr;
-            if (decl->annotation) type=&*decl->annotation;
+            if (decl->pattern) type=lambda_index_->binding_hint(*decl,statement->name);
+            else if (decl->annotation) type=&*decl->annotation;
             else if (decl->expressions.size()==1 && binding.source_depth<depth) {
                 const auto& init=decl->expressions.front();
                 type=lambda_local_type(init);
@@ -11742,6 +11786,9 @@ private:
                 if (inserted) it->second=lambda_item_type(arg);
                 if (!it->second) continue;
                 type=&*it->second;
+            } else if (later && later->pattern) {
+                type=lambda_index_->binding_hint(*later,value->name);
+                if (!type) continue;
             } else if (later && later->annotation) type=&*later->annotation;
             else if (later && later->kind==StmtKind::Match) continue;
             else if (arg.kind==ExprKind::Name) {
@@ -11841,7 +11888,7 @@ private:
         // Cross simple bindings without moving their initializers. Resolve
         // each free name against the declarations preceding its own lambda.
         std::map<std::string_view,const Stmt*> names;
-        std::map<const Stmt*,std::set<const Stmt*>> captures;
+        std::map<const Stmt*,std::map<std::string_view,const Stmt*>> captures;
         std::set<const Stmt*> eligible;
         auto scan_until=[&](const Stmt* target) {
             while (!remaining.empty() && !std::less<const Stmt*>{}(target,&remaining.front())) {
@@ -11850,8 +11897,13 @@ private:
                 // Scan declarations only. Do not visit either side of an
                 // assignment or execute a branch to determine a capture.
                 if (!declares_in_block(stmt)) continue;
-                if (stmt.pattern || stmt.expressions.size()!=1 ||
-                    stmt.name.empty() || stmt.name=="_") {
+                if (stmt.pattern) {
+                    if (auto it=index.fields.find(&stmt);it!=index.fields.end())
+                        for (const auto& [name,type]:it->second)
+                            if (bindings_.contains(name) || !names.emplace(name,&stmt).second) remaining={};
+                    continue;
+                }
+                if (stmt.expressions.size()!=1 || stmt.name.empty() || stmt.name=="_") {
                     remaining={};
                     break;
                 }
@@ -11870,7 +11922,7 @@ private:
                                 const auto* binding=it->second;
                                 if (binding->kind!=StmtKind::Match &&
                                     binding->expressions.front().kind==ExprKind::Lambda) independent=false;
-                                else captures[&stmt].insert(binding);
+                                else captures[&stmt].emplace(name,binding);
                             }
                         }
                         for (const auto& arg:e->args) scan.push_back(&arg);
@@ -11915,15 +11967,16 @@ private:
             } else {
                 FutureCaptures future{lambda,{},{}};
                 bool known=true;
-                for (auto* binding:captures[decl]) {
+                for (const auto& [name,binding]:captures[decl]) {
                     std::optional<Type> type;
-                    if (auto* hint=index.binding_hint(*binding)) type=*hint;
-                    else if (binding->kind!=StmtKind::Match) type=index.evidence(binding->expressions.front());
+                    if (auto* hint=index.binding_hint(*binding,name)) type=*hint;
+                    else if (!binding->pattern && binding->kind!=StmtKind::Match)
+                        type=index.evidence(binding->expressions.front());
                     if (!type || symbolic(*type) || pending_result(*type)) {
                         known=false;
                         break;
                     }
-                    future.types.emplace(binding->name,std::make_pair(binding,std::move(*type)));
+                    future.types.emplace(name,std::make_pair(binding,std::move(*type)));
                 }
                 if (known) {
                     llvm::SaveAndRestore<FutureCaptures*> scope(future_captures_,&future);
@@ -11977,8 +12030,8 @@ private:
                 compose_inputs(inferred->expressions.front(),std::span(body).subspan(&stmt-body.data()),nesting);
             }
             auto [typed, next_falls] = statement(inferred?*inferred:stmt, nesting);
-            if (lambda_index_ && typed.local && declares_in_block(stmt))
-                lambda_index_->remember(stmt,*typed.local);
+            if (lambda_index_ && declares_in_block(stmt) && (typed.local || typed.pattern))
+                lambda_index_->remember(stmt,typed);
             if (!falls) loop_has_break_=prior_break;
             result.push_back(std::move(typed));
             // Still check unreachable statements, without restoring reachability.
@@ -12329,11 +12382,11 @@ private:
                 auto prepared=lambda_index_->prepared.extract(&input);
                 if (prepared) {
                     auto pending=lambda_index_->pending_captures.extract(&input);
-                    if (pending) for (const auto& [slot,decl]:pending.mapped()) {
+                    if (pending) for (const auto& [slot,decl,name]:pending.mapped()) {
                         auto& capture=prepared.mapped().args.at(slot);
-                        auto it=lambda_index_->checked.find(decl);
-                        if (it==lambda_index_->checked.end() || lookup(decl->name,capture.span)!=it->second)
-                            fail("E_INFER","cannot resolve lambda capture '"+decl->name+"'",capture.span);
+                        auto it=lambda_index_->checked.find({decl,name});
+                        if (it==lambda_index_->checked.end() || lookup(name,capture.span)!=it->second)
+                            fail("E_INFER","cannot resolve lambda capture '"+name+"'",capture.span);
                         expect(output_.locals[it->second].type,capture.type,capture.span);
                         capture.local=it->second;
                     }
