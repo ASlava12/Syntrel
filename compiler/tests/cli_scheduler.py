@@ -33,12 +33,26 @@ for workers in range(1, 9):
         assert low == count
 program.append(f"    assert scheduler.split_range({maximum}, {maximum}, {maximum-1}) == Some(({maximum-1}, {maximum}))")
 
+# Compare preferred-first selection against an ordered list of vacancies.
+program.extend(["", "@test", "function invalid_pool():"])
+for args in [(0, 0, 0), (0, 65, 0), (0, maximum, 1), (0, 64, 64), (8, 3, 0), (1 << 63, 63, 0)]:
+    program.append(f"    assert scheduler.free_slot{args} == None")
+for width in (1, 2, 3, 8, 32, 63, 64):
+    program.extend(["", "@test", f"function pool_{width}():"])
+    full = (1 << width) - 1
+    for start in sorted({0, width // 2, width - 1}):
+        for busy in [0, full, full ^ 1, full >> 1, 1 << start, full ^ (1 << start)]:
+            free = [i for i in range(width) if not busy & (1 << i)]
+            ordered = sorted(free, key=lambda i: (i - start) % width)
+            expected = f"Some({ordered[0]})" if free else "None"
+            program.append(f"    assert scheduler.free_slot({busy}, {width}, {start}) == {expected}")
+
 with tempfile.TemporaryDirectory() as work:
     src = Path(work) / "policy.lsyn"
     src.write_text("\n".join(program) + "\n")
     for mode in ("--both", "--aot"):
         output = subprocess.check_output([sys.argv[1], "test", mode, src], timeout=40)
-        assert b"65 passed, 0 failed" in output, output[-200:]
+        assert b"73 passed, 0 failed" in output, output[-200:]
 
 # Compare the configurable loader policy with an independent ready-set model.
 loader = Path(__file__).resolve().parents[2] / "examples/kernel/riscv64/loader.lsyn"

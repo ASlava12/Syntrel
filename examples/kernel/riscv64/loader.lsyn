@@ -1,5 +1,6 @@
 from std import elf64
 from std import frames
+from std import scheduler
 from std import sv39
 
 # Return the validated ELF plan, first RW PTE and the physical ranges.
@@ -86,9 +87,7 @@ function dispatch(slot: UInt[64], ready: UInt[64], last: UInt[64], total: UInt[6
         cursor = last + 1
     if active == full or cursor == total:
         return (active, cursor, 0, 0)
-    var candidate = slot
-    while ((active >> candidate) & 1) != 0:
-        candidate += 1
-        if candidate == slots:
-            candidate = 0
+    val candidate = scheduler.free_slot(active, slots, slot).value_or(slots)
+    if candidate == slots:
+        return (256, 0, 0, 0)
     return (active, cursor, candidate, cursor + 1)

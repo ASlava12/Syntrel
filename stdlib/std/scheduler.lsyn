@@ -32,3 +32,23 @@ public function split_range(count: UInt[64], workers: UInt[64], worker: UInt[64]
         return Some((low, low + width + 1))
     low += extra
     return Some((low, low + width))
+
+# Prefer a just-released slot, then scan forward with wraparound. Reject
+# bits outside the declared pool. The caller synchronizes the reservation.
+public function free_slot(busy: UInt[64], slots: UInt[64], preferred: UInt[64]) -> Option[UInt[64]]:
+    effects []
+    if slots > 64 or preferred >= slots:
+        return None
+    if slots < 64:
+        if (busy >> slots) != 0:
+            return None
+    var slot = preferred
+    var remaining = slots
+    while remaining > 0:
+        if ((busy >> slot) & 1) == 0:
+            return Some(slot)
+        slot += 1
+        if slot == slots:
+            slot = 0
+        remaining -= 1
+    return None

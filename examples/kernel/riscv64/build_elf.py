@@ -93,7 +93,7 @@ if __name__ == "__main__":
     parser.add_argument("--slots", type=int, choices=range(2, 9), default=2,
                         help="maximum number of runnable programs (default: 2)")
     parser.add_argument("--smp", action="store_true",
-                        help="run one ELF per hart in waves (QEMU -smp must match --slots, implies --results)")
+                        help="refill free harts from the ELF queue (QEMU -smp must match --slots, implies --results)")
     parser.add_argument("--results", action="store_true", help="print one record per image after the summary")
     parser.add_argument("--cli", default="syntrel")
     args = parser.parse_args()

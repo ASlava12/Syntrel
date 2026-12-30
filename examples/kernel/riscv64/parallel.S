@@ -20,6 +20,9 @@ initialized: .dword 0
 .section .bss,"aw",@nobits
 .balign 64
 arrived: .zero 8
+.ifdef SMP_ELF
+published: .zero HARTS * 8
+.else
 issued: .zero 8
 done: .zero HARTS * 8
 .balign 64
@@ -27,6 +30,7 @@ done: .zero HARTS * 8
 report_args: .zero 24
 results: .zero 8 * RESULT_BYTES
 numbered: .zero 1
+.endif
 .balign 64
 worker_stacks: .zero HARTS * STACK_SIZE
 worker_stacks_end:
@@ -71,9 +75,13 @@ wait_init:
     add s1, s1, s0
     sd s1, 0(s2)
     li s4, 0                 # last job taken by this hart
+    .ifdef SMP_ELF
+    la s7, published
+    .else
     la s5, issued
     la s6, report_args
     la s7, done
+    .endif
     slli t0, s0, 3
     add s7, s7, t0
 
@@ -95,15 +103,13 @@ wait_all:
     j finish
 run:
     fence r, rw
+    .ifdef SMP_ELF
+    j schedule_elf
+    .else
     bnez s0, wait_job
 dispatch:
     # Hart zero is the sole publisher. No slot can be reused until report
     # has validated the previous job and finished reading every result.
-    .ifdef SMP_ELF
-    call prepare_wave
-    beqz t0, success
-    li t1, 0
-    .else
     .ifdef BATCH
     sd s4, 0(sp)
     mv a0, sp
@@ -128,7 +134,6 @@ dispatch:
     bnez s4, success
     li t0, 1
     li t1, ITEMS
-    .endif
     .endif
     addi t2, s4, 1
     bne t0, t2, invalid_job
@@ -214,7 +219,6 @@ joined:
     addi t1, t1, -1
     bnez t1, join
     fence r, rw
-    .ifndef SMP_ELF
     la a0, report_args
     li a1, NUMBERED_OFFSET + 1
     mv a2, sp
@@ -230,7 +234,6 @@ joined:
     bne t0, s1, corrupt
     lbu t0, 0(sp)
     beqz t0, corrupt
-    .endif
     j dispatch
 success:
     li t0, -1
@@ -238,6 +241,7 @@ success:
     sd t0, 0(s5)
     li t0, 0x5555
     j finish
+    .endif
 invalid_job:
     li t0, 0x73333
     j finish

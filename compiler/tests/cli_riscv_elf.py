@@ -647,7 +647,7 @@ first_root:""")
 
     # Use the same binaries and FIFO in the parallel loader. Records are
     # ordered by PID even when console bytes arrive in a different order.
-    def wave_boot(harts, records, markers=b"", status=0):
+    def smp_boot(harts, records, markers=b"", status=0):
         result = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", str(harts),
                                  "-m", "128M", "-bios", "none", "-display", "none",
                                  "-monitor", "none", "-serial", "stdio", "-nic", "none",
@@ -658,15 +658,19 @@ first_root:""")
         for pid, (row, record) in enumerate(zip(rows, records), 1):
             tag, ident, slot, kind, value, switches = row.split()
             assert tag == b"P" and int(ident, 16) == pid and int(switches, 16) == 0, row
-            assert (int(slot, 16), kind, int(value, 16)) == record, row
+            expected_slot, expected_kind, expected_value = record
+            assert 0 <= int(slot, 16) < harts, row
+            if expected_slot is not None:
+                assert int(slot, 16) == expected_slot, row
+            assert (kind, int(value, 16)) == (expected_kind, expected_value), row
 
     subprocess.run([sys.executable, "-B", src / "build_elf.py", out, "--cli", sys.argv[1],
                     "--smp", "--next", src / "squares.lsyn", "--next", src / "sum.lsyn",
                     "--next", src / "identity.lsyn"], check=True)
-    wave_boot(2, [(0, b"E", total), (1, b"E", squares), (0, b"E", squares),
-                  (1, b"E", total), (0, b"E", 5)], b"SSQQ")
+    smp_boot(2, [(0, b"E", total), (1, b"E", squares), (None, b"E", squares),
+                 (None, b"E", total), (None, b"E", 5)], b"SSQQ")
 
-    def waves(slots, *images):
+    def smp_images(slots, *images):
         first.write_bytes(images[0])
         second.write_bytes(images[1])
         for i, image in enumerate(images[2:]):
@@ -676,14 +680,19 @@ first_root:""")
 
     hung = variant("hung", start.replace("_user:", "_user: j ."))
     guard = variant("guard", start.replace("_user:", "_user: sd zero, 0(sp)"))
-    waves(2, crashed, two, new, guard, one[:32], identity, hung, legacy)
-    wave_boot(2, [(0, b"F", 2), (1, b"E", squares), (0, b"E", total), (1, b"F", 15),
-                  (0, b"R", 13), (0, b"E", 6), (1, b"F", 258), (0, b"E", total)], b"QSS", 16)
+    smp_images(2, crashed, two, new, guard, one[:32], identity, hung, legacy)
+    smp_boot(2, [(0, b"F", 2), (1, b"E", squares), (None, b"E", total), (None, b"F", 15),
+                 (None, b"R", 13), (None, b"E", 6), (None, b"F", 258), (None, b"E", total)], b"QSS", 16)
 
-    for width in range(3, 9):
-        # The final partial wave must not restart any idle hart's old ELF.
-        waves(width, *([identity] * (width + 1)))
-        wave_boot(width, [(i % width, b"E", i + 1) for i in range(width + 1)])
+    # A full-pool ELF forces the next PID to wait, then a different hart
+    # must wake up after the pages return. No PID may be consumed on retry.
+    smp_images(2, full, two, identity)
+    smp_boot(2, [(0, b"E", total), (0, b"E", squares), (1, b"E", 3)], b"SQ")
+
+    for width in range(2, 9):
+        count = width * 3 + 1
+        smp_images(width, *([identity] * count))
+        smp_boot(width, [(i if i < width else None, b"E", i + 1) for i in range(count)])
 
     # Every hart must reach its second getpid with a private marker at
     # identical RW and stack addresses, before any of them may return.
@@ -705,7 +714,7 @@ first_root:""")
     ecall
 bad_tag:
     unimp"""))
-    waves(8, *([tagged] * 8))
+    smp_images(8, *([tagged] * 8))
     instrument = (src / "smp.S").read_text().replace("    call syscall_return", """
     ld t1, 72(sp)
     beqz t1, first_pid
@@ -724,9 +733,51 @@ wait_peers:
 first_pid:
     call syscall_return""")
     instrument += '\n.section .bss\n.balign 8\nconcurrent: .zero 8\n'
-    subprocess.run(["llvm-mc", "-I", src, "-triple=riscv64-unknown-none-elf",
-                    "-mattr=+m,+a,+c,+zicsr,+zifencei", "-filetype=obj", "-o", "probe.o"],
-                   input=instrument.encode(), cwd=out, check=True)
-    objects = [fn + ".o" for group in build_elf.SMP_KERNEL.values() for fn in group]
-    build_elf.link(out, "virt.ld", ["probe.o", *objects, "tick.o", "process_row.o"], "kernel.elf")
-    wave_boot(8, [(i, b"E", i + 1) for i in range(8)])
+    def link_probe(instrument):
+        subprocess.run(["llvm-mc", "-I", src, "-triple=riscv64-unknown-none-elf",
+                        "-mattr=+m,+a,+c,+zicsr,+zifencei", "-filetype=obj", "-o", "probe.o"],
+                       input=instrument.encode(), cwd=out, check=True)
+        objects = [fn + ".o" for group in build_elf.SMP_KERNEL.values() for fn in group]
+        build_elf.link(out, "virt.ld", ["probe.o", *objects, "tick.o", "process_row.o"], "kernel.elf")
+
+    link_probe(instrument)
+    smp_boot(8, [(i, b"E", i + 1) for i in range(8)])
+
+    # Keep one process alive with its stack and RW tags until PID 5 has
+    # run on the other hart. A batch barrier would deadlock this test.
+    # Require progress in both directions, including while hart zero waits.
+    for slow in (0, 1):
+        fast = 1 - slow
+        smp_images(2, tagged, tagged, crashed, one[:32], tagged)
+        instrument = (src / "smp.S").read_text().replace("    call syscall_return", f"""
+    ld t1, 72(sp)
+    beqz t1, first_pid
+    la t1, phase
+    li t2, {slow + 1}
+    beq t0, t2, hold_peer
+    li t2, 5
+    beq t0, t2, replacement
+wait_hold:
+    ld t3, 0(t1)
+    beqz t3, wait_hold
+    j first_pid
+hold_peer:
+    li t2, 1
+    fence rw, w
+    sd t2, 0(t1)
+    li t2, 2
+wait_replacement:
+    ld t3, 0(t1)
+    bne t3, t2, wait_replacement
+    fence r, rw
+    j first_pid
+replacement:
+    li t2, 2
+    fence rw, w
+    sd t2, 0(t1)
+first_pid:
+    call syscall_return""")
+        instrument += '\n.section .bss\n.balign 8\nphase: .zero 8\n'
+        link_probe(instrument)
+        smp_boot(2, [(0, b"E", 1), (1, b"E", 2), (fast, b"F", 2),
+                     (fast, b"R", 13), (fast, b"E", 5)], status=16)

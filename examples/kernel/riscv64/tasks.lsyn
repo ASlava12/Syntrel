@@ -98,7 +98,7 @@ function process_row(pid: UInt[64], outcome: UInt[64], slot: UInt[64], value: UI
         return false
     return riscv_virt.put_byte(10)
 
-# Workers never migrate or switch programs within a wave. Separate the
+# A PID runs on one hart until exit. Separate the
 # interleaved user console from ordered records and retain any failed PID.
 function parallel_row(pid: UInt[64], outcome: UInt[64], slot: UInt[64], value: UInt[64], switches: UInt[64]) -> UInt[8]:
     effects [io]

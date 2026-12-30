@@ -1,5 +1,5 @@
-# A wave contains up to one independent user ELF per hart. Only hart zero
-# touches the allocator, before release and after acquiring all completions.
+# Each hart owns one execution slot. Only the ticket holder uses the
+# bootstrap stack, changes the FIFO or allocates and releases physical pages.
 .set SMP_ELF, 1
 .include "elf.S"
 .include "continuation.inc"
@@ -7,74 +7,103 @@
 .section .bss
 .balign 8
 state: .zero 16
-batch_failed: .zero 8
+queue_failed: .zero 8
 uart_lock: .zero 8
+.balign 64
+next_ticket: .zero 8
+serving: .zero 8
 
 .section .text.start,"ax"
-prepare_wave:
+schedule_elf:
+    beqz s0, enter_dispatch
+wait_pid:
+    # s7 points to the last published PID for this slot. PIDs never wrap
+    # or repeat in the embedded queue, including after rejected images.
+    ld t0, 0(s7)
+    beq t0, s4, wait_pid
+    bltu t0, s4, invalid_job
+    li t1, IMAGE_COUNT
+    bgtu t0, t1, invalid_job
+    fence r, rw
+    la t1, active_processes
+    slli t2, s0, 4
+    add t1, t1, t2
+    ld t1, 0(t1)
+    bne t1, t0, invalid_job
+    mv s4, t0
+    call run_isolated
+    bne sp, s3, corrupt
+    ld t0, 0(s2)
+    bne t0, s1, corrupt
+
+enter_dispatch:
+    # User access has already been revoked locally. Wait on the private
+    # stack, keeping the shared stack exclusive through the last load.
     save_worker
+    la t0, next_ticket
+    li t1, 1
+    amoadd.d t2, t1, (t0)
+    la t0, serving
+wait_ticket:
+    ld t1, 0(t0)
+    bne t1, t2, wait_ticket
+    fence r, rw
+    mv t0, sp
     la sp, stack_top
     addi sp, sp, -16
-    sd s4, 8(sp)
-    li s0, 0
-retire_next:
+    sd t0, 0(sp)
+    bnez s4, retire_local
+    # Only hart zero enters before completing a PID.
+    li s6, 1
+    li s10, 0
+    j dispatch_next
+retire_local:
     la s7, active_processes
     slli t0, s0, 4
     add s7, s7, t0
     ld t0, 0(s7)
-    beqz t0, retired
+    bne t0, s4, corrupt
     sd zero, 0(s7)
     li a0, 1
     call dispatch_event
     call release_slot
-retired:
-    addi s0, s0, 1
-    li t0, HARTS
-    bltu s0, t0, retire_next
-    la t0, state
-    ld t0, 8(t0)
-    bnez t0, corrupt
-    la t0, last_pid
-    ld s6, 0(t0)
-    li t0, IMAGE_COUNT
-    beq s6, t0, drained
-    addi s6, s6, 1
-    li s10, 0
     j dispatch_next
+
 slot_idle:
+    # The dispatcher may have stopped on a temporary shortage of pages.
+    # An active peer will retry the same FIFO head when it exits.
     la t0, state
     ld t0, 8(t0)
     beqz t0, drained
-    ld t0, 8(sp)
-    addi t0, t0, 1
-    j wave_ready
-drained:
-    fence iorw, iorw
-    call print_results
-    la t0, batch_failed
-    ld t0, 0(t0)
-    beqz t0, 1f
-    li t0, 0x103333
-    j finish
-1:
-    li t0, 0
-wave_ready:
-    la sp, worker_stacks
-    li t1, STACK_SIZE - 48 - 128
-    add sp, sp, t1
+    ld sp, 0(sp)
     load_worker sp
     addi sp, sp, 128
-    ret
+    la t0, serving
+    ld t1, 0(t0)
+    addi t1, t1, 1
+    fence rw, w
+    sd t1, 0(t0)
+    j wait_pid
+drained:
+    la t0, last_pid
+    ld t0, 0(t0)
+    li t1, IMAGE_COUNT
+    bne t0, t1, corrupt
+    fence iorw, iorw
+    call print_results
+    la t0, queue_failed
+    ld t0, 0(t0)
+    bnez t0, failed_queue
+    li t0, 0x5555
+    j finish
+failed_queue:
+    li t0, 0x103333
+    j finish
 
 run_isolated:
-    la t0, active_processes
-    slli t1, s0, 4
-    add t0, t0, t1
-    ld t0, 0(t0)
-    beqz t0, idle_hart
     save_worker
     csrw mcounteren, zero
-    # Code was copied by another hart. The acquire in wait_job orders
+    # Code was copied by another hart. The acquire in wait_pid orders
     # data reads, but each executing hart must synchronize fetch locally.
     fence.i
     call install_access
@@ -94,8 +123,6 @@ run_isolated:
     li x\n, 0
     .endr
     mret
-idle_hart:
-    ret
 
 elf_syscall:
     li t1, 8
@@ -159,7 +186,7 @@ user_exit:
     ld a1, 40(sp)
     addi a1, a1, 1
     ld a2, 32(sp)
-    li a3, 0                    # no process switches within a wave
+    li a3, 0                    # no migration or preemptive switching
     call store_record
     ld ra, 64(sp)
     addi sp, sp, 192

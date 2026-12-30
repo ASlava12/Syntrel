@@ -336,7 +336,7 @@ retire_program:
     bnez t0, protection_failed
     csrw mscratch, zero
 .else
-# Coordinator owns all slots again after acquiring every completion.
+# The retiring hart holds the allocator lock. Other slots may be running.
 release_slot:
     addi sp, sp, -16
     sd ra, 0(sp)
@@ -466,6 +466,18 @@ publish_image:
     .endif
     li a0, 0
     call dispatch_event
+    .ifdef SMP_ELF
+    # Publish only after validation, mapping and the ready-mask update.
+    # The target hart executes fence.i after acquiring this fresh PID.
+    la t0, published
+    slli t1, s0, 3
+    add t0, t0, t1
+    ld t1, 0(s7)
+    ld t2, 0(t0)
+    bleu t1, t2, invalid_job
+    fence rw, w
+    sd t1, 0(t0)
+    .endif
     j dispatch_next
 
 # Preserve event in a0 and retiring slot in s0 through cleanup.
@@ -581,7 +593,7 @@ report_next:
     .ifdef SMP_ELF
     li t1, 1
     beq t0, t1, 1f
-    la t1, batch_failed
+    la t1, queue_failed
     sd t0, 0(t1)
 1:
     .endif
