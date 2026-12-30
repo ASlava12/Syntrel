@@ -17,22 +17,69 @@ def measure(cli, source, repeats, count):
                           capture_output=True, text=True, timeout=120, check=True)
     elapsed = time.monotonic() - start
     rows = [tuple(map(int, row.groups())) for row in CHECK.finditer(proc.stdout)]
+    return elapsed, check_rows(cli, rows, repeats, count, proc.stderr)
+
+
+def check_rows(cli, rows, repeats, count, stderr=""):
     if (len(rows) != repeats + 1 or rows[0][:3] != (count, 0, count)
             or len(set(rows[1:])) != 1 or rows[-1][0] != count or sum(rows[-1][1:3]) != count):
-        raise RuntimeError(f"Unexpected session results for {cli}: {rows[:3]} {proc.stderr[:500]}")
-    return elapsed, rows[-1]
+        raise RuntimeError(f"Unexpected session results for {cli}: {rows[:3]} {stderr[:500]}")
+    return rows[-1]
+
+
+def measure_cycle(cli, source, repeats, count):
+    handlers = count - 1
+    bodies = []
+    for i in range(handlers):
+        name = f"handler{(i + 1) % handlers}"
+        bodies.append(f"function handler{i}(n: Int) -> Int:\n")
+        if not i:
+            bodies.append("    if n == 0:\n        return leaf(n)\n")
+        bodies.append(f"    val calls = Array({name}, {name})\n    return calls[0](n - 1)\n")
+    versions = [f"function leaf(n: Int) -> Int:\n    return Shared(n + {n}).get()\n" +
+                "".join(bodies) for n in (1, 2)]
+    source.write_text(versions[0])
+    rows = []
+    start = time.monotonic()
+    with subprocess.Popen([cli, "check", "--session", source], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                          stderr=subprocess.STDOUT, text=True) as proc:
+        for i in range(repeats + 1):
+            if i:
+                source.write_text(versions[i % 2])
+            proc.stdin.write(("\n" if i else "") + ":resources\n")
+            proc.stdin.flush()
+            for line in proc.stdout:
+                if line.startswith("{"):
+                    status = json.loads(line)
+                    if not status["ok"] or status["requests"] != i + 1:
+                        raise RuntimeError(f"Unexpected session status: {status}")
+                    break
+                match = CHECK.fullmatch(line.strip())
+                if match:
+                    rows.append(tuple(map(int, match.groups())))
+            else:
+                raise RuntimeError(f"{cli} stopped at edit {i}")
+        proc.stdin.write(":quit\n")
+        proc.stdin.flush()
+        if proc.wait(timeout=10):
+            raise RuntimeError(f"{cli} failed to finish the session")
+    elapsed = time.monotonic() - start
+    return elapsed, check_rows(cli, rows, repeats, count)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True)
     parser.add_argument("--baseline")
+    parser.add_argument("--cycle-edits", action="store_true",
+                        help="edit a leaf called by a recursive ring of handlers")
     parser.add_argument("--handlers", type=int, default=100)
     parser.add_argument("--repeats", type=int, default=100)
     parser.add_argument("--rounds", type=int, default=4)
     args = parser.parse_args()
     if min(args.handlers, args.repeats, args.rounds) < 1:
         parser.error("handlers, repeats and rounds must be positive")
+    run = measure_cycle if args.cycle_edits else measure
     commands = {"current": args.cli}
     if args.baseline:
         commands = {"baseline": args.baseline, **commands}
@@ -40,18 +87,21 @@ def main():
     observations = {}
     with tempfile.TemporaryDirectory() as work:
         source = Path(work) / "tables.lsyn"
-        source.write_text("function leaf(n: Int) -> Int:\n    return Shared(n).get()\n" + "".join(
-            f"function handler{i}(n: Int) -> Int:\n    val calls = Array(leaf, leaf)\n    return calls[0](n)\n"
-            for i in range(args.handlers)))
+        if not args.cycle_edits:
+            source.write_text("function leaf(n: Int) -> Int:\n    return Shared(n).get()\n" + "".join(
+                f"function handler{i}(n: Int) -> Int:\n    val calls = Array(leaf, leaf)\n    return calls[0](n)\n"
+                for i in range(args.handlers)))
         for cli in commands.values():
-            measure(cli, source, 3, args.handlers + 1)
+            run(cli, source, 3, args.handlers + 1)
         for i in range(args.rounds):
             for key in (reversed(commands) if i % 2 else commands):
-                elapsed, row = measure(commands[key], source, args.repeats, args.handlers + 1)
+                elapsed, row = run(commands[key], source, args.repeats, args.handlers + 1)
                 if observations.setdefault(key, row) != row:
                     raise RuntimeError(f"Inconsistent cache statistics for {key}")
                 samples[key].append(elapsed)
     report = {"handlers": args.handlers, "repeats": args.repeats, "rounds": args.rounds}
+    if args.cycle_edits:
+        report["cycle_edits"] = True
     for key, times in samples.items():
         _, reused, checked, cache_bytes = observations[key]
         report[key] = dict(reused=reused, checked=checked, cache_bytes=cache_bytes,

@@ -1711,7 +1711,17 @@ function other() -> Int:
     auto warm=session.compile(program);
     check(!warm.report.misses && warm.report.hits==5 && session.cache_bytes()==bytes &&
         warm.module.get()==initial.module.get(),"nonempty recursive and generic bounds reuse");
-    auto pure=frontend::parse("function leaf(n: Int) -> Int:\n    return n\n","pure.lsyn");
+    auto edited=frontend::parse("function leaf(n: Int) -> Int:\n    return Shared(n + 1).get()\n","edited.lsyn");
+    std::swap(program.functions.front().body,edited.functions.front().body);
+    auto same=session.compile(program);
+    check(same.report.hits==4 && same.report.misses==1 && same.module.get()==hir::compile(program).get() &&
+        interpret(same.module,"a",{Value::big_integer(llvm::APInt(8,4))}).str()=="1",
+        "current identity source validates both sides of callback cycle");
+    std::swap(program.functions.front().body,edited.functions.front().body);
+    auto pure=frontend::parse(R"LANG(function leaf(n: Int) -> Int:
+    val unused: (Int) -> Int effects [identity] = independent::[Int]
+    return n
+)LANG","pure.lsyn");
     std::swap(program.functions.front().body,pure.functions.front().body);
     auto reduced=session.compile(program);
     check(!reduced.module.function("a").inferred_effects && !reduced.module.function("b").inferred_effects &&
@@ -1726,6 +1736,20 @@ function other() -> Int:
     check(session.compile(program).module.get()==initial.module.get(),"partial callback eviction preserves effects");
     session.clear_cache();
     check(session.compile(program).module.get()==initial.module.get(),"cold callback replay after reset");
+
+    // Every bit needs its own source. Keeping identity must not allow
+    // the cycle to retain io after the last write disappears.
+    auto both=frontend::parse(R"LANG(function leaf(n: Int) -> Int:
+    ignore stdout.write_line("before")
+    return Shared(n).get()
+)LANG","both.lsyn");
+    std::swap(program.functions.front().body,both.functions.front().body);
+    auto combined=session.compile(program);
+    check(combined.module.function("a").inferred_effects==(effect_identity|effect_io) &&
+        combined.module.get()==hir::compile(program).get(),"new ambient bit reaches callback cycle");
+    std::swap(program.functions.front().body,both.functions.front().body);
+    auto narrowed=session.compile(program);
+    check(narrowed.module.get()==initial.module.get(),"removing one ambient bit from a cycle preserves the other");
 }
 
 void callable_queries() {

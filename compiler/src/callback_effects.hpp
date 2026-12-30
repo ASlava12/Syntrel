@@ -5,6 +5,9 @@
 namespace lang::detail {
 using CallbackBounds=std::map<std::string,EffectMask>;
 
+// A lower bound only. Never use these masks to authorize a call.
+std::vector<EffectMask> grounded_effects(const Module& module);
+
 // Raw MIR clients still receive a diagnostic. Only source compilation can
 // rebuild the affected callable types and submit them for full verification.
 struct RefineCallbacks : Diagnostic {

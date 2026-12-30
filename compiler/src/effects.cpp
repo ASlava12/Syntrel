@@ -22,6 +22,15 @@ EffectMask first_effect(EffectMask mask) {
     for (auto [name,bit]:vocabulary) if (mask&bit) return bit;
     return 0;
 }
+EffectMask intrinsic_effects(Op op) {
+    if (op==Op::TaskGroup) return effect_suspend;
+    if (op==Op::ReadGroup) return effect_io|effect_suspend;
+    if (op==Op::SharedCreate) return effect_identity;
+    if (atomic_arity(op) || is_virt_io(op) || op==Op::Tcp || op==Op::TcpClient ||
+        is_console_write(op) || is_stream(op) || is_file_read(op) || is_file_write(op) ||
+        op==Op::ProcessCapture || op==Op::ProcessPipeline) return effect_io;
+    return 0;
+}
 struct Cause {
     const Span* span;
     std::optional<std::size_t> callee;
@@ -46,6 +55,59 @@ std::string effects_str(EffectMask mask) {
     }
     return out+"]";
 }
+// Prove the continued presence of ambient bits without trusting any
+// cached callable type. Only actual operations seed this worklist.
+// Unsupported producers give no evidence and force normal inference
+// whenever a cached bit cannot be justified.
+std::vector<EffectMask> detail::grounded_effects(const Module& module) {
+    const auto& functions=module.functions;
+    std::unordered_map<std::string_view,std::size_t> ids;
+    for (std::size_t i=0;i<functions.size();++i) ids.emplace(functions[i].name,i);
+    std::vector<std::vector<std::size_t>> callers(functions.size());
+    std::vector<EffectMask> masks(functions.size());
+    std::vector<std::size_t> pending;
+    for (std::size_t i=0;i<functions.size();++i) {
+        auto call=[&](std::string_view name) {
+            if (auto found=ids.find(name);found!=ids.end()) callers[found->second].push_back(i);
+        };
+        std::unordered_map<Reg,const Instruction*> producers;
+        std::vector<Reg> invoked;
+        for (const auto& block:functions[i].blocks) for (const auto& inst:block.instructions) {
+            masks[i]|=intrinsic_effects(inst.op);
+            for (const auto& task:inst.task_callees) call(task);
+            if (inst.op==Op::Call) call(inst.callee);
+            if (inst.op==Op::CallIndirect) invoked.push_back(inst.operands.at(0));
+            if (inst.result.type.is_callable() || inst.result.type.is_array() || inst.result.type.is_list())
+                producers.emplace(inst.result.id,&inst);
+        }
+        // Walk backwards only from invocations. Merely storing an
+        // effectful reference in a table grants no evidence of a call.
+        while (!invoked.empty()) {
+            auto entry=producers.extract(invoked.back());
+            invoked.pop_back();
+            if (entry.empty()) continue;
+            const auto& inst=*entry.mapped();
+            if (inst.op==Op::FunctionRef) call(inst.callee);
+            else if (inst.op==Op::FunctionWiden || inst.op==Op::Index || inst.op==Op::ArrayFill)
+                invoked.push_back(inst.operands.at(0));
+            else if ((inst.op==Op::Array || inst.op==Op::List) && !inst.index)
+                // Even a constant index calls through the common element
+                // contract, which must cover every explicit operand.
+                invoked.insert(invoked.end(),inst.operands.begin(),inst.operands.end());
+        }
+        if (masks[i]) pending.push_back(i);
+    }
+    while (!pending.empty()) {
+        auto target=pending.back();
+        pending.pop_back();
+        for (auto caller:callers[target]) if (masks[target]&~masks[caller]) {
+            masks[caller]|=masks[target];
+            pending.push_back(caller);
+        }
+    }
+    return masks;
+}
+
 // Run after ordinary MIR verification. The graph is re-built for every
 // module (including cache hits); cached summaries are never trusted.
 // One event per ambient bit per function, one traversal per reverse edge
@@ -103,13 +165,9 @@ void verify_effects(Module& module,std::size_t work_limit) {
             for (const auto& inst:block.instructions) {
                 tick(inst.span);
                 register_callable(inst.result);
-                if (inst.op==Op::TaskGroup) add(i,effect_suspend,{&inst.span,{},false});
-                if (inst.op==Op::ReadGroup) {
-                    add(i,effect_io,{&inst.span,{},false});
-                    add(i,effect_suspend,{&inst.span,{},false});
-                }
-                if (atomic_arity(inst.op) || is_virt_io(inst.op) || inst.op==Op::Tcp || inst.op==Op::TcpClient || is_console_write(inst.op) || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op) || inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline) add(i,effect_io,{&inst.span,{},false});
-                if (inst.op==Op::SharedCreate) add(i,effect_identity,{&inst.span,{},false});
+                if (auto mask=intrinsic_effects(inst.op))
+                    for (auto [name,bit]:vocabulary) if (mask&bit)
+                        add(i,bit,{&inst.span,{},false});
                 if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) references.push_back({find(inst.callee,inst.span),&inst});
                 // Propagate along directly invoked function references in
                 // the same worklist as ordinary calls. Taking a reference

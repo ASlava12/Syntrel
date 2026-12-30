@@ -82,9 +82,9 @@ struct CallbackReplay {
 };
 
 // Propagate two facts over restored MIR, including lifted bodies and
-// specializations. A dirty target can prove its old bound after verification
-// unless it depends on borrowed evidence: a cycle could justify its own
-// stale permission after the only effectful leaf disappeared.
+// specializations. If a changed target depends on borrowed evidence,
+// first prove every cached bit from operations in the current bodies.
+// Otherwise a cycle could justify its own stale permissions.
 CallbackReplay replay_bounds(const Module& module,const std::vector<bool>& reused) {
     CallbackReplay replay;
     for (std::size_t i=0;i<module.functions.size();++i) if (reused[i])
@@ -128,11 +128,18 @@ CallbackReplay replay_bounds(const Module& module,const std::vector<bool>& reuse
         for (auto caller:nodes[i].callers) mark(caller,nodes[i].flags);
     }
     bool stale=false;
+    std::vector<EffectMask> grounded;
     for (auto it=replay.stable.begin();it!=replay.stable.end();) {
         auto found=ids.find(it->first);
         if (found!=ids.end() && !(nodes[found->second].flags&dirty)) {++it;continue;}
-        if (found==ids.end() || (nodes[found->second].flags&borrowed)) stale=true;
-        else replay.check.insert(*it);
+        if (found==ids.end()) stale=true;
+        else {
+            if (nodes[found->second].flags&borrowed) {
+                if (grounded.empty()) grounded=detail::grounded_effects(module);
+                if (it->second&~grounded[found->second]) stale=true;
+            }
+            replay.check.insert(*it);
+        }
         it=replay.stable.erase(it);
     }
     if (stale) throw StaleCallbacks{std::move(replay.stable)};
