@@ -255,8 +255,8 @@ class QueryKeyWriter {
         fields(name,site);
     }
     void write(const EffectRequirement& requirement) {
-        const auto& [name,upper,site]=requirement;
-        fields(name,upper,site);
+        const auto& [name,upper,site,infer]=requirement;
+        fields(name,upper,site,infer);
     }
     void encode(const Function& fn,std::vector<const Instruction*>* orders) {
         order_sites_=orders;

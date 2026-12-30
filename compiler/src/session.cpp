@@ -1,3 +1,4 @@
+#include "callback_effects.hpp"
 #include "return_inference.hpp"
 #include "lang/session.hpp"
 #include "mir_charge.hpp"
@@ -113,27 +114,44 @@ Compilation CompilerSession::compile(const std::vector<hir::Definition>& definit
         hir::Program program; program.functions=definitions;
         return compile(program);
     }
-    auto signatures=hir::collect_signatures(definitions,limits_.semantic);
-    return compile_resolved({definitions,std::move(signatures)});
+    return detail::infer_callbacks([&](const auto& bounds) {
+        hir::PreparedProgram ready{definitions,hir::collect_signatures(definitions,limits_.semantic)};
+        ready.callback_bounds=bounds;
+        return compile_resolved(std::move(ready));
+    });
 }
 Compilation CompilerSession::compile(const hir::Program& program,std::span<const hir::Parameter> retained,
                                      PrimitiveReceivers* receivers,hir::ReplTypes* repl) {
-    auto ready=hir::prepare(program,limits_.semantic,retained,repl);
-    if (!receivers) return compile_resolved(std::move(ready));
-    PrimitiveReceivers owners;
-    auto record=[&](const hir::Definition& def) {
-        if (def.receiver && hir::local_extension_target(def.parameters.front().type))
-            owners.emplace(std::pair{def.span.file,def.span.begin},def.parameters.front().type);
-    };
-    for (const auto& def:ready.functions) record(def);
-    for (const auto& [_,def]:ready.templates) record(def);
-    auto compiled=compile_resolved(std::move(ready));
-    *receivers=std::move(owners);
-    return compiled;
+    return detail::infer_callbacks([&](const auto& bounds) {
+        auto ready=hir::prepare(program,limits_.semantic,retained,repl);
+        ready.callback_bounds=bounds;
+        if (!receivers) return compile_resolved(std::move(ready));
+        PrimitiveReceivers owners;
+        auto record=[&](const hir::Definition& def) {
+            if (def.receiver && hir::local_extension_target(def.parameters.front().type))
+                owners.emplace(std::pair{def.span.file,def.span.begin},def.parameters.front().type);
+        };
+        for (const auto& def:ready.functions) record(def);
+        for (const auto& [_,def]:ready.templates) record(def);
+        auto compiled=compile_resolved(std::move(ready));
+        *receivers=std::move(owners);
+        return compiled;
+    });
 }
 Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
     const auto& definitions=ready.functions;
     const auto& signatures=ready.signatures;
+    // Rebuild a caller if its contextual type changed, including when a
+    // body edit removed an effect and the first pass starts from zero.
+    auto changed_callback=[&](const auto& entry)->std::string {
+        for (const auto& fn:entry.functions) for (const auto& ref:fn.reference_effects) {
+            if (!ref.infer_callback) continue;
+            auto known=ready.callback_bounds.find(ref.function);
+            auto mask=known==ready.callback_bounds.end()?0:known->second;
+            if ((ref.upper&effect_ambient)!=mask) return ref.function;
+        }
+        return {};
+    };
     QueryReport report;
     Module module;
     std::vector<hir::Local> cell_bindings;
@@ -348,7 +366,7 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
         auto found=index_.find(def.name);
         if (!enabled || def.cell_mutability || found==index_.end()) return nullptr;
         const auto& old=*found->second;
-        if (old.scoped!=scoped || !detail::QueryKeyWriter::matches(old.source,def,&encodings) ||
+        if (old.scoped!=scoped || !changed_callback(old).empty() || !detail::QueryKeyWriter::matches(old.source,def,&encodings) ||
             !changed_lookup(old.name_lookups,ready.namespaces.get()).empty()) return nullptr;
         auto dependency=changed_dependency(old.dependencies,signatures);
         auto shift_request=[&](hir::SpecializationRequest& request) {
@@ -399,7 +417,8 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
             else if (event.dependency=changed_lookup(old->name_lookups,ready.namespaces.get());!event.dependency.empty())
                 event.reason=QueryReason::NameResolutionChanged;
             else {
-                event.dependency=changed_dependency(old->dependencies,signatures);
+                event.dependency=changed_callback(*old);
+                if (event.dependency.empty()) event.dependency=changed_dependency(old->dependencies,signatures);
                 if (event.dependency.empty()) {
                     auto offset=module.functions.size();
                     module.functions.insert(module.functions.end(),old->functions.begin(),old->functions.end());

@@ -3305,9 +3305,8 @@ function result(x: Int) -> Result[Int, Bool]:
     return Ok(x)
 )LANG");
     for (const auto& [code,body]:std::vector<std::pair<std::string,std::string>>{
-        {"E_EFFECT","    val callback = impure\n"},
-        {"E_EFFECT","    val callbacks = Array(inferred, impure)\n"},
-        {"E_EFFECT","    return\n    val callback = impure\n"},
+        {"E_EFFECT","    val callbacks: Array[(Int) -> Int effects [], 2] = Array(inferred, impure)\n"},
+        {"E_EFFECT","    return\n    val callback: (Int) -> Int effects [] = impure\n"},
         {"E_EFFECT","    val callback: (Int) -> Int effects [] = impure\n"},
         {"E_EFFECT","    val callback: (Int) -> Int effects [] = explicit_impure\n"},
         {"E_INFER","    val callback: (Int) -> Int = pure\n"},
@@ -3358,16 +3357,63 @@ function published() -> Int:
         "context-free named callbacks and local inout");
     check(minimal.function("published").inferred_effects==effect_identity,
         "named callback retains its published upper bound");
-    rejects("E_EFFECT",[&]{compile(pure+R"LANG(function indirect(x: Int) -> Int:
-    return impure(x)
-function main():
+    auto automatic=compile(pure+R"LANG(function indirect(x: Int) -> Int:
+    val f = impure
+    return f(x)
+function main() -> Int:
     val callback = indirect
-)LANG");});
-    rejects("E_EFFECT",[&]{compile(pure+R"LANG(function bad(inout x: Int):
+    return callback(7)
+function untouched():
+    effects []
+    val callback = impure
+function unreachable():
+    return
+    val callback = impure
+function bump_shared(inout x: Int):
     x = impure(x)
-function main():
-    val callback = bad
+function change() -> Int:
+    val callback = bump_shared
+    var x = 8
+    callback(inout x)
+    return x
+function mixed() -> Int:
+    val forward = Array(inferred, impure)
+    val reverse = [impure, inferred]
+    return forward[1](3) + reverse[0](4)
+function recur(x: Int) -> Int:
+    if x == 0:
+        return impure(x)
+    return recur(x - 1)
+function recursive() -> Int:
+    val callback = recur
+    return callback(3)
+)LANG");
+    for (auto name:{"main","mixed","change","recursive"})
+        check(automatic.function(name).inferred_effects==effect_identity,"indirect inferred identity");
+    check(interpret(automatic,"main").str()=="7" && interpret(automatic,"mixed").str()=="7" &&
+        interpret(automatic,"change").str()=="8" && interpret(automatic,"recursive").str()=="0",
+        "higher-order callback inference preserves execution");
+    check(!automatic.function("untouched").inferred_effects && !automatic.function("unreachable").inferred_effects,
+        "forming a function value does not execute its effects");
+    rejects("E_EFFECT",[&]{compile(pure+R"LANG(function main() -> Int:
+    effects []
+    val callback = impure
+    return callback(1)
 )LANG");});
+    auto both=compile(pure+R"LANG(function show(x: Int) -> Int:
+    ignore stdout.write_line("hello")
+    return x
+function main() -> Int:
+    val callbacks = Array(show, impure)
+    return callbacks[0](7)
+)LANG");
+    check(both.function("main").inferred_effects==(effect_io|effect_identity),
+        "table combines independent callback effects");
+    std::string chain="function f0(x: Int) -> Int:\n    return Shared(x).get()\n";
+    for (int i=1;i<=12;++i)
+        chain+="function f"+std::to_string(i)+"(x: Int) -> Int:\n    val cb = f"+std::to_string(i-1)+"\n    return cb(x)\n";
+    check(compile(chain).function("f12").inferred_effects==effect_identity,
+        "long indirect chain propagates leaf permission");
     auto aliases=compile(R"LANG(function first[T, U](x: T, y: U) -> T:
     return x
 function main() -> Int:
@@ -3377,12 +3423,15 @@ function main() -> Int:
     return callbacks[1](7, false)
 )LANG");
     check(interpret(aliases,"main").str()=="7","context-free specialized generic aliases");
-    rejects("E_EFFECT",[&]{compile(R"LANG(function retain[T](x: T) -> T:
+    auto generic_callback=compile(R"LANG(function retain[T](x: T) -> T:
     return Shared(x).get()
-function main():
+function main() -> Int:
     val f = retain
     val callback = f::[Int]
-)LANG");});
+    return callback(7)
+)LANG");
+    check(generic_callback.function("main").inferred_effects==effect_identity,
+        "generic callback uses the concrete specialization's effects");
     auto widen=compile(pure+R"LANG(function make() -> (Int) -> Int effects [identity]:
     effects []
     val small = pure

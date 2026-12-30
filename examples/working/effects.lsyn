@@ -21,3 +21,11 @@ function report(value: Int) -> (Int, Bool):
     val first = fresh(local_count(value))
     val second = fresh(local_count(value))
     return (read(first), first != second)
+
+# Taking the reference is pure. Calling a table entry uses the combined effects.
+function snapshot(value: Int) -> Int:
+    return Shared(value).get()
+
+function dispatch(value: Int) -> Int:
+    val handlers = Array(local_count, snapshot)
+    return handlers[value & 1](value)

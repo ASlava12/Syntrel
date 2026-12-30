@@ -1716,11 +1716,14 @@ function main() -> Int:
     check(interpret(session.compile(implicit).module,"main").str()=="8","implicit callback table");
     auto original=implicit.functions[0].body;
     implicit.functions[0].body=changed.functions[0].body;
-    rejects("E_EFFECT",[&]{session.compile(implicit);});
-    rejects("E_EFFECT",[&]{session.compile(implicit);});
+    auto widened=session.compile(implicit);
+    check(widened.module.function("main").inferred_effects==effect_identity &&
+        widened.module.get()==hir::compile(implicit).get() &&
+        session.compile(implicit).module.get()==widened.module.get(),
+        "callback table widens after a transitive body edit");
     implicit.functions[0].body=original;
     auto restored=session.compile(implicit);
-    check(restored.module.get()==hir::compile(implicit).get() && event(restored.report,"main").reason==QueryReason::Reused,
+    check(restored.module.get()==hir::compile(implicit).get() && !restored.module.function("main").inferred_effects,
         "transitive implicit callback permission rechecked on cache replay");
     auto higher=frontend::parse(R"LANG(function identity[T](x: T) -> T:
     effects []

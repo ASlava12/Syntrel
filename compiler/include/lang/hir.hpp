@@ -502,6 +502,7 @@ struct PreparedProgram {
     // arguments from two independent immutable allocation sets.
     using ArgumentStorage=std::weak_ptr<const std::vector<Type>>;
     std::map<ArgumentStorage,ArgumentStorage,std::owner_less<ArgumentStorage>> equal_arguments{};
+    std::map<std::string,EffectMask> callback_bounds{};
     void request(Specializations pending, const Limits& limits);
     std::vector<EffectRequirement> take_effect_requirements();
 };

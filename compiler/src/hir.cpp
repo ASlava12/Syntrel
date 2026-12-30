@@ -4,6 +4,7 @@
 #include <llvm/Support/SHA256.h>
 #include "compiler_stack.hpp"
 #include "binary_bound.hpp"
+#include "callback_effects.hpp"
 #include "return_inference.hpp"
 #include "public_api.hpp"
 #include "inferred_errors.hpp"
@@ -4985,6 +4986,7 @@ class Resolver {
     std::size_t speculative_{};
     std::size_t requested_nodes_{};
     ArgumentMemo* argument_memo_{};
+    const detail::CallbackBounds* callback_bounds_{};
     std::map<std::string,std::uint32_t> length_values_;
     ArgumentFacts* shared_facts(const TypeArguments& args) {
         if (!argument_memo_ || args.empty()) return nullptr;
@@ -5025,12 +5027,13 @@ class Resolver {
     };
 public:
     Resolver(const Definition& def,const Signatures& signatures,Limits limits,const SourceNamespaces* namespaces=nullptr,
-             Resolver* parent=nullptr,ArgumentMemo* memo=nullptr)
+             Resolver* parent=nullptr,ArgumentMemo* memo=nullptr,const detail::CallbackBounds* bounds=nullptr)
         : limits_(limits), signatures_(signatures),namespaces_(namespaces),
           output_{def.name, signature(def, limits), {}, {}, {}, def.span},
           dependencies_(parent?parent->dependencies_:output_.dependencies),
           name_lookups_(parent?parent->name_lookups_:output_.name_lookups) {
         argument_memo_=parent?parent->argument_memo_:memo;
+        callback_bounds_=parent?parent->callback_bounds_:bounds;
         length_values_=parent?parent->length_values_:def.length_values;
         output_.effect_span=def.effect_span;
         output_.entry_attribute=def.entry_attribute;
@@ -6445,6 +6448,11 @@ private:
         if (shortened) forwarded=types;
         auto target=arguments.empty()?resolved_name:demand_specialization(resolved_name,std::move(types),span);
         if (pending_result(result)) result=instance_result(target);
+        const bool infer=!expected && !sig.effect_upper;
+        if (infer && callback_bounds_) {
+            auto known=callback_bounds_->find(target);
+            if (known!=callback_bounds_->end()) bound|=known->second;
+        }
         auto type=Type::callable(std::move(params),std::move(result),sig.modes,bound);
         check_type(type,limits_,span);
         if (exact_context) expect(type,*expected,span);
@@ -6455,7 +6463,7 @@ private:
         if (!sig.effect_upper) {
             if (output_.reference_effects.size()>=limits_.mir.effect_work)
                 fail("E_LIMIT","function reference evidence exceeds effect analysis budget",span);
-            output_.reference_effects.push_back({target,bound,span});
+            output_.reference_effects.push_back({target,bound,span,infer});
         }
         if (shortened)
             return forwarding_callback(span,nesting,type,{resolved_name,std::move(forwarded),span,input.name});
@@ -9187,6 +9195,33 @@ private:
             if (!anchor && missing && fallback) try_anchor(*fallback);
             if (!anchor && missing) std::rethrow_exception(missing);
         }
+        // A homogeneous row of named callbacks has no explicit bound.
+        // Infer each independently, then widen to their union. An
+        // unspecialized generic name may still need the anchor's type.
+        if (!hint && anchor && element->is_callable() &&
+            std::all_of(rows.begin(),rows.end(),[](const auto& row){return row.source->kind==ExprKind::Name;})) {
+            auto joined=*element;
+            for (auto [source,result,locals,extra]:rows) {
+                if (result==anchor) continue;
+                scope.select(locals);
+                try {
+                    Attempt attempt(*this);
+                    *result=expr(*source,nesting+extra,nullptr);
+                    attempt.commit();
+                } catch (const Diagnostic& error) {
+                    if (error.code!="E_INFER") throw;
+                    *result=expr(*source,nesting+extra,element,false,origin);
+                }
+                joined.callable_effects|=result->type.callable_effects;
+            }
+            for (const auto& row:rows) {
+                auto& value=*row.result;
+                if (value.type==joined) continue;
+                if (!value.type.callable_widens_to(joined)) expect(value.type,joined,value.span,origin);
+                value={ExprKind::FunctionWiden,joined,{std::move(value)}, {},{}, {},row.source->span};
+            }
+            return origin;
+        }
         for (auto [source,result,locals,extra]:rows) {
             if (result==anchor) continue;
             scope.select(locals);
@@ -11581,7 +11616,8 @@ Signatures collect_signatures(const std::vector<Definition>& definitions, Limits
     return result;
 }
 static ResolvedFunction resolve_scoped(const Definition& def,const Signatures& signatures,Limits limits,
-                                       const SourceNamespaces* namespaces,ArgumentMemo* memo=nullptr) {
+                                       const SourceNamespaces* namespaces,ArgumentMemo* memo=nullptr,
+                                       const detail::CallbackBounds* bounds=nullptr) {
     auto it = signatures.find(def.name);
     if (def.implicit_script) {
         if (it!=signatures.end() || def.name!=implicit_script_name)
@@ -11593,7 +11629,7 @@ static ResolvedFunction resolve_scoped(const Definition& def,const Signatures& s
     } else if (it == signatures.end() || it->second != signature(def, limits))
         fail("E_HIR", "function definition has no matching collected signature", def.span);
     return compiler_stack::run([&] {
-        auto function=Resolver(def,signatures,limits,namespaces,nullptr,memo).run(def);
+        auto function=Resolver(def,signatures,limits,namespaces,nullptr,memo,bounds).run(def);
         check_access(function,signatures,function.dependencies);
         check_must_use(function,function.dependencies,def.resource_close);
         return function;
@@ -12263,7 +12299,7 @@ static std::string list_result_hint(const SpecializationRequest& request) {
 static ResolvedFunction resolve_instance(const PreparedProgram& program,std::size_t index,Limits limits,ArgumentMemo* memo) {
     const auto& definition=program.functions.at(index);
     try {
-        auto body=resolve_scoped(definition,program.signatures,limits,program.namespaces.get(),memo);
+        auto body=resolve_scoped(definition,program.signatures,limits,program.namespaces.get(),memo,&program.callback_bounds);
         if (definition.span.file.starts_with("<std.") && !body.specializations.empty()) {
             // Iterator protocol calls have no argument-flow proof, but they
             // still belong to the same diagnostic chain as ordinary calls.
@@ -12434,7 +12470,11 @@ VerifiedModule compile(const std::vector<Definition>& definitions, Limits limits
         Program program; program.functions=definitions;
         return compile(program,limits);
     }
-    return compile_prepared({definitions,collect_signatures(definitions,limits)},limits);
+    return detail::infer_callbacks([&](const auto& bounds) {
+        PreparedProgram ready{definitions,collect_signatures(definitions,limits)};
+        ready.callback_bounds=bounds;
+        return compile_prepared(std::move(ready),limits);
+    });
 }
 std::string interface_help_type(const Type& type,const InterfaceDefinition& owner) {
     Signature labels;
@@ -12468,14 +12508,20 @@ InspectedModule inspect_module(const Program& program,std::string module,Limits 
                 if (symbol.exported) api.exports.insert(symbol.identity);
     }
     const auto capacity=compiler_stack::type_capacity();
-    auto ready=compiler_stack::run([&] {
-        compiler_stack::TypeScope scope(capacity);
+    auto verified=detail::infer_callbacks([&](const auto& bounds) {
         auto draft=api;
-        auto prepared=TypeResolver(program,limits,&draft).run(program);
+        auto ready=compiler_stack::run([&] {
+            compiler_stack::TypeScope scope(capacity);
+            auto scratch=api;
+            auto prepared=TypeResolver(program,limits,&scratch).run(program);
+            draft=std::move(scratch);
+            return prepared;
+        });
+        ready.callback_bounds=bounds;
+        auto result=compile_prepared(std::move(ready),limits,&draft);
         api=std::move(draft);
-        return prepared;
+        return result;
     });
-    auto verified=compile_prepared(std::move(ready),limits,&api);
     for (const auto& function:verified.get().functions) {
         auto found=api.items.find(function.name);
         if (found==api.items.end()) continue;
@@ -12489,11 +12535,13 @@ PublicApi public_api(const Program& program,std::string module,Limits limits,std
     return inspect_module(program,std::move(module),limits,std::move(client_modules)).api;
 }
 VerifiedModule compile_owned(Program program,Limits limits) {
-    auto prepared=prepare(program,limits);
-    program=Program{};
-    return compile_prepared(std::move(prepared),limits);
+    return compile(program,limits);
 }
 VerifiedModule compile(const Program& program,Limits limits) {
-    return compile_prepared(prepare(program,limits),limits);
+    return detail::infer_callbacks([&](const auto& bounds) {
+        auto ready=prepare(program,limits);
+        ready.callback_bounds=bounds;
+        return compile_prepared(std::move(ready),limits);
+    });
 }
 } // namespace lang::hir

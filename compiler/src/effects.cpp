@@ -1,3 +1,4 @@
+#include "callback_effects.hpp"
 #include "lang/mir.hpp"
 #include "symbol_display.hpp"
 #include <algorithm>
@@ -87,6 +88,9 @@ void verify_effects(Module& module,std::size_t work_limit) {
     for (std::size_t i=0;i<functions.size();++i) {
         const auto& f=functions[i];
         std::unordered_map<Reg,EffectMask> callables;
+        std::unordered_map<Reg,std::size_t> named;
+        const bool refining=std::any_of(f.reference_effects.begin(),f.reference_effects.end(),
+            [](const auto& ref){return ref.infer_callback;});
         auto register_callable=[&](const Binding& binding) {
             if (binding.type.is_callable()) callables.emplace(binding.id,binding.type.callable_effects);
         };
@@ -107,7 +111,15 @@ void verify_effects(Module& module,std::size_t work_limit) {
                 if (atomic_arity(inst.op) || is_virt_io(inst.op) || inst.op==Op::Tcp || inst.op==Op::TcpClient || is_console_write(inst.op) || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op) || inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline) add(i,effect_io,{&inst.span,{},false});
                 if (inst.op==Op::SharedCreate) add(i,effect_identity,{&inst.span,{},false});
                 if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) references.push_back({find(inst.callee,inst.span),&inst});
+                // Propagate along directly invoked function references in
+                // the same worklist as ordinary calls. Taking a reference
+                // alone has no effect. Keep the callable contract as well.
+                if (refining && inst.op==Op::FunctionRef)
+                    named.emplace(inst.result.id,references.back().target);
                 if (inst.op==Op::CallIndirect) {
+                    auto known=named.find(inst.operands[0]);
+                    if (known!=named.end() && !functions[known->second].effect_upper)
+                        nodes[known->second].callers.push_back({i,&inst.span});
                     auto mask=callables.at(inst.operands[0])&effect_ambient;
                     for (auto [name,bit]:vocabulary) if (mask&bit)
                         add(i,bit,{&inst.span,{},false,true});
@@ -134,6 +146,22 @@ void verify_effects(Module& module,std::size_t work_limit) {
             tick(*edge.span);
             add(edge.caller,bit,{edge.span,callee,false});
         }
+    }
+    // Collect every missing ambient permission in one pass. Explicit
+    // callable contracts never participate in refinement.
+    std::optional<detail::RefineCallbacks> retry;
+    for (const auto& fn:functions) for (const auto& ref:fn.reference_effects) {
+        if (!ref.infer_callback) continue;
+        tick(ref.span);
+        const auto mask=functions[find(ref.function,ref.span)].published_effects()&effect_ambient;
+        if (mask&~ref.upper) {
+            if (!retry) retry.emplace(ref.span,limit);
+            retry->bounds[ref.function]|=mask;
+        }
+    }
+    if (retry) {
+        retry->work=work;
+        throw std::move(*retry);
     }
     auto witness=[&](std::size_t fn,EffectMask bit,bool advertised=false) {
         std::vector<RelatedSpan> related;

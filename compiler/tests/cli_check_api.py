@@ -32,6 +32,15 @@ public struct Limit:
 public function read(n: Int = initial(4)) -> Int:
     return n
 """
+    callback_api = """module sensor
+function lookup(n: Int) -> Int:
+    return n
+public function read(n: Int) -> Int:
+    val handlers = Array(lookup, lookup)
+    return handlers[0](n)
+"""
+    compare(callback_api, callback_api.replace("return n", "return Shared(n).get()"),
+            3, "BREAK sensor::read", "effects widened from [] to [identity]")
     shifted = calls.replace("module sensor", "module sensor\n# moved")
     compare(calls, shifted, 0)
     compare(calls, shifted.replace("initial(3)", "initial(5)"), 4, "changed field defaults")

@@ -526,6 +526,7 @@ struct EffectRequirement {
     std::string function;
     EffectMask upper{};
     Span span;
+    bool infer_callback{};
     friend bool operator==(const EffectRequirement&,const EffectRequirement&)=default;
 };
 struct ContractEffectCall {
