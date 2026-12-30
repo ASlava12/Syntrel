@@ -416,8 +416,10 @@ inline LoopVisits loop_visits(const Function& f,
         const auto& header=f.blocks[h];
         bool reversed=false;
         std::optional<U> limit;
-        if (mask_loop) {
+        const bool nonzero=test.op==Op::NotEqual;
+        if (mask_loop || nonzero) {
             // Only unsigned comparisons equivalent to a nonzero test.
+            // For a checked countdown either spelling of x != 0 means x > 0.
             if (test.literal || (test.op!=Op::NotEqual && test.op!=Op::Greater && test.op!=Op::Less))
                 return {};
             auto zero=[&](Reg r) {
@@ -446,10 +448,11 @@ inline LoopVisits loop_visits(const Function& f,
         auto param=std::find_if(header.parameters.begin(),header.parameters.end(),
                                [&](const Binding& p){return p.id==counter;});
         if (param==header.parameters.end() || (!mask_loop && param->type.overflow!=OverflowPolicy::Checked)) return {};
-        const bool up=!mask_loop && ((test.op==Op::Less || test.op==Op::LessEqual)!=reversed);
+        const bool up=!mask_loop && !nonzero && ((test.op==Op::Less || test.op==Op::LessEqual)!=reversed);
         const bool inclusive=test.op==Op::LessEqual || test.op==Op::GreaterEqual;
         // Flip the sign bit to map signed comparisons to unsigned distances.
         const auto width=param->type.is_big_integer()?64:param->type.bits;
+        if (!mask_loop && width>64) return {};
         const U sign=param->type.is_signed()?U{1}<<(width-1):0;
         std::optional<U> start,step;
         bool valid=true,uniform=true,clears=false;
@@ -462,7 +465,18 @@ inline LoopVisits loop_visits(const Function& f,
                 ones=population(r,*start);
             }
             else if (auto c=literal(r);c && !start) start=*c^sign;
-            else valid=false;
+            else if (!start && !up && param->type.kind==TypeKind::Unsigned) {
+                // A larger seed only lengthens a checked decrement loop.
+                // This is a ceiling, not the exact sequence needed by
+                // the triangular nested-loop formula below.
+                if (width<64) start=(U{1}<<width)-1;
+                else {
+                    const auto& bounds=index_flow().upper;
+                    if (auto it=bounds.find(r);it!=bounds.end()) start=it->second;
+                    else start=UINT64_MAX;
+                }
+                uniform=false;
+            } else valid=false;
         }
         if (!valid || !start) return {};
         // Trace every forwarded block argument, including parallel edges
@@ -550,7 +564,7 @@ inline LoopVisits loop_visits(const Function& f,
         // both counters start together and advance in equal increments,
         // iteration k (zero-based) performs at most k or k+1 inner trips.
         U x=starts,y=trips,groups=1;
-        if (dependent && outer->uniform && up==outer->up &&
+        if (dependent && uniform && outer->uniform && up==outer->up &&
             *start==outer->start && *step==outer->step && outer->trips) {
             x=outer->trips;
             y=inclusive?x+1:x-1;

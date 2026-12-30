@@ -59,7 +59,7 @@ function recurse(x: Int) -> Int:
     unsupported("wrapper", b"direct synchronous calls", b"return fn(x)")
     unsupported("trial", b"direct synchronous calls",
                 source=Path(__file__).parent / "fixtures/task_scalar_join.lsyn")
-    unsupported("validate", b"unknown loop visit bound", b"while true:",
+    unsupported("validate", b"unknown loop visit bound", b"5 visits per entry", b"while true:",
                 b"while depth < N", b"std::frames::plan_runs",
                 source=Path(__file__).resolve().parents[2] / "examples/kernel/riscv64/loader.lsyn")
 
@@ -854,6 +854,127 @@ function widened(x: UInt[64], flag: Bool) -> Int:
         out = subprocess.check_output([cli, "run", "--steps", str(budget), path,
                                        "widened", "0", flag], timeout=10)
         assert int(out) == count, (flag, out)
+
+    path.write_text((examples / "last_nonzero.lsyn").read_text())
+    functions = graph("last_nonzero")
+    assert list(functions[0][2].values()) == [6], functions
+    budget = automatic("check_search", graph("check_search"))
+    for mode in ("run", "jit"):
+        subprocess.run([cli, mode, "--steps", str(budget), path, "check_search"],
+                       check=True, stdout=subprocess.PIPE, timeout=10)
+
+    # A prior guard caps the initial value but does not make it exact.
+    path.write_text("""function countdown(depth: UInt[64]) -> UInt[64]:
+    if depth >= 5:
+        return 0
+    var i = depth
+    var n: UInt[64] = 0
+    while true:
+        if i == 0:
+            return n
+        i -= 1
+        n += 1
+
+function byte(x: UInt[8]) -> Int:
+    var i = x
+    var n = 0
+    while 0 != i:
+        i -= 1
+        n += 1
+    return n
+
+function repeated() -> UInt[64]:
+    var n: UInt[64] = 0
+    var depth: UInt[64] = 0
+    while depth < 5:
+        var i = depth
+        while i != 0:
+            n += 1
+            i -= 1
+        depth += 1
+    return n
+
+function unequal(depth: UInt[64]) -> UInt[64]:
+    if depth > 12:
+        return 0
+    var i = depth
+    var n: UInt[64] = 0
+    while i > 2:
+        i -= 3
+        n += 1
+    return n
+
+function checked(depth: UInt[64]) -> UInt[64]:
+    if depth >= 5:
+        return 0
+    var i = depth
+    while i != 0:
+        i -= 2
+    return i
+
+function wrapping(depth: Wrapping[UInt[8]]) -> Wrapping[UInt[8]]:
+    var i = depth
+    while i != 0:
+        i -= 2
+    return i
+
+function signed(depth: Int[8]) -> Int[8]:
+    var i = depth
+    while i != 0:
+        i -= 1
+    return i
+
+function arbitrary(depth: UInt[64]) -> UInt[64]:
+    var i = depth
+    while i != 0:
+        i -= 1
+    return i
+
+function reset(depth: UInt[64], flag: Bool) -> UInt[64]:
+    if depth > 3:
+        return 0
+    var i = depth
+    while i != 0:
+        if flag:
+            i = depth
+        else:
+            i -= 1
+    return i
+
+function local(depth: UInt[64], again: Bool) -> UInt[64]:
+    var n: UInt[64] = 0
+    while again:
+        if depth >= 5:
+            break
+        var i = depth
+        while i != 0:
+            n += 1
+            i -= 1
+    return n
+""")
+    for name, visits, cases in (
+        ("countdown", [5], [([str(x)], x if x < 5 else 0) for x in (0, 1, 4, 5, 2**64-1)]),
+        ("byte", [256], [(["0"], 0), (["255"], 255)]),
+        ("repeated", [6, 25], [([], 10)]),
+        ("unequal", [5], [([str(x)], x//3 if x <= 12 else 0) for x in range(14)]),
+        ("checked", [3], [(["4"], 0), (["3"], None)]),
+    ):
+        functions = graph(name)
+        assert list(functions[0][2].values()) == visits, functions
+        budget = automatic(name, functions)
+        for args, expected_value in cases:
+            for mode in ("run", "jit"):
+                p = subprocess.run([cli, mode, "--steps", str(budget), path, name, *args],
+                                   capture_output=True, timeout=10)
+                if expected_value is None:
+                    assert p.returncode and b"E_OVERFLOW" in p.stderr, p
+                else:
+                    assert not p.returncode and int(p.stdout) == expected_value, p
+    for name in ("wrapping", "signed", "arbitrary", "reset"):
+        unsupported(name, b"unknown loop visit bound")
+    local = graph("local")
+    assert not local[0][2] and list(local[0][3].values()) == [5], local
+    unsupported("local", b"unknown number of loop entries", b"5 visits per entry")
 
     # Clearing and shifting are distinct measures. Alternating both on
     # 255 needs eight clears and seven shifts, not just eight passes.

@@ -1,0 +1,18 @@
+# Найти последний ненулевой элемент в заполненной части массива.
+function last_nonzero(values: Array[UInt[64], 5], used: UInt[64]) -> Option[UInt[64]]:
+    if used > values.length():
+        return None
+    var i = used
+    while i != 0:
+        i -= 1
+        if values[i] != 0:
+            return Some(i)
+    return None
+
+function check_search():
+    val values = Array::[UInt[64], 5](7, 0, 3, 0, 0)
+    assert last_nonzero(values, 0) == None
+    assert last_nonzero(values, 2) == Some(0 as UInt[64])
+    assert last_nonzero(values, 5) == Some(2 as UInt[64])
+    assert last_nonzero(values, 6) == None
+    assert last_nonzero(array.fill(0 as UInt[64], 5), 5) == None

@@ -18207,7 +18207,9 @@ call_depth	1
 
 Например, для `syntrel step-bound examples/kernel/riscv64/loader.lsyn validate`
 после [ADR 1139](../examples/kernel/riscv64/README.md#уменьшение-числа-установленных-битов-adr-1139)
-остаются два цикла без оценки в `std.frames.plan_runs`.
+остаются два цикла без общей оценки в `std.frames.plan_runs`.
+С [ADR 1141](../examples/kernel/riscv64/README.md#обратный-отсчёт-при-откате-adr-1141)
+компилятор ограничивает один откат пятью проверками.
 [Отдельный расчёт загрузчика](../examples/kernel/riscv64/loader_bound.py)
 дополняет граф двумя вручную обоснованными ограничениями и даёт до 347 852 шагов
 при глубине до 4.

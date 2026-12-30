@@ -59,7 +59,7 @@ def costs(functions, visits):
     return totals, depths
 
 
-def loader_visits(functions):
+def loader_visits(functions, *, use_local=False):
     frames = (src.parents[2] / "stdlib/std/frames.lsyn").read_bytes()
     # The trip counts below are manual invariants. Require a review when
     # their source changes, even if the MIR still has the same loop headers.
@@ -75,28 +75,30 @@ def loader_visits(functions):
     # Up to three segment decisions, then one stack placement per prefix.
     # If two gaps admit the stack, the other also admits the final tables.
     prefixes = sum(gaps ** i for i in range(4)) + gaps ** 3
-    loops = {
-        "plan_runs::[Array[Unit, 10], Array[Unit, 5]]": {
-            b"while depth < N:": prefixes * (gaps + 1) + 1,
-            # Each decrement removes one prefix (even a zero request).
-            # The root accounts for one additional visit on exhaustion.
-            b"while true:": prefixes,
-        },
-    }
-    by_name = {name: blocks for name, blocks, _, _ in functions.values()}
-    visits = {}
-    for suffix, limits in loops.items():
-        name = "std::frames::" + suffix
-        blocks = by_name[name]
-        visits[name] = {}
-        headers = {j for i, (_, _, edges, _) in blocks.items() for j in edges if j <= i}
-        for marker, count in limits.items():
-            matches = [i for i, (_, off, _, _) in blocks.items()
-                       if i in headers and frames.startswith(marker, off)]
-            if len(matches) != 1:
-                raise ValueError(f"Review loop bound for {name} {marker!r}: {matches}")
-            visits[name][matches[0]] = count
-    return visits
+    name = "std::frames::plan_runs::[Array[Unit, 10], Array[Unit, 5]]"
+    blocks, local = next((b, l) for n, b, _, l in functions.values() if n == name)
+    headers = {j for i, (_, _, edges, _) in blocks.items() for j in edges if j <= i}
+
+    def header(marker):
+        matches = [i for i, (_, off, _, _) in blocks.items()
+                   if i in headers and frames.startswith(marker, off)]
+        if len(matches) != 1:
+            raise ValueError(f"Review loop bound for {name} {marker!r}: {matches}")
+        return matches[0]
+
+    search = header(b"while depth < N:")
+    rollback = header(b"while true:")
+    # Each prefix exhausts its choices at most once. The compiler bounds
+    # a single rollback, but cannot infer how many times it starts.
+    if use_local:
+        if rollback not in local:
+            raise ValueError("Missing per-entry bound for plan_runs rollback")
+        rollback_visits = prefixes * local[rollback]
+    else:
+        # Tighter independent argument: each decrement removes one prefix
+        # (even a zero request), with one final visit for the root.
+        rollback_visits = prefixes
+    return {name: {search: prefixes * (gaps + 1) + 1, rollback: rollback_visits}}
 
 
 def check(cli):
@@ -105,6 +107,7 @@ def check(cli):
     functions = read_graph(text)
     visits = loader_visits(functions)
     totals, depths = costs(functions, visits)
+    local_totals, _ = costs(functions, loader_visits(functions, use_local=True))
     for fid, (name, _, automatic, local) in functions.items():
         if name in visits or "free_ranges::" in name:
             print(name, totals[fid], "automatic visits", automatic, "per entry", local)
@@ -115,10 +118,11 @@ def check(cli):
         raise ValueError("Review loader ABI and kernel step limit")
     budget, depth = map(int, limits[0])
     print(f"loader.validate {totals[0]} / {budget}")
+    print(f"loader.validate using per-entry rollback {local_totals[0]} / {budget}")
     print(f"loader.validate depth {depths[0]} / {depth}")
     if depths[0] > depth:
         raise ValueError("Loader call depth exceeds kernel limit")
-    if totals[0] > budget:
+    if max(totals[0], local_totals[0]) > budget:
         raise ValueError("Loader step bound exceeds kernel budget")
     return totals[0]
 
