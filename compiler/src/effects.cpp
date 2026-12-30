@@ -43,6 +43,7 @@ class InvokedReferences {
         std::unordered_map<Reg,std::vector<Reg>> incoming;
         std::unordered_map<Reg,std::size_t> parameters;
         std::vector<Reg> returns;
+        std::vector<const Instruction*> invocations;
         std::vector<std::size_t> selectors;
 
         static bool factory(const Type& type) {
@@ -57,13 +58,16 @@ class InvokedReferences {
 
         explicit Sources(const Function& function) {
             for (std::size_t i=0;i<function.parameters.size();++i) {
-                parameters.emplace(function.parameters[i].id,i);
+                if (function.parameters[i].type.contains_callable())
+                    parameters.emplace(function.parameters[i].id,i);
                 if (factory(function.parameters[i].type)) selectors.push_back(i);
             }
             for (const auto& block:function.blocks) {
-                for (const auto& inst:block.instructions)
+                for (const auto& inst:block.instructions) {
+                    if (inst.op==Op::CallIndirect) invocations.push_back(&inst);
                     if (inst.result.type.contains_callable())
                         producers.emplace(inst.result.id,&inst);
+                }
                 if (block.exit.kind==ExitKind::Return && block.exit.value)
                     returns.push_back(*block.exit.value);
                 for (const auto& edge:block.exit.edges) {
@@ -82,32 +86,28 @@ class InvokedReferences {
         return &indexed.try_emplace(id,module.functions[id]).first->second;
     }
     struct Use { Reg reg; const Span* site; std::size_t path,context; };
-    std::vector<Use> pending;
 public:
     InvokedReferences(const Module& m,const std::unordered_map<std::string_view,std::size_t>& names)
         :module(m),ids(names) {}
 
-    void observe(const Instruction& inst) {
-        if (inst.op==Op::CallIndirect) pending.push_back({inst.operands.at(0),&inst.span,0,0});
-    }
-
     void visit(std::size_t root,auto call,auto tick) {
-        // A replay budget may expire mid-visit. Drop unfinished work before
-        // returning so it can never be attributed to another function.
-        auto work=std::exchange(pending,{});
-        if (work.empty()) return;
-        // Summarize each requested return path once within this caller.
-        // Named references contribute directly. Formal parameters must be
-        // substituted at the corresponding call sites, even under recursion.
+        std::vector<Use> work;
+        using Origin=std::pair<std::size_t,Reg>;
+        using Origins=std::vector<Origin>;
         struct Caller {
             std::size_t context;
             const Instruction* inst;
             const Span* site;
-            Reg argument(std::size_t index) const {
-                return inst->operands.at(index+(inst->op==Op::CallIndirect?1u:0u));
+            std::size_t capture_context{};
+            const Instruction* closure{};
+            Origin argument(std::size_t index) const {
+                // Hidden parameters follow visible ones. Captures belong
+                // to the construction site, which can be in another function.
+                if (closure && index>=closure->result.type.parameter_count())
+                    return {capture_context,closure->operands.at(index-closure->result.type.parameter_count())};
+                return {context,inst->operands.at(index+(inst->op==Op::CallIndirect?1u:0u))};
             }
         };
-        using Origins=std::vector<std::pair<std::size_t,Reg>>;
         struct Summary {
             const Sources* source;
             const Origins* origins{};
@@ -121,16 +121,33 @@ public:
         std::unordered_map<std::size_t,Caller> factories;
         // Intern projection stacks: a table can fan out without copying
         // its field path, and two reads of one register may select
-        // different siblings. Zero denotes the empty stack.
+        // different siblings. Zero denotes the empty stack. A terminal
+        // without callback arguments can share one path across all reads.
         using Field=std::pair<std::size_t,std::uint32_t>;
         std::map<Field,std::size_t> paths;
-        std::vector<Field> fields;
+        constexpr std::size_t terminal=1;
+        std::vector<Field> fields(terminal);
         auto push=[&](std::size_t path,std::uint32_t slot) {
             Field field{path,slot};
             auto [it,inserted]=paths.emplace(field,fields.size()+1);
             if (inserted) fields.push_back(field);
             return it->second;
         };
+        // A terminal call requests execution, never the returned value.
+        // Inner calls preserve the remaining projection instead.
+        auto invoke=[&](std::size_t context,const Instruction& inst,const Span* site,std::size_t path) {
+            const auto& source=*summaries[context].source;
+            if (!path && std::none_of(inst.operands.begin()+1,inst.operands.end(),[&](Reg arg) {
+                return source.producers.contains(arg) || source.parameters.contains(arg) || source.incoming.contains(arg);
+            })) {
+                work.push_back({inst.operands.at(0),site,terminal,context});
+                return;
+            }
+            fields.emplace_back(path,0);
+            factories.emplace(fields.size(),Caller{context,&inst,site});
+            work.push_back({inst.operands.at(0),site,fields.size(),context});
+        };
+        for (auto inst:summaries.front().source->invocations) invoke(0,*inst,&inst->span,0);
         std::set<std::tuple<std::size_t,Reg,std::size_t>> visited;
         while (!work.empty()) {
             auto [reg,site,path,context]=work.back();
@@ -140,7 +157,8 @@ public:
             const auto& source=*summary.source;
             auto bind=[&](Caller caller,std::size_t parameter,std::size_t field) {
                 if (!tick(caller.inst->span)) return false;
-                work.push_back({caller.argument(parameter),caller.site,field,caller.context});
+                auto [owner,operand]=caller.argument(parameter);
+                work.push_back({operand,caller.site,field,owner});
                 return true;
             };
             auto entry=source.producers.find(reg);
@@ -166,18 +184,21 @@ public:
                 return true;
             };
             if (inst.op==Op::CallIndirect) {
-                // Each (context, register, path) is visited once, so the
-                // frame already has a unique identity without interning.
-                fields.emplace_back(path,0);
-                factories.emplace(fields.size(),Caller{context,&inst,site});
-                if (!follow(inst.operands.at(0),fields.size())) return;
-            } else if (inst.op==Op::FunctionRef && !path) {
-                call(inst.callee,*site);
-            } else if (inst.op==Op::Call || inst.op==Op::FunctionRef) {
+                if (!tick(inst.span)) return;
+                invoke(context,inst,site,path);
+            } else if (inst.op==Op::Call || inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
                 Caller caller{context,&inst,site};
-                if (inst.op==Op::FunctionRef) {
-                    caller=factories.at(path);
+                if (inst.op!=Op::Call) {
+                    if (path!=terminal) caller=factories.at(path);
                     path=fields[path-1].first;
+                    if (!path) {
+                        call(inst.callee,*site);
+                        if (inst.op==Op::FunctionRef) continue;
+                    }
+                    if (inst.op==Op::ClosureCreate) {
+                        caller.capture_context=context;
+                        caller.closure=&inst;
+                    }
                 }
                 auto id=ids.find(inst.callee);
                 if (id==ids.end()) continue;
@@ -186,12 +207,12 @@ public:
                 // forwarded selector keeps its original identity across
                 // block parameters, branches and recursive calls.
                 Origins origins;
-                bool local=false;
-                const auto& parent=summaries[caller.context];
-                const auto& inputs=*parent.source;
+                bool repeated=false;
                 for (auto parameter:target->selectors) {
                     if (!tick(caller.inst->span)) return;
-                    auto operand=caller.argument(parameter);
+                    auto [owner,operand]=caller.argument(parameter);
+                    const auto& parent=summaries[owner];
+                    const auto& inputs=*parent.source;
                     for (auto steps=inputs.incoming.size();steps;--steps) {
                         auto incoming=inputs.incoming.find(operand);
                         if (incoming==inputs.incoming.end() || incoming->second.size()!=1) break;
@@ -203,27 +224,33 @@ public:
                         auto pos=std::lower_bound(inputs.selectors.begin(),inputs.selectors.end(),formal->second);
                         origins.push_back(parent.origins->at(pos-inputs.selectors.begin()));
                     } else {
-                        local=true;
-                        origins.emplace_back(caller.context,operand);
+                        origins.emplace_back(owner,operand);
+                        // Stop a locally rebuilt selector at the repeated
+                        // producer. Its declared contract remains in force.
+                        if (!owner) continue;
+                        auto ancestor=parent.callers.front().context;
+                        while (ancestor && summaries[ancestor].source!=parent.source) {
+                            if (!tick(caller.inst->span)) return;
+                            ancestor=summaries[ancestor].callers.front().context;
+                        }
+                        if (summaries[ancestor].source==parent.source) {
+                            repeated=true;
+                            break;
+                        }
                     }
                 }
-                // A selector rebuilt on each recursive pass would create
-                // infinitely many contexts. Stop this path at the repeated
-                // producer; its callable contract is still checked.
-                if (local && caller.context) {
-                    auto ancestor=parent.callers.front().context;
-                    while (ancestor && summaries[ancestor].source!=parent.source) {
-                        if (!tick(caller.inst->span)) return;
-                        ancestor=summaries[ancestor].callers.front().context;
-                    }
-                    if (summaries[ancestor].source==parent.source) continue;
-                }
+                if (repeated) continue;
                 auto key=std::make_tuple(id->second,path,std::move(origins));
                 auto [it,first]=results.try_emplace(std::move(key),summaries.size());
                 const auto next=it->second;
                 if (first) {
                     summaries.push_back({target,&std::get<2>(it->first)});
-                    for (auto result:target->returns) {
+                    if (!path) {
+                        for (auto nested:target->invocations) {
+                            if (!tick(nested->span)) return;
+                            invoke(next,*nested,caller.site,0);
+                        }
+                    } else for (auto result:target->returns) {
                         if (!tick(caller.inst->span)) return;
                         work.push_back({result,caller.site,path,next});
                     }
@@ -316,15 +343,16 @@ std::vector<EffectMask> detail::grounded_effects(const Module& module,std::size_
         auto call=[&](std::string_view name) {
             if (auto found=ids.find(name);found!=ids.end()) callers[found->second].push_back(i);
         };
+        bool indirect=false;
         for (const auto& block:functions[i].blocks) for (const auto& inst:block.instructions) {
             masks[i]|=intrinsic_effects(inst.op);
             for (const auto& task:inst.task_callees) call(task);
             if (inst.op==Op::Call) call(inst.callee);
-            if (remaining) invoked.observe(inst);
+            indirect|=inst.op==Op::CallIndirect;
         }
         // An incomplete lower bound is safe: the session rechecks any
         // permission without a witness. Never expand paths indefinitely.
-        if (remaining) invoked.visit(i,[&](const auto& name,const Span&){call(name);},[&](const Span&) {
+        if (remaining && indirect) invoked.visit(i,[&](const auto& name,const Span&){call(name);},[&](const Span&) {
             if (!remaining) return false;
             --remaining;
             return true;
@@ -385,6 +413,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
     for (std::size_t i=0;i<functions.size();++i) {
         const auto& f=functions[i];
         std::unordered_map<Reg,EffectMask> callables;
+        bool indirect=false;
         const bool refining=std::any_of(f.reference_effects.begin(),f.reference_effects.end(),
             [](const auto& ref){return ref.infer_callback;});
         auto register_callable=[&](const Binding& binding) {
@@ -403,8 +432,8 @@ void verify_effects(Module& module,std::size_t work_limit) {
                     for (auto [name,bit]:vocabulary) if (mask&bit)
                         add(i,bit,{&inst.span,{},false});
                 if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) references.push_back({find(inst.callee,inst.span),&inst});
-                if (refining) invoked.observe(inst);
                 if (inst.op==Op::CallIndirect) {
+                    indirect=true;
                     // Always enforce the callable contract, including
                     // declared bounds and unresolved producers.
                     auto mask=callables.at(inst.operands[0])&effect_ambient;
@@ -426,7 +455,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
                 }
             }
         }
-        if (refining) invoked.visit(i,[&](const auto& name,const Span& site) {
+        if (refining && indirect) invoked.visit(i,[&](const auto& name,const Span& site) {
             auto target=find(name,site);
             if (!functions[target].effect_upper) nodes[target].callers.push_back({i,&site});
         },[&](const Span& site){tick(site);return true;});

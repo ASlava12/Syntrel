@@ -12,22 +12,24 @@ import time
 CHECK = runpy.run_path(str(Path(__file__).with_name("benchmark-session.py")))["CHECK"]
 
 
-def measure(cli, source, repeats, count, *, cold=False):
+def measure(cli, source, repeats, count, *, cold=False, closures=0):
     limits = ["--cache-bytes", "0"] if cold else []
     start = time.monotonic()
     proc = subprocess.run([cli, "check", "--session", *limits, source], input="\n" * repeats + ":quit\n",
                           capture_output=True, text=True, timeout=120, check=True)
     elapsed = time.monotonic() - start
     rows = [tuple(map(int, row.groups())) for row in CHECK.finditer(proc.stdout)]
-    row = check_rows(cli, rows, repeats, count, proc.stderr)
-    if cold and row != (count, 0, count, 0):
+    row = check_rows(cli, rows, repeats, count, proc.stderr, closures=closures)
+    if cold and row != (count + closures, 0, count, 0):
         raise RuntimeError(f"Unexpected cache reuse with disabled cache: {row}")
     return elapsed, row
 
 
-def check_rows(cli, rows, repeats, count, stderr=""):
-    if (len(rows) != repeats + 1 or rows[0][:3] != (count, 0, count)
-            or len(set(rows[1:])) != 1 or rows[-1][0] != count or sum(rows[-1][1:3]) != count):
+def check_rows(cli, rows, repeats, count, stderr="", *, closures=0):
+    # A lifted closure is a MIR function cached with its enclosing definition.
+    functions = count + closures
+    if (len(rows) != repeats + 1 or rows[0][:3] != (functions, 0, count)
+            or len(set(rows[1:])) != 1 or rows[-1][0] != functions or sum(rows[-1][1:3]) != count):
         raise RuntimeError(f"Unexpected session results for {cli}: {rows[:3]} {stderr[:500]}")
     return rows[-1]
 
@@ -40,7 +42,9 @@ def cycle_sources(count, fields, variants, factories):
     if factories:
         bodies.append("function relay[T](item: T) -> T:\n    return item\n"
                       "function pair[T](item: T) -> (Int, T):\n")
-        if factories == "indirect":
+        if factories == "captures":
+            bodies.append("    val make: () -> T effects [] = () => relay(item)\n    return (0, make())\n")
+        elif factories == "indirect":
             bodies.append("    val make = relay::[T]\n    return (0, make(item))\n")
         else:
             bodies.append("    return (0, relay(item))\n")
@@ -75,7 +79,8 @@ def cycle_sources(count, fields, variants, factories):
 
 def measure_cold_cycle(cli, source, repeats, count, *, fields=False, variants=False, factories=False):
     source.write_text(cycle_sources(count, fields, variants, factories)[0])
-    return measure(cli, source, repeats, count + (2 if factories else 0), cold=True)
+    return measure(cli, source, repeats, count + (2 if factories else 0), cold=True,
+                   closures=int(factories == "captures"))
 
 
 def measure_cycle(cli, source, repeats, count, *, fields=False, variants=False, factories=False):
@@ -106,7 +111,8 @@ def measure_cycle(cli, source, repeats, count, *, fields=False, variants=False, 
         if proc.wait(timeout=10):
             raise RuntimeError(f"{cli} failed to finish the session")
     elapsed = time.monotonic() - start
-    return elapsed, check_rows(cli, rows, repeats, count + (2 if factories else 0))
+    return elapsed, check_rows(cli, rows, repeats, count + (2 if factories else 0),
+                               closures=int(factories == "captures"))
 
 
 def main():
@@ -119,6 +125,8 @@ def main():
     mode.add_argument("--cold-cycle", action="store_true",
                       help="check the recursive ring repeatedly with the session cache disabled")
     shape = parser.add_mutually_exclusive_group()
+    shape.add_argument("--captures", dest="factories", action="store_const", const="captures",
+                       help="extract callbacks returned through a captured generic value")
     shape.add_argument("--indirect", dest="factories", action="store_const", const="indirect",
                        help="extract callbacks returned through an indirect generic call")
     shape.add_argument("--factories", action="store_const", const="direct",
@@ -138,7 +146,7 @@ def main():
         run = partial(measure_cycle if args.cycle_edits else measure_cold_cycle, fields=args.fields,
                       variants=args.variants, factories=args.factories)
     elif args.fields or args.variants or args.factories:
-        parser.error("--fields, --variants, --indirect or --factories requires --cycle-edits or --cold-cycle")
+        parser.error("--fields, --variants, --captures, --indirect or --factories requires --cycle-edits or --cold-cycle")
     commands = {"current": args.cli}
     if args.baseline:
         commands = {"baseline": args.baseline, **commands}
@@ -168,7 +176,7 @@ def main():
     if args.variants:
         report["variants"] = True
     if args.factories:
-        report["indirect" if args.factories == "indirect" else "factories"] = True
+        report["factories" if args.factories == "direct" else args.factories] = True
     for key, times in samples.items():
         _, reused, checked, cache_bytes = observations[key]
         report[key] = dict(reused=reused, checked=checked, cache_bytes=cache_bytes,

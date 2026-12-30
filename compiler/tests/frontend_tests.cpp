@@ -3476,6 +3476,88 @@ function other(n: Int) -> Int:
             "projected callback skips the unrelated io field");
 }
 
+void callback_captures() {
+    auto m=compile(R"LANG(type Handler = (Int) -> Int effects [identity, io]
+type Selector = (Handler, Handler) -> Handler effects []
+type Thunk = () -> Handler effects []
+type Maker = (Handler) -> Handler effects []
+function fresh(n: Int) -> Int:
+    return Shared(n).get()
+function write(n: Int) -> Int:
+    ignore stdout.write_line("call")
+    return n + 100
+function left(x: Handler, y: Handler) -> Handler:
+    return x
+function right(x: Handler, y: Handler) -> Handler:
+    return y
+function wrap(f: Handler) -> Handler:
+    return n => f(n)
+function pack(f: Handler) -> Thunk:
+    return () => f
+function choose(sel: Selector, f: Handler) -> Maker:
+    return g => sel(f, g)
+function unused(n: Int) -> Int:
+    val f = wrap(write)
+    ignore f
+    return n
+function used(n: Int) -> Int:
+    val f = wrap(fresh)
+    return f(n)
+function returned(n: Int) -> Int:
+    val make = pack(write)
+    val f = make()
+    return f(n)
+function selected(n: Int) -> Int:
+    val a = choose(left, fresh)
+    val b = choose(right, write)
+    val f = a(write)
+    val g = b(fresh)
+    return f(n) + g(n)
+function nested(n: Int) -> Int:
+    val f = wrap(pack(wrap(write))())
+    return f(n)
+function visible(f: Handler) -> (Handler, Int) -> Int effects [identity, io]:
+    return (g, n) => f(g(n))
+function both(n: Int) -> Int:
+    val use = visible(write)
+    return use(fresh, n)
+function dropped(n: Int) -> Int:
+    val make = pack(write)
+    ignore make()
+    return n
+function loop(n: Int) -> Int:
+    var f: Handler = fresh
+    for i in range(0, n):
+        val prev = f
+        f = x => prev(x)
+    return f(n)
+)LANG");
+    auto bounds=detail::grounded_effects(m.get(),4096);
+    auto lower=[&](std::string_view name) {
+        return bounds.at(&m.function(name)-m.get().functions.data());
+    };
+    check(!lower("unused") && !lower("dropped"),"capturing or returning a callback does not invoke it");
+    check(lower("used")==effect_identity && lower("returned")==effect_io,"invoke a captured or returned callback");
+    check(lower("selected")==effect_identity && m.function("selected").inferred_effects==(effect_identity|effect_io),
+        "captured selector and visible argument retain their own scopes and published contract");
+    check(lower("nested")==effect_io,"follow a captured callback through nested returned closures");
+    check(lower("both")==(effect_identity|effect_io),"bind visible argument and capture at different sites");
+    check(lower("loop")==effect_identity,"loop-carried closure resolves to its initial handler");
+
+    // Reading the same array repeatedly should cost one traversal of
+    // its entries, not one traversal per invocation.
+    std::string source="function fresh(n: Int) -> Int:\n    return Shared(n).get()\n"
+        "function many(n: Int) -> Int:\n    val handlers = Array(fresh";
+    for (int i=1;i<64;++i) source+=", fresh";
+    source+=")\n";
+    for (int i=0;i<64;++i) source+="    ignore handlers[0](n)\n";
+    source+="    return n\n";
+    hir::Limits budget;
+    budget.mir.effect_work=2048;
+    auto many=hir::compile(frontend::parse(source,"many.lsyn"),budget);
+    check(many.function("many").inferred_effects==effect_identity,"share terminal calls within the effect budget");
+}
+
 void callable_values() {
     auto m=compile(R"LANG(type Transformer = (Int[16]) -> Int[16] effects []
 struct Operator:
@@ -4231,7 +4313,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callable_values(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_captures(); callable_values(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';
