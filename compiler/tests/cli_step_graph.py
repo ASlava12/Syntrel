@@ -632,6 +632,39 @@ function boot(x: UInt[64]) -> UInt[64]:
                 out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "through", str(arg)], timeout=10)
                 assert int(out) == 83, (arg, out)
 
+    # The index returns through two functions before it becomes an
+    # argument to route. All successful exits must contribute.
+    assert dispatch_targets(masked, "returned") == limited
+    wide = masked.replace("    return (x & 4) | 1", "    return x & 7")
+    assert dispatch_targets(wide, "returned") == complete
+    assert dispatch_targets(wide.replace("return x & 7", "return x"), "returned") == complete
+    assert dispatch_targets(masked.replace("return x & 5", "return 1"), "returned") == {"inc"}
+    # The caller supplies the only mask. The result is forwarded unchanged.
+    identity = masked.replace("return choose_slot(x)", "return x").replace(
+        "route(select_slot(x)", "route(select_slot(x & 5)")
+    assert dispatch_targets(identity, "returned") == limited
+    # A second call site may widen the common return summary.
+    shared = identity.replace("    return route(select_slot(x & 5), x >> 12)", """    if x == 0:
+        return route(select_slot(2), x >> 12)
+    return route(select_slot(x & 5), x >> 12)""")
+    assert dispatch_targets(shared, "returned") == complete
+    via_pointer = masked.replace("    return choose_slot(x)", """    val fn: (UInt[64]) -> UInt[64] effects [] = choose_slot
+    return fn(x)""")
+    assert dispatch_targets(via_pointer, "returned") == complete
+    recursive_result = masked.replace("    return choose_slot(x)", """    if x > 0:
+        return select_slot(x - 1)
+    return x & 5""")
+    assert dispatch_targets(recursive_result, "returned", recursive=True) == complete
+    unsupported("returned", b"recursive call")
+    for source, args in [(masked, (0x53002, 0x51001, 0x51008, 0x5100c)),
+                         (wide, (0x5200a, 0x53002))]:
+        path.write_text(source)
+        budget = automatic("returned", graph("returned"))
+        for mode in ("run", "jit"):
+            for arg in args:
+                out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "returned", str(arg)], timeout=10)
+                assert int(out) == 83, (arg, out)
+
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.
     path.write_text("""function inc(x: Int) -> Int:

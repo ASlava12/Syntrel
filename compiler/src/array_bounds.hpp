@@ -64,6 +64,8 @@ inline std::unordered_map<Reg,Congruence> strides(const Function& f, const auto*
                 const auto value=inst.literal->bits.getZExtValue();
                 literals.emplace(id,value);
                 merge(id,{value,0});
+            } else if (inst.op==Op::Call && inputs && inputs->contains(id)) {
+                merge(id,inputs->at(id).stride);
             } else if (inst.op==Op::Add && inst.result.type.overflow==OverflowPolicy::Checked) {
                 const auto& args=inst.operands;
                 const auto side=literals.contains(args[1])?1:0;
@@ -192,7 +194,8 @@ inline std::unordered_set<Reg> proven_array_indices(
         pending.pop_front();
         upper.clear();
         if (n==0 && inputs)
-            for (const auto& [id,d]:*inputs) upper.emplace(id,d.high);
+            for (const auto& p:f.parameters)
+                if (auto it=inputs->find(p.id);it!=inputs->end()) upper.emplace(p.id,it->second.high);
         constants.clear();
         const auto& b=f.blocks[n];
         auto& in=incoming[n];
@@ -247,6 +250,12 @@ inline std::unordered_set<Reg> proven_array_indices(
                         (*domains)[id]={v,{v,0},v,v};
                     }
                 }
+                continue;
+            }
+            if (inst.op==Op::Call && inputs && inputs->contains(id)) {
+                // Supplied domains for direct results are valid only on
+                // the continuation where the call succeeded.
+                upper.emplace(id,inputs->at(id).high);
                 continue;
             }
             if (inst.op==Op::Constant || inst.op==Op::ArrayLength) {

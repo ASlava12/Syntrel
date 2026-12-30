@@ -8,25 +8,33 @@
 
 namespace lang::detail {
 using CallbackArrays=std::unordered_map<const Function*,std::unordered_map<Reg,const Type*>>;
-using IndexInputs=std::unordered_map<const Function*,IndexDomains>;
+using CallbackIndices=std::unordered_map<const Function*,IndexDomains>;
 
-// Solve numeric arguments before resolving any callback. Only direct
-// callers can narrow an input. An entry, task, or address-taken function
-// can also receive arbitrary arguments, including through a closure.
-inline IndexInputs callback_index_inputs(const auto& code,const CallbackArrays& tables) {
+// Every published fact must already be safe: an unvisited caller or
+// callee contributes the entire domain, never an empty set. This lets
+// both arguments and results propagate around cycles without assuming
+// that the first path into a function is its only input.
+inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& tables) {
     if (tables.empty()) return {};
-    struct Call { const Function* target; const Instruction* site; };
+    struct Call { const Function* fn; const Instruction* site; };
     struct State {
-        std::vector<const Function*> callers;
-        std::vector<Call> calls;
+        std::vector<Call> callers,calls;
+        IndexDomains values;
+        IndexDomain result;
         bool external{},needed{},queued{};
         unsigned visits{};
+        IndexDomain get(Reg id) const {
+            auto it=values.find(id);
+            return it==values.end()?IndexDomain{}:it->second;
+        }
     };
+    using array_bounds::u64;
     std::unordered_map<const Function*,State> states;
     for (std::size_t i=0;i<code.discovered.size();++i) {
         auto* f=code.discovered[i];
         auto& state=states[f];
-        if (code.parents[i]==SIZE_MAX) state.external=true;
+        if (code.parents[i]==SIZE_MAX || std::none_of(f->parameters.begin(),f->parameters.end(),
+                [](const Binding& p){return u64(p.type);})) state.external=true;
         const auto& reached=code.blocks.at(f->name);
         for (std::size_t b=0;b<f->blocks.size();++b) if (reached[b])
             for (const auto& inst:f->blocks[b].instructions) {
@@ -36,66 +44,81 @@ inline IndexInputs callback_index_inputs(const auto& code,const CallbackArrays& 
                 if (inst.op!=Op::Call) continue;
                 auto* target=code.definitions.at(inst.callee);
                 state.calls.push_back({target,&inst});
-                states[target].callers.push_back(f);
+                states[target].callers.push_back({f,&inst});
             }
     }
-    // Restrict the extra MIR passes to ancestors of a callback table.
-    std::vector<const Function*> ancestors;
-    for (auto* f:code.discovered) if (tables.contains(f)) ancestors.push_back(f);
-    std::deque<const Function*> pending;
-    while (!ancestors.empty()) {
-        auto* f=ancestors.back();
-        ancestors.pop_back();
+    // Follow arguments upstream and direct UInt64 returns downstream.
+    std::vector<const Function*> dependencies;
+    for (auto* f:code.discovered) if (tables.contains(f)) dependencies.push_back(f);
+    while (!dependencies.empty()) {
+        auto* f=dependencies.back();
+        dependencies.pop_back();
         auto& state=states.at(f);
         if (state.needed) continue;
         state.needed=true;
-        if (state.external || std::none_of(f->parameters.begin(),f->parameters.end(),
-                [](const Binding& p){return array_bounds::u64(p.type);})) {
-            state.external=true;
+        if (!state.external)
+            for (auto caller:state.callers) dependencies.push_back(caller.fn);
+        for (auto callee:state.calls)
+            if (u64(callee.fn->result)) dependencies.push_back(callee.fn);
+    }
+    std::deque<const Function*> pending;
+    auto schedule=[&](const Function* f) {
+        auto& state=states.at(f);
+        // Keep the last conservative result on long dependency cycles.
+        if (state.needed && !state.queued && state.visits<8) {
             state.queued=true;
             pending.push_back(f);
-        } else ancestors.insert(ancestors.end(),state.callers.begin(),state.callers.end());
-    }
-    IndexInputs inputs;
+        }
+    };
+    for (auto* f:code.discovered) schedule(f);
     while (!pending.empty()) {
         auto* f=pending.front();
         pending.pop_front();
         auto& state=states.at(f);
         state.queued=false;
-        // A recursive call can grow an interval indefinitely. After
-        // widening, propagate unrestricted parameters one last time.
-        if (++state.visits==8) {
-            state.external=true;
-            inputs.erase(f);
+        ++state.visits;
+        IndexDomains inputs;
+        if (!state.external) for (auto [caller,site]:state.callers) {
+            const auto& source=states.at(caller);
+            for (std::size_t j=0;j<f->parameters.size();++j) {
+                const auto& p=f->parameters[j];
+                if (!u64(p.type)) continue;
+                const auto d=source.get(site->operands.at(j));
+                auto [it,first]=inputs.emplace(p.id,d);
+                if (!first) it->second=it->second.join(d);
+            }
         }
-        IndexDomains values;
-        bool analyzed=false;
-        for (const auto& [target,site]:state.calls) {
-            auto& next=states.at(target);
-            if (!next.needed || next.external) continue;
-            if (!analyzed) {
-                proven_array_indices(*f,nullptr,&values,state.external?nullptr:&inputs.at(f));
-                analyzed=true;
+        for (auto [target,site]:state.calls)
+            if (u64(target->result)) inputs.emplace(site->result.id,states.at(target).result);
+
+        IndexDomains previous;
+        previous.swap(state.values);
+        proven_array_indices(*f,nullptr,&state.values,&inputs);
+        for (auto [target,site]:state.calls) {
+            if (states.at(target).external) continue;
+            for (auto r:site->operands) {
+                auto it=previous.find(r);
+                const auto old=it==previous.end()?IndexDomain{}:it->second;
+                if (old!=state.get(r)) { schedule(target);break; }
             }
-            auto& args=inputs[target];
-            bool changed=false;
-            for (std::size_t j=0;j<target->parameters.size();++j) {
-                const auto& p=target->parameters[j];
-                if (!array_bounds::u64(p.type)) continue;
-                auto source=values.find(site->operands.at(j));
-                const auto d=source==values.end()?IndexDomain{}:source->second;
-                auto [it,first]=args.emplace(p.id,d);
-                const auto joined=it->second.join(d);
-                if (first || joined!=it->second) changed=true;
-                it->second=joined;
-            }
-            if (changed && !next.queued) {
-                next.queued=true;
-                pending.push_back(target);
-            }
+        }
+        if (!u64(f->result)) continue;
+        std::optional<IndexDomain> result;
+        const auto& reached=code.blocks.at(f->name);
+        for (std::size_t i=0;i<f->blocks.size();++i) {
+            const auto& exit=f->blocks[i].exit;
+            if (!reached[i] || exit.kind!=ExitKind::Return) continue;
+            const auto d=state.get(*exit.value);
+            result=result?result->join(d):d;
+        }
+        if (result && *result!=state.result) {
+            state.result=*result;
+            for (auto caller:state.callers) schedule(caller.fn);
         }
     }
-    return inputs;
+    CallbackIndices indices;
+    for (const auto& [f,_]:tables) indices.emplace(f,std::move(states.at(f).values));
+    return indices;
 }
 
 // A call site pays for exactly one target. Follow callable values through
@@ -177,16 +200,14 @@ inline FiniteCalls finite_calls(const auto& code) {
             for (const auto& inst:b.instructions) remember(inst.result);
         }
     }
-    const auto inputs=callback_index_inputs(code,tables);
+    const auto indices=callback_indices(code,tables);
     for (auto* f:code.discovered) {
         const auto& reached=code.blocks.at(f->name);
-        IndexDomains indices;
         const auto arrays=tables.find(f);
-        if (arrays!=tables.end())
-            proven_array_indices(*f,nullptr,&indices,inputs.contains(f)?&inputs.at(f):nullptr);
         auto index_of=[&](const Instruction& inst) {
-            auto it=indices.find(inst.operands[1]);
-            return it==indices.end()?IndexDomain{}:it->second;
+            const auto& values=indices.at(f);
+            auto it=values.find(inst.operands[1]);
+            return it==values.end()?IndexDomain{}:it->second;
         };
         for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
             const auto& block=f->blocks[i];

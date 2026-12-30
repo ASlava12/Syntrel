@@ -3061,3 +3061,27 @@ syntrel emit-object "$src" through through.o riscv64-virt --stack-guard --report
 с 48 до 46 шагов при глубине 4. Максимальный путь в объекте RV64
 сократился с 1392 до 608 байт, запас стека с учётом защитных кадров —
 с 3472 до 2688 байт.
+
+### Возвращаемый индекс таблицы (ADR 1163)
+
+В [masked_table.lsyn](masked_table.lsyn) функция `choose_slot`
+возвращает `x & 5` или `(x & 4) | 1`. Функция `select_slot` передаёт
+результат в `returned`, откуда индекс через `route` попадает в `dispatch`.
+Оба варианта исключают ячейку 2 с обработчиком `audit`.
+
+```sh
+src=examples/kernel/riscv64/masked_table.lsyn
+syntrel step-graph "$src" returned
+syntrel step-bound "$src" returned
+syntrel run --steps 52 "$src" returned 339970
+syntrel jit --steps 52 "$src" returned 331784
+syntrel emit-object "$src" returned returned.o riscv64-virt --stack-guard --report
+```
+
+Оба запуска возвращают 83. Для того же исходного кода расчётная
+граница снизилась с 54 до 52 шагов при глубине 4, а запас стека RV64
+с защитными кадрами — с 3472 до 2688 байт.
+
+Для проверки замените второе выражение в `choose_slot` на `x & 7`.
+В графе вызовов внутри `dispatch` появится `audit`. Тест QEMU
+проверяет этот путь на входе `0x5200a`.

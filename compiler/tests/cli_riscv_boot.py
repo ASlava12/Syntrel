@@ -498,6 +498,19 @@ function boot(x: UInt[64]) -> UInt[64]:
             execute(0, b"")
     assert limits[0] < limits[1], limits
 
+    # A second return can admit audit, including through a relay.
+    callback.write_text(masked.read_text().replace("    return (x & 4) | 1", "    return x & 7"))
+    limits = []
+    for source, args in [(masked, (0x53002, 0x51001, 0x51008, 0x5100c)),
+                         (callback, (0x53002, 0x5200a))]:
+        _, reserve = emit(source, "returned", page)
+        limits.append(reserve)
+        for arg in args:
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {arg}"))
+            link()
+            execute(0, b"")
+    assert limits[0] < limits[1], limits
+
     # The indirect forwarder's parameter is opaque. A dynamic read
     # must keep the indirect call even when the other slot is known.
     callback.write_text(choice[:choice.index("function boot")] + """function forwarder(f: (UInt[64]) -> UInt[64] effects []) -> (UInt[64]) -> UInt[64] effects []:
