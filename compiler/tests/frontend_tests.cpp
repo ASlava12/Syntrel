@@ -3989,6 +3989,70 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void lambda_call_inputs() {
+    auto m=compile(R"LANG(function inc() -> Int:
+    val inc = x => x + 1
+    return inc(41)
+function snapshot(n: Int) -> Int:
+    var offset = n
+    val add = (a, b: Int) => offset + a + b
+    offset = 0
+    return add(1, 0)
+function pipe(n: Int) -> Int:
+    val add = (a, b) => a + b
+    return n |> add(1, it)
+function later() -> Int:
+    val id = x => x
+    val answer = 42
+    return id(answer)
+function generic[T](x: T) -> T:
+    val id = a => a
+    return id(x)
+function effect(n: Int) -> Int:
+    val io = x => Shared(x).get()
+    return generic(io(n) + 1)
+function narrow(n: UInt[8]) -> UInt[8]:
+    val id = x => x
+    ignore id(1)
+    return id(n)
+function compound() -> Bool:
+    val id = a => a
+    val eq = (a, b) => a == b
+    return eq(id("a"), "a") and eq("b", id("b"))
+function shadow(n: Text) -> Int:
+    if true:
+        val inc = x => x + 1
+        val n: Int = 41
+        return inc(n)
+    return 0
+function higher(n: Int) -> Int:
+    val create = effect
+    val use = f => f(n)
+    return use(create)
+function in_loop(n: Int) -> Int:
+    var total = 0
+    for i in range(n):
+        val inc = x => x + 1
+        total += inc(i)
+    return total
+)LANG");
+    for (auto name:{"inc","later"}) check(interpret(m,name).str()=="42","infer from literal or later local");
+    for (auto name:{"snapshot","pipe","effect"})
+        check(interpret(m,name,{integer("41")}).str()=="42","call inputs preserve captures, pipeline position and generic arguments");
+    check(m.function("effect").inferred_effects==effect_identity &&
+        m.function("higher").inferred_effects==effect_identity,"implicit inputs retain direct and higher-order effects");
+    check(interpret(m,"shadow",{Value::blob(Type::text(),"outer")}).str()=="42","later local hides outer input type");
+    check(interpret(m,"narrow",{Value::integer(Type::natural(8),llvm::APInt(8,42))}).str()=="42",
+        "concrete input constrains earlier integer literal");
+    check(interpret(m,"compound").str()=="true","different calls supply different parameter types");
+    check(interpret(m,"in_loop",{integer("3")}).str()=="6","lambda declared inside loop");
+    rejects("E_LITERAL",[]{compile(R"LANG(function bounded(n: UInt[8]) -> UInt[8]:
+    val id = x => x
+    ignore id(256)
+    return id(n)
+)LANG");});
+}
+
 void typed_lambdas() {
     auto m=compile(R"LANG(type Number = Int
 function identity[T](x: T) -> T:
@@ -4211,6 +4275,11 @@ function result_value(value: Int) -> Result[Int, Bool]:
         {"E_TYPE","    val f: Fn = (x: Bool) => 1\n"},
         {"E_EFFECT","    effects []\n    val f = (x: Int) => Shared(x).get()\n    ignore f(1)\n"},
         {"E_EFFECT","    val f: Fn = (x: Int) => Shared(x).get()\n"},
+        {"E_INFER","    val f = x => x\n    val g: (Int) -> Int effects [] = f => f(1)\n"},
+        {"E_INFER","    val f = x => x\n    if true:\n        val f = (y: Bool) => y\n        ignore f(true)\n"},
+        {"E_TYPE","    val id = x => x\n    ignore id(1)\n    ignore id(\"a\")\n"},
+        {"E_EFFECT","    effects []\n    val f = x => Shared(x).get()\n    ignore f(1)\n"},
+        {"E_MUST_USE","    val r = result_value(1)\n    val f = _ => 1\n    ignore f(r)\n"},
         {"E_INFER","    val callback = x => x\n"},
         {"E_ARGUMENT","    val callback: Fn = () => 1\n"},
         {"E_NAME","    val callback: (Int, Int) -> Int effects [] = (x, x) => x\n"},
@@ -4502,7 +4571,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

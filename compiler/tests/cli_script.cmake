@@ -20,6 +20,16 @@ run(0 "" "^$" "${CLI}" build "${SCRIPT}" "${out}")
 run(0 "Hello, world!\n" "^$" "${out}" "${invalid}")
 set(src "${tmp}/root.lsyn")
 file(WRITE "${src}" [=[
+val inc = x => x + 1
+stdout.write_line(f"{inc(41)}")?
+]=])
+foreach(mode start start-jit)
+    run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${src}" "${out}")
+run(0 "42\n" "^$" "${out}")
+
+file(WRITE "${src}" [=[
 defer:
     ignore console.write_line("cleanup")
 ignore console.write_line("before")

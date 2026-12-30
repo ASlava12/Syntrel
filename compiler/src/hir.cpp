@@ -10730,12 +10730,121 @@ private:
         pop_scope();
         return result;
     }
+    static bool needs_lambda_inputs(const Stmt& stmt) {
+        if (stmt.kind!=StmtKind::Val || stmt.annotation || stmt.pattern || stmt.name.empty() ||
+            stmt.name=="_" || stmt.expressions.size()!=1) return false;
+        const auto& init=stmt.expressions.front();
+        return init.kind==ExprKind::Lambda && std::any_of(init.lambda_parameters.begin(),init.lambda_parameters.end(),
+            [](const auto& p){return !p.annotation;});
+    }
+    struct LambdaArgument {
+        std::size_t position;
+        const Expr* value;
+        const Stmt* later_binding;
+    };
+    using LambdaCalls=std::map<const Stmt*,std::vector<LambdaArgument>>;
+    // Index direct calls once per block. Never resolve a later expression in
+    // the environment of the declaration, or look through a new lexical scope.
+    static LambdaCalls lambda_calls(const std::vector<Stmt>& body) {
+        LambdaCalls calls;
+        std::map<std::string_view,const Stmt*> bindings;
+        std::vector<std::pair<const Expr*,const Expr*>> pending;
+        for (const auto& stmt:body) {
+            for (auto it=stmt.expressions.rbegin();it!=stmt.expressions.rend();++it) pending.emplace_back(&*it,nullptr);
+            for (const auto& step:stmt.target_path) if (step.index) pending.emplace_back(&*step.index,nullptr);
+            while (!pending.empty()) {
+                auto [e,pipe]=pending.back();pending.pop_back();
+                if (e->kind==ExprKind::Lambda || e->kind==ExprKind::TaskScope) continue;
+                if (e->kind==ExprKind::Pipe && e->args.size()==2) {
+                    pending.emplace_back(&e->args[1],&e->args[0]);
+                    pending.emplace_back(&e->args[0],nullptr);
+                    continue;
+                }
+                for (auto it=e->args.rbegin();it!=e->args.rend();++it)
+                    pending.emplace_back(&*it,e->kind==ExprKind::Propagate?pipe:nullptr);
+                if (e->kind!=ExprKind::Call) continue;
+                auto found=bindings.find(e->name);
+                if (found==bindings.end()) continue;
+                auto entry=calls.find(found->second);
+                if (entry==calls.end()) continue;
+                const auto& params=entry->first->expressions.front().lambda_parameters;
+                if (params.size()!=e->args.size()) continue;
+                for (std::size_t i=0;i<params.size();++i) {
+                    if (params[i].annotation) continue;
+                    auto* arg=e->args[i].kind==ExprKind::PipeInput?pipe:&e->args[i];
+                    if (!arg) continue;
+                    const Stmt* later=nullptr;
+                    if (arg->kind==ExprKind::Name) {
+                        auto local=bindings.find(arg->name);
+                        // Both pointers refer to elements of this block. A
+                        // later binding may hide a different outer variable.
+                        if (local!=bindings.end() && local->second>=entry->first) later=local->second;
+                    }
+                    entry->second.push_back({i,arg,later});
+                }
+            }
+            if (stmt.kind!=StmtKind::Val && stmt.kind!=StmtKind::Var &&
+                !(stmt.kind==StmtKind::Match && (stmt.match_mode==MatchMode::Val || stmt.match_mode==MatchMode::Var))) continue;
+            if (stmt.pattern) {
+                auto bind_pattern=[&](auto& self,const BindingPattern& p)->void {
+                    if (!p.name.empty()) bindings[p.name]=&stmt;
+                    for (const auto& child:p.elements) self(self,child);
+                };
+                bind_pattern(bind_pattern,*stmt.pattern);
+            } else {
+                bindings[stmt.name]=&stmt;
+                if (needs_lambda_inputs(stmt)) calls.try_emplace(&stmt);
+            }
+        }
+        return calls;
+    }
+    void infer_lambda_inputs(Expr& lambda,const std::vector<LambdaArgument>& args) const {
+        // A numeric literal can take a later concrete width. A local has
+        // already acquired its type, even if initialized by the same literal.
+        const auto integer=Type::big_integer(),floating=Type::floating(64);
+        struct Hint { const Type* type{}; bool flexible{}; };
+        std::vector<Hint> hints(lambda.lambda_parameters.size());
+        for (const auto& [i,value,later]:args) {
+            auto& hint=hints[i];
+            if (hint.type && !hint.flexible) continue;
+            if (later && (later->pattern || later->kind==StmtKind::Match || later->expressions.size()!=1)) continue;
+            const auto& arg=later?later->expressions.front():*value;
+            const Type* type=nullptr;
+            bool flexible=false;
+            if (later && later->annotation) type=&*later->annotation;
+            else if (arg.kind==ExprKind::Name && !later) {
+                auto local=bindings_.find(arg.name);
+                if (local==bindings_.end() || local->second.empty()) continue;
+                type=&output_.locals[local->second.back()].type;
+            } else if (arg.kind==ExprKind::Cast && arg.target) type=&*arg.target;
+            else if (arg.kind==ExprKind::Literal && arg.literal && !arg.literal->type.is_big_integer())
+                type=&arg.literal->type;
+            else {
+                if (hint.type && !later) continue;
+                if (integer_expression_shape(arg)) type=&integer;
+                else if (float_literal_shape(arg)) type=&floating;
+                else continue;
+                flexible=!later;
+            }
+            if (hint.type && !(hint.type->is_integer()?type->is_integer():type->is_float())) continue;
+            hint={type,flexible};
+        }
+        for (std::size_t i=0;i<hints.size();++i)
+            if (hints[i].type) lambda.lambda_parameters[i].annotation=*hints[i].type;
+    }
     std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting) {
         std::vector<Statement> result;
         bool falls = true;
+        std::optional<LambdaCalls> calls;
         for (const auto& stmt : body) {
             auto prior_break=loop_has_break_;
-            auto [typed, next_falls] = statement(stmt, nesting);
+            std::unique_ptr<Stmt> inferred;
+            if (needs_lambda_inputs(stmt)) {
+                if (!calls) calls=lambda_calls(body);
+                inferred=std::make_unique<Stmt>(stmt);
+                infer_lambda_inputs(inferred->expressions.front(),calls->at(&stmt));
+            }
+            auto [typed, next_falls] = statement(inferred?*inferred:stmt, nesting);
             if (!falls) loop_has_break_=prior_break;
             result.push_back(std::move(typed));
             // Still check unreachable statements, without restoring reachability.
