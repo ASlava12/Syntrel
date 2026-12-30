@@ -1,0 +1,33 @@
+function inc(x: UInt[64]) -> UInt[64]:
+    return x + 1
+
+function dec(x: UInt[64]) -> UInt[64]:
+    var data = array.fill(x, 32)
+    data[x & 31] = x - 1
+    return data[x & 31]
+
+function apply(f: (UInt[64]) -> UInt[64] effects [], x: UInt[64]) -> UInt[64]:
+    return f(x)
+
+function identity(x: UInt[64]) -> UInt[64]:
+    return x
+
+struct Pair:
+    var first: (UInt[64]) -> UInt[64] effects []
+    other: (UInt[64]) -> UInt[64] effects []
+
+function incrementer() -> Pair:
+    return Pair(inc, identity)
+
+function decrementer() -> Pair:
+    return Pair(dec, identity)
+
+function select(p: Pair, x: UInt[64]) -> UInt[64]:
+    val (q, n) = (p, x)
+    return apply(q.first, n)
+
+function boot(x: UInt[64]) -> UInt[64]:
+    var make: () -> Pair effects [] = incrementer
+    if (x & 1) == 0:
+        make = decrementer
+    return select(make(), x >> 12) + 1

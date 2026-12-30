@@ -39,8 +39,8 @@ function opaque(x: Int) -> (Int) -> Int effects []:
     if x == 0:
         return inc
     val f: (Int) -> Int effects [] = inc
-    val (g, n) = (f, x)
-    return g
+    val items = array.fill(f, 2)
+    return items[0]
 
 function unknown(x: Int) -> Int:
     return indirect(opaque(x), x)
@@ -328,6 +328,39 @@ function ref_dynamic(n: UInt[64]) -> UInt[64]:
     path.write_text(factories.replace("    return inc", """    val f: (UInt[64]) -> UInt[64] effects [] = inc
     val (g, n) = (f, 0)
     return g"""))
+    automatic("boot", graph("boot"))
+
+    # Two factories return nested callable fields. Their neighbour has
+    # the same signature but must never contribute to the selected set.
+    handlers = (build_elf.SRC / "handlers.lsyn").read_text()
+
+    def targets(source):
+        path.write_text(source)
+        functions = graph("boot")
+        automatic("boot", functions)
+        return {functions[i][0] for name, blocks, _, _, _ in functions.values() if name == "apply"
+                for _, _, _, sites in blocks.values() for site in sites for i in site}
+
+    assert targets(handlers) == {"inc", "dec"}
+    assert targets(handlers.replace("q.first", "q.other")) == {"identity"}
+    replaced = handlers.replace("    val (q, n) = (p, x)", """    var q = p
+    q.first = q.other
+    val n = x""")
+    assert targets(replaced) == {"identity"}
+    assert targets(replaced.replace("q.first = q.other", "q.first = inc").replace(
+        "apply(q.first", "apply(q.other")) == {"identity"}
+    joined = handlers[:handlers.index("function boot")] + """function boot(x: UInt[64]) -> UInt[64]:
+    var p = incrementer()
+    if (x & 1) == 0:
+        p = decrementer()
+    return select(p, x >> 12) + 1
+"""
+    assert targets(joined) == {"inc", "dec"}
+    mixed = handlers.replace("    return Pair(inc, identity)", """    val p = Pair(inc, identity)
+    val items = array.fill(p.first, 2)
+    return Pair(items[0], identity)""")
+    assert targets(mixed.replace("q.first", "q.other")) == {"identity"}
+    path.write_text(mixed)
     unsupported("boot", b"unknown indirect call target in apply")
 
     # The most expensive callback is shallower. Charge the maximum once

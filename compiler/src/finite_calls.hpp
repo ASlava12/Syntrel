@@ -12,7 +12,29 @@ namespace lang::detail {
 // unknown producer poisons the entire set, including across loop backedges.
 using FiniteCalls=std::unordered_map<const Instruction*,std::vector<const Function*>>;
 inline FiniteCalls finite_calls(const auto& code) {
-    using Key=std::pair<std::string_view,uint64_t>;
+    using Path=std::vector<std::size_t>;
+    struct Key {
+        std::string_view name;
+        uint64_t reg;
+        Path path{};
+        auto operator<=>(const Key&) const = default;
+    };
+    // Visit only inline products. Arrays and sum payloads are opaque,
+    // and a callable's signature is not part of its stored value.
+    auto fields=[](const Type& type,auto visit) {
+        Path path;
+        auto walk=[&](auto& self,const Type& t)->void {
+            if (t.is_callable()) visit(path);
+            else if (t.is_product()) {
+                for (std::size_t i=0;i<t.elements.size();++i) {
+                    path.push_back(i);
+                    self(self,t.elements[i]);
+                    path.pop_back();
+                }
+            }
+        };
+        walk(walk,type);
+    };
     constexpr uint64_t result=UINT64_MAX; // outside the Reg domain
     struct Flow {
         std::vector<Key> users;
@@ -25,8 +47,9 @@ inline FiniteCalls finite_calls(const auto& code) {
     std::vector<std::pair<Key,const Instruction*>> indirect;
     FiniteCalls calls;
     auto external=[&](const Function& fn) {
-        for (const auto& p:fn.parameters) if (p.type.is_callable())
-            work.emplace_back(Key{fn.name,p.id},nullptr);
+        for (const auto& p:fn.parameters) fields(p.type,[&](const Path& path) {
+            work.emplace_back(Key{fn.name,p.id,path},nullptr);
+        });
     };
     external(*code.discovered.front());
     for (auto* f:code.discovered) {
@@ -40,34 +63,53 @@ inline FiniteCalls finite_calls(const auto& code) {
                     calls[&inst].push_back(target);
                     for (std::size_t j=0;j<target->parameters.size();++j) {
                         const auto& p=target->parameters[j];
-                        if (p.type.is_callable())
-                            flow[{f->name,inst.operands.at(j)}].users.emplace_back(target->name,p.id);
+                        fields(p.type,[&](const Path& path) {
+                            flow[{f->name,inst.operands.at(j),path}].users.push_back({target->name,p.id,path});
+                        });
                     }
                 } else if (inst.op==Op::CallIndirect) {
                     indirect.emplace_back(Key{f->name,inst.operands.front()},&inst);
                 }
-                if (!inst.result.type.is_callable()) continue;
-                Key dest{f->name,inst.result.id};
-                if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
-                    const auto* target=code.definitions.at(inst.callee);
-                    external(*target);
-                    work.emplace_back(dest,target);
-                } else if (inst.op==Op::FunctionWiden)
-                    flow[{f->name,inst.operands.front()}].users.push_back(dest);
-                else if (inst.op==Op::Call)
-                    flow[{inst.callee,result}].users.push_back(dest);
-                else if (inst.op==Op::CallIndirect)
-                    flow[{f->name,inst.operands.front()}].factory_results.push_back(dest);
-                else work.emplace_back(dest,nullptr);
+                fields(inst.result.type,[&](const Path& path) {
+                    Key dest{f->name,inst.result.id,path};
+                    if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
+                        const auto* target=code.definitions.at(inst.callee);
+                        external(*target);
+                        work.emplace_back(dest,target);
+                    } else if (inst.op==Op::FunctionWiden)
+                        flow[{f->name,inst.operands.front()}].users.push_back(dest);
+                    else if (inst.op==Op::Call)
+                        flow[{inst.callee,result,path}].users.push_back(dest);
+                    else if (inst.op==Op::CallIndirect)
+                        flow[{f->name,inst.operands.front()}].factory_results.push_back(dest);
+                    else if (inst.op==Op::Project) {
+                        Path source{*inst.index};
+                        source.insert(source.end(),path.begin(),path.end());
+                        flow[{f->name,inst.operands.front(),source}].users.push_back(dest);
+                    } else if (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::ReplaceField) {
+                        // Replacement creates a new SSA value. Its siblings
+                        // still come from the old value at the same path.
+                        if (inst.op==Op::ReplaceField && path.front()!=*inst.index)
+                            flow[{f->name,inst.operands.front(),path}].users.push_back(dest);
+                        else {
+                            auto arg=inst.operands.at(inst.op==Op::ReplaceField?1:path.front());
+                            flow[{f->name,arg,Path(path.begin()+1,path.end())}].users.push_back(dest);
+                        }
+                    } else work.emplace_back(dest,nullptr);
+                });
             }
             // Only successful MIR returns carry a callable. Runtime errors
             // bypass the continuation, including its indirect call.
-            if (f->result.is_callable() && block.exit.kind==ExitKind::Return)
-                flow[{f->name,*block.exit.value}].users.emplace_back(f->name,result);
+            if (block.exit.kind==ExitKind::Return)
+                fields(f->result,[&](const Path& path) {
+                    flow[{f->name,*block.exit.value,path}].users.push_back({f->name,result,path});
+                });
             for (const auto& edge:block.exit.edges) {
                 const auto& params=f->blocks[edge.target].parameters;
-                for (std::size_t j=0;j<params.size();++j) if (params[j].type.is_callable())
-                    flow[{f->name,edge.arguments.at(j)}].users.emplace_back(f->name,params[j].id);
+                for (std::size_t j=0;j<params.size();++j)
+                    fields(params[j].type,[&](const Path& path) {
+                        flow[{f->name,edge.arguments.at(j),path}].users.push_back({f->name,params[j].id,path});
+                    });
             }
         }
     }
@@ -86,7 +128,7 @@ inline FiniteCalls finite_calls(const auto& code) {
                 work.emplace_back(dest,nullptr);
                 continue;
             }
-            auto& returns=flow[{target->name,result}];
+            auto& returns=flow[{target->name,result,dest.path}];
             returns.users.push_back(dest);
             if (returns.unknown) work.emplace_back(dest,nullptr);
             else for (auto [name,fn]:returns.targets) work.emplace_back(dest,fn);

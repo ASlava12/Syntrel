@@ -2867,7 +2867,7 @@ syntrel emit-object choice.lsyn boot choice.o riscv64-virt --stack-guard --repor
 по-прежнему может помешать расчёту.
 
 Если источник функции проследить нельзя, например при извлечении её
-из кортежа, компилятор сохраняет косвенный вызов.
+из массива, компилятор сохраняет косвенный вызов.
 Если он остаётся после оптимизаций, в отчёте будет `indirect call`.
 При выпуске объекта компилятор проверяет расход стека. Для оценки
 числа шагов и глубины вызовов примените `syntrel step-bound choice.lsyn boot`.
@@ -2898,3 +2898,24 @@ syntrel emit-object "$src" boot callbacks.o riscv64-virt --stack-guard --report
 `boot`, `apply` и `dec`. Вместе с защитными кадрами требуется 880 байт.
 Тест QEMU проверяет оба варианта с этим запасом и обработку ошибки
 вычитания на нулевом входе.
+
+### Обработчики в полях (ADR 1157)
+
+В [handlers.lsyn](handlers.lsyn) фабрика возвращает структуру `Pair`.
+Функция `select` извлекает её из кортежа и передаёт поле `first` в
+`apply`. В графе у вызова внутри `apply` две цели, `inc` и `dec`.
+В соседнем поле `other` хранится `identity` с той же сигнатурой.
+Она не входит в стоимость этого вызова.
+
+```sh
+src=examples/kernel/riscv64/handlers.lsyn
+syntrel step-graph "$src" boot
+syntrel step-bound "$src" boot
+syntrel run --steps 38 "$src" boot 339968
+syntrel jit --steps 38 "$src" boot 331777
+syntrel emit-object "$src" boot handlers.o riscv64-virt --stack-guard --report
+```
+
+Оба запуска возвращают 83. В этой сборке верхняя граница составляет
+38 шагов при глубине 4. Для объекта RV64 требуется 1008 байт стека
+с учётом защитных кадров.

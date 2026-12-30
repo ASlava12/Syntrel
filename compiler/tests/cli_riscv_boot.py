@@ -424,7 +424,7 @@ function boot(x: UInt[64]) -> UInt[64]:
     return apply(choose(x), x >> 12) + 1
 """
     callback.write_text(factory)
-    for source in (callback, src / "callbacks.lsyn"):
+    for source in (callback, src / "callbacks.lsyn", src / "handlers.lsyn"):
         frame, reserve = emit(source, "boot", page)
         assert frame >= 256 and reserve >= 3 * frame
         for argument, status in [(0x53000, 0), (0x51001, 0), (0, 2)]:
@@ -440,11 +440,13 @@ function boot(x: UInt[64]) -> UInt[64]:
     link()
     execute(2, b"")
 
-    # A callable extracted from a tuple is opaque. One such return must
+    # A callable loaded from an array is opaque. One such return must
     # keep the indirect call even when the other branch is known.
     callback.write_text(factory.replace("    return inc", """    val f: (UInt[64]) -> UInt[64] effects [] = inc
-    val (g, n) = (f, x)
-    return g"""))
+    val g: (UInt[64]) -> UInt[64] effects [] = dec
+    var items = array.fill(g, 2)
+    items[1] = f
+    return items[x & 1]"""))
     emit(callback, "boot", page, unknown=b"indirect call")
     for argument in (0x53000, 0x51001):
         injected.write_text(template.replace("li t0, 0x53000", f"li t0, {argument}"))
