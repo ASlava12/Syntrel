@@ -3166,13 +3166,15 @@ syntrel emit-object "$src" boot forwarded.o riscv64-virt --stack-guard --report
 ### Таблица с отдельными типами для действий и проверка запроса
 
 В [wrapped.lsyn](wrapped.lsyn) функция `boot` получает таблицу из
-`handlers()` и выбирает действие по младшему биту. Функция `checked`
+`handlers()` и выбирает действие по младшему биту. Конструктор
+`Table(Array(Action(dec), Action(inc)))` задаёт оба действия сразу.
+Типы аргументов известны из объявления `Action`. Функция `checked`
 проверяет код запроса через `Request.try_create`.
 
 ```sh
 src=examples/kernel/riscv64/wrapped.lsyn
 syntrel step-bound "$src" boot
-syntrel run --steps 33 "$src" boot 339968
+syntrel run --steps 30 "$src" boot 339968
 syntrel step-bound "$src" checked
 syntrel jit --steps 22 "$src" checked 331777
 syntrel jit --steps 22 "$src" checked 339970

@@ -458,6 +458,32 @@ function boot(x: UInt[64]) -> UInt[64]:
     restored = mixed_table.replace("    return table", "    table[1] = inc\n    return table")
     assert table_targets(restored)[0] == {"inc", "dec"}
 
+    # Explicit operands are ordered. Only the last bucket merges the tail.
+    explicit = table[:table.index("    val first:")] + "    return Array(dec, inc)\n\n" + table[table.index("function boot"):]
+    for entry in ("boot", "poll"):
+        assert table_targets(explicit, entry)[0] == {"inc", "dec"}
+        for slot, expected in [(0, "dec"), (1, "inc")]:
+            fixed = explicit.replace("table[x & 3]", f"table[{slot}]").replace("get(x & 3)", f"get({slot})")
+            assert table_targets(fixed, entry)[0] == {expected}
+    tail = explicit.replace(", 2]", ", 34]").replace("Array(dec, inc)", "Array(" + "dec, " * 33 + "inc)")
+    for slot in (30, 31, 32, 33):
+        names, budget = table_targets(tail.replace("table[x & 3]", f"table[{slot}]"))
+        assert names == ({"dec"} if slot == 30 else {"inc", "dec"})
+        for mode in ("run", "jit"):
+            arg = 0x51000 if slot == 33 else 0x53000
+            assert int(subprocess.check_output([cli, mode, "--steps", str(budget), path,
+                                                "boot", str(arg)], timeout=10)) == 83
+    opaque = tail.replace("    return Array(", """    val other: (UInt[64]) -> UInt[64] effects [] = inc
+    val items = [other, other]
+    return Array(""").replace(", inc)", ", items[0])")
+    assert table_targets(opaque.replace("table[x & 3]", "table[30]"))[0] == {"dec"}
+    path.write_text(opaque.replace("table[x & 3]", "table[31]"))
+    unsupported("boot", b"unknown indirect call target in boot")
+    rows = explicit.replace("    val f = table[x & 3]", """    val rows = Array(table, Array(inc, inc))
+    val f = rows[x & 1][0]""")
+    assert table_targets(rows)[0] == {"inc", "dec"}
+    assert table_targets(rows.replace("][0]", "][1]"))[0] == {"inc"}
+
     # Upper bounds alone cannot rule out slot 2 under a sparse mask.
     masked = (build_elf.SRC / "masked_table.lsyn").read_text()
     limited, small = table_targets(masked)
@@ -788,9 +814,9 @@ function boot(x: UInt[64]) -> UInt[64]:
             for mode in ("run", "jit"):
                 assert subprocess.check_output([cli, mode, "--steps", str(budget), path, entry,
                                                 str(arg)], timeout=10).strip() == b"83"
-    mixed = wrapped.replace("    slots[1] = Action(inc)", """    val other: Handler = inc
+    mixed = wrapped.replace("    return Table(Array(Action(dec), Action(inc)))", """    val other: Handler = inc
     val items = [other, other]
-    slots[1] = Action(items[0])""")
+    return Table(Array(Action(dec), Action(items[0])))""")
     path.write_text(mixed)
     unsupported("boot", b"unknown indirect call target in boot")
     path.write_text(mixed.replace("slots[x & 1]", "slots[0]"))

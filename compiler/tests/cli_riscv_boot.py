@@ -592,12 +592,15 @@ function boot(x: UInt[64]) -> UInt[64]:
             link()
             execute(0, b"")
 
-        # The explicit array constructor still hides the indirect source.
-        callback.write_text(program.replace("Wrapped(initial)", "Wrapped(Array(initial, initial)[x & 1])"))
-        emit(callback, "boot", page, unknown=b"indirect call")
+        # Select the same pair via an explicit table instead of a branch.
+        kind, pair = ("Handler", "dispatch, other") if program == numeric else ("Sender", "apply, relay")
+        callback.write_text(program[:program.index("    var initial:")] +
+                            f"    val choices: Array[{kind}, 2] = Array({pair})\n" +
+                            "    val initial = choices[(x >> 4) & 1]\n" +
+                            program[program.index("    val send = Wrapped"):])
+        _, reserve = emit(callback, "boot", page)
         for arg in args:
-            injected.write_text(template.replace("li t0, 0x53000", f"li t0, {arg}"))
-            assemble(injected)
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {arg}"))
             link()
             execute(0, b"")
 

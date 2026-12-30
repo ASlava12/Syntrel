@@ -272,7 +272,16 @@ inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
                         flow[{inst.callee,result,path}].users.push_back(dest);
                     else if (inst.op==Op::CallIndirect)
                         flow[{f->name,inst.operands.front()}].factory_results.push_back(dest);
-                    else if (inst.op==Op::ArrayFill) {
+                    else if (inst.op==Op::Array && !inst.index) {
+                        // Each explicit operand supplies one element. The last
+                        // bucket also covers the tail (all rows for nested
+                        // arrays). Packed runs have no 1:1 operand mapping.
+                        const auto slot=path.front();
+                        const auto end=slot+1==buckets(inst.result.type)?inst.operands.size():slot+1;
+                        const Path element(path.begin()+1,path.end());
+                        for (auto i=slot;i<end;++i)
+                            flow[{f->name,inst.operands[i],element}].users.push_back(dest);
+                    } else if (inst.op==Op::ArrayFill) {
                         flow[{f->name,inst.operands[0],Path(path.begin()+1,path.end())}].users.push_back(dest);
                     } else if (inst.op==Op::ReplaceIndex && inst.result.type.is_array()) {
                         const auto& array=inst.result.type;

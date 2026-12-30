@@ -13,10 +13,7 @@ type Slots = Array[Action, 2]
 distinct type Table = Slots
 
 function handlers() -> Table:
-    val first = Action(dec)
-    var slots = array.fill(first, 2)
-    slots[1] = Action(inc)
-    return Table(slots)
+    return Table(Array(Action(dec), Action(inc)))
 
 function boot(x: UInt[64]) -> UInt[64]:
     val slots = handlers() as Slots
