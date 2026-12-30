@@ -5145,8 +5145,10 @@ std::string step_graph(const VerifiedModule& module,std::string_view entry) {
                 if (inst.op==Op::Call) out<<ids.at(inst.callee)<<' ';
             }
             out<<'\n';
-            if (auto count=visits.find(i);count!=visits.end())
+            if (auto count=visits.total.find(i);count!=visits.total.end())
                 out<<"visits\t"<<i<<'\t'<<count->second<<'\n';
+            if (auto count=visits.per_entry.find(i);count!=visits.per_entry.end())
+                out<<"visits_per_entry\t"<<i<<'\t'<<count->second<<'\n';
         }
     }
     return out.str();

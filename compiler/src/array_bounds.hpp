@@ -92,7 +92,8 @@ inline std::unordered_map<Reg,Congruence> strides(const Function& f) {
 // Join inclusive upper bounds at block parameters. An unchanged value
 // forwarded around a nested loop keeps the bound from its outer guard.
 // All edges participate, including parallel edges and loop backedges.
-inline std::unordered_set<Reg> proven_array_indices(const Function& f) {
+inline std::unordered_set<Reg> proven_array_indices(
+        const Function& f,std::unordered_map<Reg,std::uint64_t>* parameter_bounds=nullptr) {
     using U=std::uint64_t;
     struct Incoming {
         std::vector<U> upper;
@@ -130,7 +131,11 @@ inline std::unordered_set<Reg> proven_array_indices(const Function& f) {
         for (std::size_t i=0;i<b.parameters.size();++i) {
             const auto& p=b.parameters[i];
             types.emplace(p.id,&p.type);
-            if (u64(p.type)) upper.emplace(p.id,in.upper[i]);
+            if (u64(p.type)) {
+                upper.emplace(p.id,in.upper[i]);
+                // Replace provisional bounds on every revisit, including widening.
+                if (parameter_bounds) (*parameter_bounds)[p.id]=bound(p.id);
+            }
         }
         const Instruction* test=nullptr;
         for (const auto& inst:b.instructions) {

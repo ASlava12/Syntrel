@@ -1,14 +1,18 @@
 #pragma once
-#include "lang/mir.hpp"
+#include "array_bounds.hpp"
+#include "lang/numeric.hpp"
 #include <algorithm>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace lang::detail {
-// Upper bounds per function invocation, including the final guard test.
+struct LoopVisits {
+    std::unordered_map<BlockId,std::uint64_t> total,per_entry;
+};
+// Upper bounds including the final guard test.
 // Analyze only single-entry cyclic components. An inner loop can restart
 // on every outer iteration, so a local trip count is not a visit bound.
-inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) {
+inline LoopVisits loop_visits(const Function& f) {
     using U=std::uint64_t;
     struct Input { BlockId from; Reg value; };
     std::unordered_map<Reg,std::vector<Input>> inputs;
@@ -62,7 +66,7 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
         U start,step,last; // last is an inclusive bound in the direction of travel
         U trips;           // body executions per loop entry
         U starts,bodies;   // loop entries and body executions per function call
-        bool up,uniform;
+        bool up,uniform,arithmetic;
     };
     // A block argument may carry the outer counter through a diamond or
     // around the inner loop. Stop at the enclosing header, never follow
@@ -88,44 +92,98 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
         }
         return found;
     };
-    std::unordered_map<BlockId,U> result;
-    std::vector<std::optional<BlockId>> owner(f.blocks.size());
-    while (!order.empty()) {
-        const auto h=order.back();
-        order.pop_back();
-        if (owner[h]) continue;
-        std::vector<BlockId> component{h};
-        owner[h]=h;
-        bool single=true;
-        for (std::size_t i=0;i<component.size();++i) {
-            for (auto pred:predecessors[component[i]]) {
-                if (!owner[pred]) {
-                    owner[pred]=h;
-                    component.push_back(pred);
-                } else if (owner[pred]!=h && i!=0) single=false;
-            }
+    // Follow unsigned mask sources through forwarding, clearing and OR.
+    // These operations cannot introduce a bit above every seed. Treat any
+    // unrecognized producer as full width, including a dynamic new bit.
+    std::optional<std::unordered_map<Reg,U>> bounds;
+    auto mask_width=[&](Reg value,unsigned width)->U {
+        // A right shift of the initial value can further reduce its width.
+        unsigned cap=width;
+        if (auto it=defs.find(value);it!=defs.end() && it->second->op==Op::Shr) {
+            const auto& shift=*it->second;
+            auto count=defs.find(shift.operands[1]);
+            if (count!=defs.end() && count->second->op==Op::Constant)
+                if (auto b=numeric::shift_bound(shift.result.type,*count->second->literal)) cap=b->bits;
         }
+        std::unordered_set<Reg> visited;
+        std::vector<Reg> work{value};
+        unsigned high=0;
+        while (!work.empty()) {
+            const auto r=work.back();
+            work.pop_back();
+            if (!visited.insert(r).second) continue;
+            if (auto it=inputs.find(r);it!=inputs.end()) {
+                for (auto arg:it->second) work.push_back(arg.value);
+                continue;
+            }
+            if (!defs.contains(r)) return cap;
+            const auto& inst=*defs.at(r);
+            const auto& args=inst.operands;
+            if (inst.op==Op::Constant) high=std::max(high,inst.literal->bits.getActiveBits());
+            else if (inst.op==Op::BitOr) {
+                work.push_back(args[0]);
+                work.push_back(args[1]);
+            } else if (inst.op==Op::BitAnd || inst.op==Op::Shr) {
+                // A constant AND mask also limits an unknown input.
+                work.push_back(inst.op==Op::BitAnd && literal(args[1])?args[1]:args[0]);
+            } else if (inst.op==Op::Shl && defs.contains(args[0]) &&
+                       defs.at(args[0])->op==Op::Constant) {
+                const unsigned base=defs.at(args[0])->literal->bits.getActiveBits();
+                auto shift=literal(args[1]);
+                if (!shift && defs.contains(args[1])) {
+                    const auto& index=*defs.at(args[1]);
+                    if (index.op==Op::Shr && array_bounds::u64(index.result.type)) {
+                        const auto by=literal(index.operands[1]);
+                        if (!bounds) proven_array_indices(f,&bounds.emplace());
+                        auto hi=bounds->find(index.operands[0]);
+                        if (hi!=bounds->end() && by && *by<64) shift=hi->second>>*by;
+                    }
+                }
+                if (!shift || *shift>=width-base) return cap;
+                high=std::max(high,base+static_cast<unsigned>(*shift));
+            } else return cap;
+        }
+        return std::min(cap,high);
+    };
+    LoopVisits result;
+    std::vector<std::optional<BlockId>> owner(f.blocks.size());
+    auto analyze=[&](BlockId h,const Loop* outer,bool shifting)->std::optional<Loop> {
         const auto& header=f.blocks[h];
         const auto& exit=header.exit;
-        if (!single || exit.kind!=ExitKind::Branch || owner[exit.edges[0].target]!=h ||
-            owner[exit.edges[1].target]==h || !defs.contains(*exit.value)) continue;
+        if (!defs.contains(*exit.value)) return {};
         const auto& test=*defs.at(*exit.value);
-        if (!is_ordering(test.op)) continue;
-        // Arbitrary Int can encode a right literal directly in the MIR.
-        const Loop* outer=parent[h]?&loops.at(*parent[h]):nullptr;
-        bool reversed=!test.literal && literal(test.operands[0]).has_value();
-        const auto limit=test.literal?bits(*test.literal):literal(test.operands[reversed?0:1]);
-        const bool dependent=!limit;
-        if (dependent) {
-            if (!outer || test.literal) continue;
-            reversed=forwarded(test.operands[0],*parent[h]);
-            if (!reversed && !forwarded(test.operands[1],*parent[h])) continue;
+        bool reversed=false;
+        std::optional<U> limit;
+        if (shifting) {
+            // Only unsigned comparisons equivalent to a nonzero test.
+            if (test.literal || (test.op!=Op::NotEqual && test.op!=Op::Greater && test.op!=Op::Less))
+                return {};
+            auto zero=[&](Reg r) {
+                auto it=defs.find(r);
+                return it!=defs.end() && it->second->op==Op::Constant &&
+                       it->second->result.type.kind==TypeKind::Unsigned && it->second->literal->bits.isZero();
+            };
+            reversed=zero(test.operands[0]);
+            if ((!reversed && !zero(test.operands[1])) ||
+                (test.op!=Op::NotEqual && (test.op==Op::Less)!=reversed)) return {};
+            limit=0;
+        } else {
+            if (!is_ordering(test.op)) return {};
+            // Arbitrary Int can encode a right literal directly in the MIR.
+            reversed=!test.literal && literal(test.operands[0]).has_value();
+            limit=test.literal?bits(*test.literal):literal(test.operands[reversed?0:1]);
+            if (!limit) {
+                if (!outer || !outer->arithmetic || test.literal) return {};
+                reversed=forwarded(test.operands[0],*parent[h]);
+                if (!reversed && !forwarded(test.operands[1],*parent[h])) return {};
+            }
         }
+        const bool dependent=!limit;
         const auto counter=test.operands[reversed?1:0];
         auto param=std::find_if(header.parameters.begin(),header.parameters.end(),
                                [&](const Binding& p){return p.id==counter;});
-        if (param==header.parameters.end() || param->type.overflow!=OverflowPolicy::Checked) continue;
-        const bool up=(test.op==Op::Less || test.op==Op::LessEqual)!=reversed;
+        if (param==header.parameters.end() || (!shifting && param->type.overflow!=OverflowPolicy::Checked)) return {};
+        const bool up=!shifting && ((test.op==Op::Less || test.op==Op::LessEqual)!=reversed);
         const bool inclusive=test.op==Op::LessEqual || test.op==Op::GreaterEqual;
         // Flip the sign bit to map signed comparisons to unsigned distances.
         const auto width=param->type.is_big_integer()?64:param->type.bits;
@@ -135,10 +193,11 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
         std::vector<std::pair<Reg,bool>> pending;
         for (auto [from,r]:inputs.at(counter)) {
             if (owner[from]==h) pending.emplace_back(r,false);
+            else if (shifting && !start) start=mask_width(r,width);
             else if (auto c=literal(r);c && !start) start=*c^sign;
             else valid=false;
         }
-        if (!valid || !start) continue;
+        if (!valid || !start) return {};
         // Trace every forwarded block argument, including parallel edges
         // and cycles that carry the outer counter through a nested loop.
         // Each path must lead to this header parameter through one update.
@@ -157,11 +216,18 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
                     pending.emplace_back(value,updated);
                 }
             } else if (auto it=defs.find(r);!updated && it!=defs.end() &&
-                       it->second->op==(up?Op::Add:Op::Sub)) {
+                       it->second->op==(shifting?Op::Shr:up?Op::Add:Op::Sub)) {
                 const auto& inst=*it->second;
                 const auto& args=inst.operands;
                 const auto side=!inst.literal && up && literal(args[0])?0:1;
-                const auto delta=inst.literal?bits(*inst.literal):literal(args[side]);
+                auto delta=inst.literal?bits(*inst.literal):literal(args[side]);
+                if (shifting) {
+                    const auto it=defs.find(args[1]);
+                    if (it==defs.end() || it->second->op!=Op::Constant) return {};
+                    const auto shifted=numeric::shift_bound(param->type,*it->second->literal);
+                    if (!shifted) return {};
+                    delta=width-shifted->bits;
+                }
                 if (!delta || !*delta || (*delta&sign)) valid=false;
                 else {
                     if (step && *step!=*delta) uniform=false;
@@ -170,7 +236,7 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
                 }
             } else valid=false;
         }
-        if (!valid || !reached || !step) continue;
+        if (!valid || !reached || !step) return {};
         // A dependent upper (lower) limit can use the largest (smallest)
         // value reached by the outer counter, even with unequal advances.
         const U stop=dependent?(up==outer->up?outer->last:outer->start):(*limit^sign);
@@ -178,7 +244,7 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
         U trips=0,last=*start;
         if (lo<hi || (lo==hi && inclusive)) {
             const U extra=(hi-lo-(inclusive?0:1)) / *step;
-            if (extra>UINT64_MAX-2) continue;
+            if (extra>UINT64_MAX-2) return {};
             trips=extra+1;
             if (uniform) {
                 const U distance=extra * *step; // at most hi-lo
@@ -199,12 +265,41 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
             else y/=2;
             groups=outer->starts;
         }
-        if (x && y>UINT64_MAX/x) continue;
+        if (x && y>UINT64_MAX/x) return {};
         const U count=x*y;
-        if (groups && count>(UINT64_MAX-starts)/groups) continue;
+        if (groups && count>(UINT64_MAX-starts)/groups) return {};
         const U bodies=count*groups;
-        result[h]=starts+bodies;
-        loops.emplace(h,Loop{counter,*start,*step,last,trips,starts,bodies,up,uniform});
+        return Loop{counter,*start,*step,last,trips,starts,bodies,up,uniform,!shifting};
+    };
+    while (!order.empty()) {
+        const auto h=order.back();
+        order.pop_back();
+        if (owner[h]) continue;
+        std::vector<BlockId> component{h};
+        owner[h]=h;
+        bool single=true;
+        for (std::size_t i=0;i<component.size();++i) {
+            for (auto pred:predecessors[component[i]]) {
+                if (!owner[pred]) {
+                    owner[pred]=h;
+                    component.push_back(pred);
+                } else if (owner[pred]!=h && i!=0) single=false;
+            }
+        }
+        const auto& exit=f.blocks[h].exit;
+        if (!single || exit.kind!=ExitKind::Branch || owner[exit.edges[0].target]!=h ||
+            owner[exit.edges[1].target]==h) continue;
+        const Loop* outer=parent[h] && loops.contains(*parent[h])?&loops.at(*parent[h]):nullptr;
+        auto loop=analyze(h,outer,false);
+        if (!loop) loop=analyze(h,outer,true);
+        if (loop) {
+            const U visits=loop->starts+loop->bodies;
+            if (parent[h] && !outer) result.per_entry[h]=visits;
+            else {
+                result.total[h]=visits;
+                loops.emplace(h,*loop);
+            }
+        }
 
         // Removing the sole entry splits its body into SCCs executed at
         // most once per successful test. The original DFS entered through

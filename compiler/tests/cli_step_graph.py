@@ -273,7 +273,7 @@ function sequential() -> Int:
     def verify_batch(definitions, calls, expected):
         path.write_text("\n".join(definitions + ["function all_cases():"] + calls) + "\n")
         functions = graph("all_cases")
-        actual = {name: list(bounds.values()) for name, _, bounds in functions.values()
+        actual = {name: list(bounds.values()) for name, _, bounds, _ in functions.values()
                   if name != "all_cases"}
         assert actual == expected, (actual, expected)
         bound = costs(functions, {})[0][0]
@@ -330,5 +330,165 @@ function sequential() -> Int:
 """)
                 calls.append(f"    assert {name}() == {x}")
             verify_batch(definitions, calls, {k: [v] for k, v in expected.items()})
+
+    path.write_text("""function plain(x: UInt[64]) -> UInt[64]:
+    var bits = x
+    while bits != 0:
+        bits = bits >> 1
+    return bits
+
+function flipped(x: UInt[8]) -> UInt[8]:
+    var bits = x & 31
+    while 0 != bits:
+        bits = bits >> 2
+    return bits
+
+function right(x: UInt[16]) -> UInt[16]:
+    var bits = x >> 5
+    while bits > 0:
+        bits = bits >> 3
+    return bits
+
+function big(x: UInt[128]) -> UInt[128]:
+    var bits = x
+    while 0 < bits:
+        bits = bits >> 7
+    return bits
+
+function dynamic(x: UInt[8], n: UInt[64]) -> UInt[64]:
+    var i: UInt[64] = 0
+    while i < n:
+        var bits = x
+        while bits != 0:
+            bits = bits >> 2
+        i += 1
+    return i
+
+function cond(x: UInt[8], flag: Bool) -> UInt[8]:
+    var bits = x
+    while bits != 0:
+        if flag:
+            bits = bits >> 2
+        else:
+            bits = bits >> 3
+    return bits
+
+function fixed(x: UInt[8]) -> UInt[64]:
+    var i: UInt[64] = 0
+    while i < 3:
+        var bits = x
+        while bits != 0:
+            bits = bits >> 2
+        i += 1
+    return i
+
+function signed(x: Int[8]) -> Int[8]:
+    var bits = x
+    while bits != 0:
+        bits = bits >> 1
+    return bits
+
+function bypass(x: UInt[8], skip: Bool) -> UInt[8]:
+    var bits = x
+    while bits != 0:
+        if skip:
+            continue
+        bits = bits >> 1
+    return bits
+
+function nonzero(x: UInt[8]) -> UInt[8]:
+    var bits = x
+    while bits != 1:
+        bits = bits >> 1
+    return bits
+
+function variable(x: UInt[8], n: UInt[64]) -> UInt[8]:
+    var bits = x
+    while bits != 0:
+        bits = bits >> n
+    return bits
+
+function noop(x: UInt[8]) -> UInt[8]:
+    var bits = x
+    while bits != 0:
+        bits = bits >> 0
+    return bits
+
+function scatter(flag: Bool) -> UInt[64]:
+    var mask: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < 80:
+        mask = mask | ((1 as UInt[64]) << (i >> 1))
+        i += 2
+    if flag:
+        mask = mask | 9223372036854775808
+    while mask != 0:
+        mask = mask >> 1
+    return mask
+""")
+    for name, counts in [
+        ("plain", [65]), ("flipped", [4]), ("right", [5]), ("big", [20]), ("cond", [5]),
+        ("fixed", [4, 15]), ("scatter", [41, 65]), ("signed", []), ("bypass", []),
+        ("nonzero", []), ("variable", []), ("noop", []),
+    ]:
+        functions = graph(name)
+        assert list(functions[0][2].values()) == counts and not functions[0][3], functions
+    unknown = graph("dynamic")
+    assert not unknown[0][2] and list(unknown[0][3].values()) == [5], unknown
+    # Even a manual bound for the outer loop cannot turn the inner
+    # per-entry count into a total. It still needs an entry multiplier.
+    outer = next(i for i, (_, _, edges, _) in unknown[0][1].items() if len(edges) == 2)
+    try:
+        costs(unknown, {"dynamic": {outer: 101}})
+    except CycleError:
+        pass
+    else:
+        raise AssertionError("a local shift bound was treated as a per-call bound")
+
+    # Reuse the guarded offset as a bit index. Clearing bits may preserve
+    # the bound, but joining an extra high bit (scatter above) must widen it.
+    for words in (2, 6, 32, 80, 126, 128):
+        path.write_text(f"""function bitmap(x: UInt[64]) -> UInt[64]:
+    var mask: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < {words}:
+        mask = mask | ((1 as UInt[64]) << (i >> 1))
+        i += 2
+    var bits = mask & x
+    var count: UInt[64] = 0
+    while bits != 0:
+        bits = bits >> 1
+        count += 1
+    return count
+""")
+        functions = graph("bitmap")
+        assert list(functions[0][2].values()) == [words // 2 + 1] * 2, functions
+        budget = costs(functions, {})[0][0]
+        for mode in ("run", "jit"):
+            output = subprocess.check_output([cli, mode, "--steps", str(budget), path,
+                                              "bitmap", str(2**64 - 1)], timeout=10)
+            assert int(output) == words // 2, output
+
+    # Exhaust all byte values, including zero and shifts beyond the width.
+    for step, guard in [(1, "bits != 0"), (3, "0 != bits"), (8, "bits > 0"), (9, "0 < bits")]:
+        for first in range(0, 256, 64):
+            definitions, calls, expected = [], [], {}
+            for value in range(first, first + 64):
+                name = f"shift{value}"
+                bits, count = value, 0
+                while bits:
+                    count += 1
+                    bits >>= step
+                definitions.append(f"""function {name}() -> UInt[8]:
+    var bits: UInt[8] = {value}
+    var n: UInt[8] = 0
+    while {guard}:
+        bits = bits >> {step}
+        n += 1
+    return n
+""")
+                calls.append(f"    assert {name}() == {count}")
+                expected[name] = [count + 1]
+            verify_batch(definitions, calls, expected)
 
 check(cli)

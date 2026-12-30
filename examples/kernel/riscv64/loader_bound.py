@@ -15,12 +15,13 @@ def read_graph(text):
         kind, index, tail = line.split("\t", 2)
         index = int(index)
         if kind == "function":
-            blocks, automatic = {}, {}
-            functions[index] = tail, blocks, automatic
-        elif kind == "visits":
-            if index not in blocks or index in automatic or int(tail) < 0:
+            blocks, automatic, local = {}, {}, {}
+            functions[index] = tail, blocks, automatic, local
+        elif kind in ("visits", "visits_per_entry"):
+            if index not in blocks or index in automatic or index in local or int(tail) < 0:
                 raise ValueError(line)
-            automatic[index] = int(tail)
+            destination = automatic if kind == "visits" else local
+            destination[index] = int(tail)
         elif kind == "block":
             cost, offset, edges, calls = tail.split("\t")
             blocks[index] = (int(cost), int(offset), list(map(int, edges.split())),
@@ -34,11 +35,11 @@ def costs(functions, visits):
     # Split execution before each selected header. The rest must be a DAG.
     # Each invocation pays one entry segment plus one per header visit.
     calls = TopologicalSorter()
-    for fid, (_, blocks, _) in functions.items():
+    for fid, (_, blocks, _, _) in functions.items():
         calls.add(fid, *(callee for _, _, _, targets in blocks.values() for callee in targets))
     totals, depths = {}, {}
     for fid in calls.static_order():
-        name, blocks, automatic = functions[fid]
+        name, blocks, automatic, _ = functions[fid]
         # The entry consumes one level. Sibling calls reuse their depth.
         depths[fid] = 1 + max((depths[t] for _, _, _, targets in blocks.values()
                                for t in targets), default=0)
@@ -81,7 +82,7 @@ def loader_visits(functions):
         "free_ranges::[Array[Unit, 80]]": {
             b"while true:": records + 1,
             b"while i < end:": records * 2,
-            b"while bits != 0:": batches * (records + 1),
+            b"while bits != 0:": None,  # Only the number of scans is manual.
             b"and left < right:": (records + 1) * (gaps + 1),
         },
         "plan_runs::[Array[Unit, 10], Array[Unit, 5]]": {
@@ -91,11 +92,11 @@ def loader_visits(functions):
             b"while true:": prefixes,
         },
     }
-    by_name = {name: blocks for name, blocks, _ in functions.values()}
+    by_name = {name: (blocks, local) for name, blocks, _, local in functions.values()}
     visits = {}
     for suffix, limits in loops.items():
         name = "std::frames::" + suffix
-        blocks = by_name[name]
+        blocks, local = by_name[name]
         visits[name] = {}
         headers = {j for i, (_, _, edges, _) in blocks.items() for j in edges if j <= i}
         for marker, count in limits.items():
@@ -103,7 +104,12 @@ def loader_visits(functions):
                        if i in headers and frames.startswith(marker, off)]
             if len(matches) != 1:
                 raise ValueError(f"Review loop bound for {name} {marker!r}: {matches}")
-            visits[name][matches[0]] = count
+            header = matches[0]
+            if count is None:
+                if header not in local:
+                    raise ValueError(f"Missing per-entry bound for {name} {marker!r}")
+                count = batches * local[header]
+            visits[name][header] = count
     return visits
 
 
@@ -113,9 +119,9 @@ def check(cli):
     functions = read_graph(text)
     visits = loader_visits(functions)
     totals, depths = costs(functions, visits)
-    for fid, (name, _, automatic) in functions.items():
+    for fid, (name, _, automatic, local) in functions.items():
         if name in visits:
-            print(name, totals[fid], "automatic visits", automatic)
+            print(name, totals[fid], "automatic visits", automatic, "per entry", local)
     assembly = (src / "elf.S").read_text()
     limits = re.findall(r"li a4, (\d+)\s+li a5, (\d+)\s+addi a6, sp, 1016\s+"
                         r"la a7, stack_bottom\s+call syntrel_entry_stack_as_validate\b", assembly)
