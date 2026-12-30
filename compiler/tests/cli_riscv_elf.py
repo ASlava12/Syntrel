@@ -17,6 +17,12 @@ if missing:
     sys.exit(77)
 
 
+# The harness checks every output byte, including fragmented placement
+# and temporary exhaustion, starting at the actual kernel step limit.
+subprocess.run([sys.executable, src / "bench_sv39.py", sys.argv[1], "--loader", "--steps"],
+               check=True, timeout=30)
+
+
 def changed(image, offset, value, fmt="Q"):
     modified = bytearray(image)
     struct.pack_into("<" + fmt, modified, offset, value)

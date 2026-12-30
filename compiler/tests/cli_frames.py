@@ -1,5 +1,5 @@
 """Page allocation, stale handles, and the freestanding object boundary."""
-from itertools import permutations
+from itertools import permutations, product
 from pathlib import Path
 import subprocess
 import sys
@@ -74,9 +74,43 @@ def gap_cases():
            f" == {expected(sparse, base, limit)}")
 
 
+def run_cases():
+    # The first feasible tuple in caller order determines the exact addresses.
+    def words(values):
+        return f"Array::[UInt[64], {len(values)}]({', '.join(map(str, values))})"
+
+    yield "@test"
+    yield "function reserved_gaps():"
+    for sizes, requests in [
+        ([16, 3, 1, 1, 1], [1, 1, 1, 16, 3]),
+        ([17, 4, 2, 2, 2], [1, 3, 2, 16, 3]),
+        ([2, 11, 3], [2, 4, 0, 5, 3]),
+        ([2, 10, 3], [1, 5, 6]),
+        ([5, 1, 5], [1, 5, 4, 1]),
+        ([0, 8, 0], [1, 0, 2, 5]),
+        ([7, 4, 2], [2, 3, 5, 3]),
+    ]:
+        gaps = [edge * 4096 for i, size in enumerate(sizes, 1)
+                for edge in (32 * i, 32 * i + size)]
+        for direction in (0, 1):
+            expected = "None"
+            for assignment in product(range(len(sizes)), repeat=len(requests)):
+                used = [0] * len(sizes)
+                starts = []
+                for i, count in zip(assignment, requests):
+                    offset = sizes[i] - used[i] - count if direction else used[i]
+                    starts.append(gaps[2 * i] + offset * 4096 if count else 0)
+                    used[i] += count
+                if all(n <= capacity for n, capacity in zip(used, sizes)):
+                    expected = f"Some({words(starts)})"
+                    break
+            yield (f"    assert frames.plan_runs({words(gaps)}, {words(requests)}, "
+                   f"{str(bool(direction)).lower()}) == {expected}")
+
+
 with tempfile.TemporaryDirectory() as work:
     src = Path(work) / "client.lsyn"
-    cases = [fixture.read_text(), "", *gap_cases()]
+    cases = [fixture.read_text(), "", *gap_cases(), "", *run_cases()]
     requests = [(1, 1, 1, 1, 0), (1, 2, 0, 2, 0), (1, 1, 2, 2, 0), (1, 1, 1, 2, 1)]
     for index, sizes in enumerate(requests):
         cases.extend(["", "@test", f"function layout_{index}():"])
@@ -87,7 +121,7 @@ with tempfile.TemporaryDirectory() as work:
     src.write_text("\n".join(cases) + "\n")
     for mode in ("--both", "--aot"):
         output = subprocess.check_output([cli, "test", mode, src], timeout=55)
-        assert b"10 passed, 0 failed" in output, output[-200:]
+        assert b"11 passed, 0 failed" in output, output[-200:]
 
     for text, code in [
         ("function fake() -> frames.Run:\n    return frames.Run(0, 0, 0, 1)", "E_VISIBILITY"),

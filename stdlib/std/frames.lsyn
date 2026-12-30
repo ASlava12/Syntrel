@@ -260,6 +260,8 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
         return None
     var i: UInt[64] = 0
     var largest: UInt[64] = 0
+    var second: UInt[64] = 0
+    var largest_index: UInt[64] = 0
     var available: UInt[64] = 0
     while i < G:
         val low = gaps[i]
@@ -268,7 +270,11 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
             return None
         val capacity = (high - low) >> 12
         if capacity > largest:
+            second = largest
             largest = capacity
+            largest_index = i
+        elif capacity > second:
+            second = capacity
         available += capacity
         var j: UInt[64] = 0
         while j < i:
@@ -277,11 +283,18 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
             j += 2
         i += 2
     # Reject impossible requests before exploring partial placements.
+    # Requests exceeding the second largest gap must all fit in the
+    # largest. Only its spare pages can serve the other requests.
+    var spare = largest
     i = 0
     while i < N:
         if pages[i] > largest or pages[i] > available:
             return None
         available -= pages[i]
+        if pages[i] > second:
+            if pages[i] > spare:
+                return None
+            spare -= pages[i]
         i += 1
     var bounds = gaps
     var choice = array.fill(0 as UInt[64], N)
@@ -295,9 +308,12 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
         elif index < G:
             val low = bounds[index]
             val high = bounds[index + 1]
-            if count > ((high - low) >> 12):
+            val shared = index == largest_index and count <= second
+            if count > ((high - low) >> 12) or (shared and count > spare):
                 choice[depth] += 2
             else:
+                if shared:
+                    spare -= count
                 val size = count << 12
                 if from_end:
                     bounds[index + 1] = high - size
@@ -315,6 +331,8 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
                 if pages[depth] != 0:
                     break
             val previous = choice[depth]
+            if previous == largest_index and pages[depth] <= second:
+                spare += pages[depth]
             if from_end:
                 bounds[previous + 1] = starts[depth] + (pages[depth] << 12)
             else:

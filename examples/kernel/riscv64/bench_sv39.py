@@ -1,4 +1,4 @@
-"""Count guest instructions inside write_source or loader.validate on QEMU TCG, including the ABI."""
+"""Count guest instructions or minimum Syntrel steps inside write_source or loader.validate on QEMU TCG, including the ABI."""
 import argparse
 from pathlib import Path
 import re
@@ -11,6 +11,7 @@ parser.add_argument("cli", nargs="?", default="syntrel")
 parser.add_argument("--input-offset", type=int, choices=range(8), default=0)
 parser.add_argument("--output-offset", type=int, choices=range(8), default=0)
 parser.add_argument("--loader", action="store_true", help="measure ELF validation and frame placement")
+parser.add_argument("--steps", action="store_true", help="find minimum successful Syntrel step budget")
 options = parser.parse_args()
 cli = options.cli
 # Rows contain packed input words followed by the expected output words.
@@ -59,6 +60,42 @@ if options.loader:
             used = [low + (2 * i + edge) * 4096 for i in order for edge in (0, 1)]
             expected = placed(low + (2 * n - 1) * 4096)
             cases[f"{name}_{n}"] = pool + used + [0] * (80 - len(used)) + expected
+
+    # Eight occupied pages after each hole, permuted across all 40 slots.
+    # No hole can hold the compact 19-page kernel allocation.
+    for name, gaps, segments, assignment in [
+        ("backtrack", [17, 15, 15, 14, 12], [6, 7, 3], [1, 1, 2, 0, 2]),
+        ("exact", [16, 3, 1, 1, 1], [1, 1, 1], [2, 3, 4, 0, 1]),
+        ("no_fit", [17, 4, 2, 2, 2], [1, 3, 2], None),
+    ]:
+        rx, ro, data = segments
+        h, w = header.copy(), rw.copy()
+        h[7] = 3
+        h[12] = h[13] = rx * 4096
+        h[16] = (1 + rx) * 4096
+        h[19] = h[20] = ro * 4096
+        w[1] = (1 + rx + ro) * 4096
+        w[5] = data * 4096
+        cursor, holes, records = low, [], []
+        for length in gaps:
+            end = cursor + length * 4096
+            holes.append((cursor, end))
+            cursor = end
+            for _ in range(8):
+                records.append((cursor, cursor + 4096))
+                cursor += 4096
+        used = [x for i in range(40) for x in records[(13 * i + 3) % 40]]
+        for direction in (0, 1):
+            expected = [0, 15] + [0] * 12
+            if assignment:
+                edges = [hole[direction] for hole in holes]
+                starts = []
+                for index, pages in zip(assignment, segments + [16, 3]):
+                    starts.append(edges[index] - direction * pages * 4096)
+                    edges[index] += (1 - 2 * direction) * pages * 4096
+                expected = [h[3], 4096, h[12], h[16], h[19], w[1], w[4], w[5],
+                            (starts[2] >> 2) | 0xd7] + starts
+            cases[f"{name}_{direction}"] = h + w + [w[1] + 8, low, cursor, direction] + used + expected
 else:
     source, function = "memory.lsyn", "write_source"
     input_bytes, output_bytes = 80, 16
@@ -77,6 +114,50 @@ if any(len(row) * 8 != stride for row in cases.values()):
     raise ValueError("Invalid benchmark row size")
 site = output_bytes + 16
 frame = (site + 4 + 15) & ~15
+budget = 524288 if options.loader else 65536
+init = limited = narrow = ""
+set_budget = f"li a4, {budget}"
+if options.steps:
+    # First verify the real kernel budget. Only step exhaustion (status 2)
+    # with a source site may narrow the lower bound.
+    init = f"""
+    li s3, 0
+    li s4, {budget}
+    mv s5, s4
+retry:"""
+    set_budget = "mv a4, s5"
+    limited = f"""
+    li t0, 2
+    bne a0, t0, check_success
+    lw t0, {site}(sp)
+    beqz t0, fail
+    bgeu s5, s4, fail
+    addi s3, s5, 1
+    j narrow
+check_success:"""
+    narrow = """
+    mv s4, s5
+narrow:
+    beq s3, s4, report
+    add s5, s3, s4
+    srli s5, s5, 1
+    j retry
+report:
+    # Emit six decimal digits via the virt UART.
+    li t0, 0x10000000
+    li t1, 100000
+    li t2, 10
+digit:
+    divu t3, s4, t1
+    remu s4, s4, t1
+    addi t3, t3, 48
+tx:
+    lbu t4, 5(t0)
+    andi t4, t4, 32
+    beqz t4, tx
+    sb t3, 0(t0)
+    divu t1, t1, t2
+    bnez t1, digit"""
 start = f"""
 .section .text.start,"ax"
 .globl _start
@@ -85,7 +166,7 @@ _start:
     addi sp, sp, -{frame}
     la s0, inputs
     la s1, inputs_end
-next_case:
+next_case:{init}
     mv a0, s0
     li a1, {input_bytes}
     addi s2, sp, {8 + options.output_offset}
@@ -94,12 +175,12 @@ next_case:
     sb t0, {output_bytes}(s2)
     mv a2, s2
     li a3, {output_bytes}
-    li a4, {524288 if options.loader else 65536}
+    {set_budget}
     li a5, 16
     addi a6, sp, {site}
     la a7, stack_bottom
     call syntrel_entry_stack
-returned:
+returned:{limited}
     bnez a0, fail
     lw t0, {site}(sp)
     bnez t0, fail
@@ -116,7 +197,7 @@ compare_bytes:
     bne t0, t1, fail
     addi s2, s2, 1
     addi t2, t2, 1
-    bne t2, t3, compare_bytes
+    bne t2, t3, compare_bytes{narrow}
     addi s0, s0, {stride}
     bne s0, s1, next_case
     li t0, 0x5555
@@ -148,34 +229,41 @@ with tempfile.TemporaryDirectory() as work:
     run("llvm-mc", "-triple=riscv64-unknown-none-elf", "-mattr=+m,+a,+c", "-filetype=obj", asm, "-o", obj)
     run("ld.lld", "-m", "elf64lriscv", "--no-relax", "--no-undefined", "-static",
         "-T", src / "virt.ld", obj, code, "-o", image)
-    symbols = {name: int(addr, 16) for addr, _, name in
-               (line.split() for line in run("llvm-nm", "--defined-only", image).splitlines())}
-    run("qemu-system-riscv64", "-machine", "virt", "-bios", "none", "-display", "none",
-        "-serial", "none", "-monitor", "none", "-nic", "none", "-kernel", image,
-        "-accel", "tcg,one-insn-per-tb=on", "-d", "exec,nochain", "-D", log)
-    # One instruction per translation block. Count entry through ret, excluding
-    # the harness call, result checks, and startup code.
-    counts = []
-    count = None
-    with log.open() as trace:
-        for line in trace:
-            match = re.match(r"Trace .*?\[[0-9a-f]+/([0-9a-f]+)/", line)
-            if not match:
-                if line.startswith("Trace "):
-                    raise RuntimeError("Unknown QEMU trace format")
-                continue
-            pc = int(match[1], 16)
-            if pc == symbols["syntrel_entry_stack"]:
+    qemu = ["qemu-system-riscv64", "-machine", "virt", "-bios", "none", "-display", "none",
+            "-monitor", "none", "-nic", "none", "-kernel", image]
+    if options.steps:
+        output = run(*qemu, "-serial", "stdio")
+        if len(output) != 6 * len(cases) or not re.fullmatch("[0-9]+", output):
+            raise RuntimeError(f"Invalid step counts {output!r}")
+        counts = list(map(int, re.findall("[0-9]{6}", output)))
+    else:
+        run(*qemu, "-serial", "none", "-accel", "tcg,one-insn-per-tb=on",
+            "-d", "exec,nochain", "-D", log)
+        symbols = {name: int(addr, 16) for addr, _, name in
+                   (line.split() for line in run("llvm-nm", "--defined-only", image).splitlines())}
+        # One instruction per translation block. Count entry through ret, excluding
+        # the harness call, result checks, and startup code.
+        counts = []
+        count = None
+        with log.open() as trace:
+            for line in trace:
+                match = re.match(r"Trace .*?\[[0-9a-f]+/([0-9a-f]+)/", line)
+                if not match:
+                    if line.startswith("Trace "):
+                        raise RuntimeError("Unknown QEMU trace format")
+                    continue
+                pc = int(match[1], 16)
+                if pc == symbols["syntrel_entry_stack"]:
+                    if count is not None:
+                        raise RuntimeError(f"Missing return from {function}")
+                    count = 0
                 if count is not None:
-                    raise RuntimeError(f"Missing return from {function}")
-                count = 0
-            if count is not None:
-                if pc == symbols["returned"]:
-                    counts.append(count)
-                    count = None
-                else:
-                    count += 1
-    if len(counts) != len(cases) or count is not None:
-        raise RuntimeError("Incomplete QEMU instruction trace")
+                    if pc == symbols["returned"]:
+                        counts.append(count)
+                        count = None
+                    else:
+                        count += 1
+        if len(counts) != len(cases) or count is not None:
+            raise RuntimeError("Incomplete QEMU instruction trace")
     for name, total in zip(cases, counts):
         print(f"{name}\t{total}")
