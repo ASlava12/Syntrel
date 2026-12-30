@@ -3035,3 +3035,29 @@ syntrel jit --steps 85 "$src" cycle 323585
 В дополнительной проверке QEMU начальный индекс задаётся как `x & 5`,
 а следующий как `x & 2`. На входе `0x52002` второй вызов переходит
 в `audit`. Компилятор учитывает его при расчёте запаса стека.
+
+### Индекс таблицы в аргументах функций (ADR 1162)
+
+В [masked_table.lsyn](masked_table.lsyn) функция `through` вызывает
+`dispatch` двумя способами. Через `route` приходит индекс `x & 5`,
+напрямую — `(x & 4) | 1`. В обоих случаях доступны только `inc` и `dec`.
+Выполните из корня проекта следующие команды.
+
+```sh
+src=examples/kernel/riscv64/masked_table.lsyn
+syntrel step-graph "$src" through
+syntrel step-graph "$src" dispatch
+syntrel step-bound "$src" through
+syntrel run --steps 46 "$src" through 339970
+syntrel jit --steps 46 "$src" through 331784
+syntrel emit-object "$src" through through.o riscv64-virt --stack-guard --report
+```
+
+Оба запуска возвращают 83. Сравните цели вызова внутри блока `dispatch`
+в двух графах. Когда точкой входа служит сама `dispatch`, её аргумент
+не ограничен и среди целей появляется `audit`.
+
+Для `through` на том же исходном коде расчётная граница снизилась
+с 48 до 46 шагов при глубине 4. Максимальный путь в объекте RV64
+сократился с 1392 до 608 байт, запас стека с учётом защитных кадров —
+с 3472 до 2688 байт.

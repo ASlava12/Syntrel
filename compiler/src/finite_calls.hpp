@@ -7,6 +7,97 @@
 #include <vector>
 
 namespace lang::detail {
+using CallbackArrays=std::unordered_map<const Function*,std::unordered_map<Reg,const Type*>>;
+using IndexInputs=std::unordered_map<const Function*,IndexDomains>;
+
+// Solve numeric arguments before resolving any callback. Only direct
+// callers can narrow an input. An entry, task, or address-taken function
+// can also receive arbitrary arguments, including through a closure.
+inline IndexInputs callback_index_inputs(const auto& code,const CallbackArrays& tables) {
+    if (tables.empty()) return {};
+    struct Call { const Function* target; const Instruction* site; };
+    struct State {
+        std::vector<const Function*> callers;
+        std::vector<Call> calls;
+        bool external{},needed{},queued{};
+        unsigned visits{};
+    };
+    std::unordered_map<const Function*,State> states;
+    for (std::size_t i=0;i<code.discovered.size();++i) {
+        auto* f=code.discovered[i];
+        auto& state=states[f];
+        if (code.parents[i]==SIZE_MAX) state.external=true;
+        const auto& reached=code.blocks.at(f->name);
+        for (std::size_t b=0;b<f->blocks.size();++b) if (reached[b])
+            for (const auto& inst:f->blocks[b].instructions) {
+                for (const auto& task:inst.task_callees) states[code.definitions.at(task)].external=true;
+                if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate)
+                    states[code.definitions.at(inst.callee)].external=true;
+                if (inst.op!=Op::Call) continue;
+                auto* target=code.definitions.at(inst.callee);
+                state.calls.push_back({target,&inst});
+                states[target].callers.push_back(f);
+            }
+    }
+    // Restrict the extra MIR passes to ancestors of a callback table.
+    std::vector<const Function*> ancestors;
+    for (auto* f:code.discovered) if (tables.contains(f)) ancestors.push_back(f);
+    std::deque<const Function*> pending;
+    while (!ancestors.empty()) {
+        auto* f=ancestors.back();
+        ancestors.pop_back();
+        auto& state=states.at(f);
+        if (state.needed) continue;
+        state.needed=true;
+        if (state.external || std::none_of(f->parameters.begin(),f->parameters.end(),
+                [](const Binding& p){return array_bounds::u64(p.type);})) {
+            state.external=true;
+            state.queued=true;
+            pending.push_back(f);
+        } else ancestors.insert(ancestors.end(),state.callers.begin(),state.callers.end());
+    }
+    IndexInputs inputs;
+    while (!pending.empty()) {
+        auto* f=pending.front();
+        pending.pop_front();
+        auto& state=states.at(f);
+        state.queued=false;
+        // A recursive call can grow an interval indefinitely. After
+        // widening, propagate unrestricted parameters one last time.
+        if (++state.visits==8) {
+            state.external=true;
+            inputs.erase(f);
+        }
+        IndexDomains values;
+        bool analyzed=false;
+        for (const auto& [target,site]:state.calls) {
+            auto& next=states.at(target);
+            if (!next.needed || next.external) continue;
+            if (!analyzed) {
+                proven_array_indices(*f,nullptr,&values,state.external?nullptr:&inputs.at(f));
+                analyzed=true;
+            }
+            auto& args=inputs[target];
+            bool changed=false;
+            for (std::size_t j=0;j<target->parameters.size();++j) {
+                const auto& p=target->parameters[j];
+                if (!array_bounds::u64(p.type)) continue;
+                auto source=values.find(site->operands.at(j));
+                const auto d=source==values.end()?IndexDomain{}:source->second;
+                auto [it,first]=args.emplace(p.id,d);
+                const auto joined=it->second.join(d);
+                if (first || joined!=it->second) changed=true;
+                it->second=joined;
+            }
+            if (changed && !next.queued) {
+                next.queued=true;
+                pending.push_back(target);
+            }
+        }
+    }
+    return inputs;
+}
+
 // A call site pays for exactly one target. Follow callable values through
 // SSA joins, widening and parameters whose callers are all direct. An
 // unknown producer poisons the entire set, including across loop backedges.
@@ -73,20 +164,26 @@ inline FiniteCalls finite_calls(const auto& code) {
             work.emplace_back(Key{fn.name,p.id,path},nullptr);
         });
     };
-    external(*code.discovered.front());
-    for (auto* f:code.discovered) {
-        const auto& reached=code.blocks.at(f->name);
-        std::unordered_map<Reg,const Type*> arrays;
+    CallbackArrays tables;
+    for (std::size_t i=0;i<code.discovered.size();++i) {
+        auto* f=code.discovered[i];
+        if (code.parents[i]==SIZE_MAX) external(*f);
         auto remember=[&](const Binding& p) {
-            if (p.type.is_array() && p.type.contains_callable()) arrays.emplace(p.id,&p.type);
+            if (p.type.is_array() && p.type.contains_callable()) tables[f].emplace(p.id,&p.type);
         };
         for (const auto& p:f->parameters) remember(p);
         for (const auto& b:f->blocks) {
             for (const auto& p:b.parameters) remember(p);
             for (const auto& inst:b.instructions) remember(inst.result);
         }
+    }
+    const auto inputs=callback_index_inputs(code,tables);
+    for (auto* f:code.discovered) {
+        const auto& reached=code.blocks.at(f->name);
         IndexDomains indices;
-        if (!arrays.empty()) proven_array_indices(*f,nullptr,&indices);
+        const auto arrays=tables.find(f);
+        if (arrays!=tables.end())
+            proven_array_indices(*f,nullptr,&indices,inputs.contains(f)?&inputs.at(f):nullptr);
         auto index_of=[&](const Instruction& inst) {
             auto it=indices.find(inst.operands[1]);
             return it==indices.end()?IndexDomain{}:it->second;
@@ -146,8 +243,9 @@ inline FiniteCalls finite_calls(const auto& code) {
                             flow[{f->name,inst.operands[0],path}].users.push_back(dest);
                         if (matches)
                             flow[{f->name,inst.operands[2],Path(path.begin()+1,path.end())}].users.push_back(dest);
-                    } else if ((inst.op==Op::Index || inst.op==Op::GetIndex) && arrays.contains(inst.operands[0])) {
-                        const auto& array=*arrays.at(inst.operands[0]);
+                    } else if ((inst.op==Op::Index || inst.op==Op::GetIndex) &&
+                               arrays!=tables.end() && arrays->second.contains(inst.operands[0])) {
+                        const auto& array=*arrays->second.at(inst.operands[0]);
                         const auto count=buckets(array);
                         if (!count) return; // trapping access or None
                         // GetIndex wraps the element in Some(value).

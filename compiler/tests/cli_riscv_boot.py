@@ -482,6 +482,22 @@ function boot(x: UInt[64]) -> UInt[64]:
             execute(0, b"")
     assert max(limits[:2]) < limits[2], limits
 
+    # Taking dispatch's address adds an unrestricted source alongside
+    # the direct calls. The indirect branch needs audit's larger frame.
+    callback.write_text(masked.read_text().replace("    return dispatch((x & 4) | 1, x >> 12)",
+        """    val fn: (UInt[64], UInt[64]) -> UInt[64] effects [] = dispatch
+    return fn(2, x >> 12)"""))
+    limits = []
+    for source, args in [(masked, (0x53002, 0x51001, 0x51008, 0x5100c)),
+                         (callback, (0x53002, 0x52008))]:
+        _, reserve = emit(source, "through", page)
+        limits.append(reserve)
+        for arg in args:
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {arg}"))
+            link()
+            execute(0, b"")
+    assert limits[0] < limits[1], limits
+
     # The indirect forwarder's parameter is opaque. A dynamic read
     # must keep the indirect call even when the other slot is known.
     callback.write_text(choice[:choice.index("function boot")] + """function forwarder(f: (UInt[64]) -> UInt[64] effects []) -> (UInt[64]) -> UInt[64] effects []:

@@ -38,7 +38,7 @@ struct Congruence {
 // Solve congruences separately from intervals. A loop input can only
 // widen from exact to a positive modulus and then to proper divisors.
 // Thus each register changes at most 66 times, even on irreducible CFGs.
-inline std::unordered_map<Reg,Congruence> strides(const Function& f) {
+inline std::unordered_map<Reg,Congruence> strides(const Function& f, const auto* inputs) {
     struct Use { Reg result; U step; };
     std::unordered_map<Reg,std::vector<Use>> uses;
     std::unordered_map<Reg,Congruence> facts;
@@ -52,7 +52,8 @@ inline std::unordered_map<Reg,Congruence> strides(const Function& f) {
         }
         pending.push_back(r);
     };
-    for (const auto& p:f.parameters) if (u64(p.type)) merge(p.id,{});
+    for (const auto& p:f.parameters) if (u64(p.type))
+        merge(p.id,inputs && inputs->contains(p.id)?inputs->at(p.id).stride:Congruence{});
     std::unordered_map<Reg,U> literals;
     for (const auto& b:f.blocks) {
         literals.clear();
@@ -107,6 +108,11 @@ struct IndexDomain {
     array_bounds::Congruence stride{};
     U required{},allowed{UINT64_MAX};
 
+    bool operator==(const IndexDomain&) const = default;
+    IndexDomain join(const IndexDomain& d) const {
+        return {std::max(high,d.high),stride.join(d.stride),required&d.required,allowed|d.allowed};
+    }
+
     bool includes(U slot,bool grouped) const {
         if (slot>high || slot>allowed) return false;
         // A grouped slot stands for every index from slot to the end.
@@ -123,8 +129,12 @@ using IndexDomains=std::unordered_map<Reg,IndexDomain>;
 // forwarded around a nested loop keeps the bound from its outer guard.
 // All edges participate, including parallel edges and loop backedges.
 inline std::unordered_set<Reg> proven_array_indices(
-        const Function& f,IndexFlow* flow=nullptr,IndexDomains* domains=nullptr) {
-    if (domains) domains->clear();
+        const Function& f,IndexFlow* flow=nullptr,IndexDomains* domains=nullptr,
+        const IndexDomains* inputs=nullptr) {
+    if (domains) {
+        domains->clear();
+        if (inputs) *domains=*inputs;
+    }
     if (flow) {
         flow->upper.clear();
         flow->edges.assign(f.blocks.size(),0);
@@ -156,7 +166,7 @@ inline std::unordered_set<Reg> proven_array_indices(
     std::unordered_map<Reg,U> upper;
     std::unordered_map<Reg,U> constants;
     using array_bounds::u64;
-    const auto strides=array_bounds::strides(f);
+    const auto strides=array_bounds::strides(f,inputs);
     auto bound=[&](Reg r) -> U {
         auto it=upper.find(r);
         const U hi=it==upper.end()?UINT64_MAX:it->second;
@@ -181,6 +191,8 @@ inline std::unordered_set<Reg> proven_array_indices(
         const auto n=pending.front();
         pending.pop_front();
         upper.clear();
+        if (n==0 && inputs)
+            for (const auto& [id,d]:*inputs) upper.emplace(id,d.high);
         constants.clear();
         const auto& b=f.blocks[n];
         auto& in=incoming[n];

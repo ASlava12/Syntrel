@@ -580,6 +580,58 @@ function boot(x: UInt[64]) -> UInt[64]:
                 out = subprocess.check_output([cli, "jit", path, "boot", str(x)], timeout=10)
                 assert int(out) == last, (case, x, last, out, path.read_text())
 
+    # dispatch receives arguments directly and via route. No site may
+    # use a partial summary, even if a later caller is recursive.
+    def dispatch_targets(source, entry="through", recursive=False):
+        path.write_text(source)
+        functions = graph(entry)
+        if not recursive:
+            automatic(entry, functions)
+        return {functions[i][0] for name, blocks, _, _, _ in functions.values() if name == "dispatch"
+                for _, _, _, sites in blocks.values() for site in sites for i in site} - {"handlers"}
+
+    assert dispatch_targets(masked) == limited
+    assert dispatch_targets(masked, "dispatch") == complete
+    assert dispatch_targets(masked, "route") == complete
+    assert dispatch_targets(masked.replace("route(x & 5,", "route(x,")) == complete
+    assert {"inc", "audit"} <= dispatch_targets(masked.replace("route(x & 5,", "route(2,"))
+    assert dispatch_targets(masked.replace("route(x & 5,", "route(x & 4,").replace(
+        "dispatch((x & 4) | 1,", "dispatch(0,")) == {"dec"}
+    # A caller's guard and a loop stride constrain a forwarded index.
+    prefix = masked[:masked.index("function through")]
+    guarded = prefix + """function through(x: UInt[64]) -> UInt[64]:
+    if x >= 2:
+        return 0
+    return route(x, x)
+"""
+    assert dispatch_targets(guarded) == limited
+    strided = prefix + """function through(x: UInt[64]) -> UInt[64]:
+    var i: UInt[64] = 1
+    var value = x
+    while i < 6:
+        value = route(i, value)
+        i += 2
+    return value
+"""
+    assert dispatch_targets(strided) == limited
+    assert dispatch_targets(strided.replace("i += 2", "i += 1")) == complete
+    recursive = masked.replace("    return dispatch(slot, n)", """    if n > 0:
+        return route(slot + 1, n - 1)
+    return dispatch(slot, n)""").replace("route(x & 5,", "route(0,")
+    assert dispatch_targets(recursive, recursive=True) == complete
+    unsupported("through", b"recursive call")
+    indirect = masked.replace("    return dispatch((x & 4) | 1, x >> 12)", """    val fn: (UInt[64], UInt[64]) -> UInt[64] effects [] = dispatch
+    return fn(2, x >> 12)""")
+    assert dispatch_targets(indirect) == complete
+    for source, args in [(masked, (0x53002, 0x51001, 0x51008, 0x5100c)),
+                         (indirect, (0x53002, 0x52008))]:
+        path.write_text(source)
+        budget = automatic("through", graph("through"))
+        for mode in ("run", "jit"):
+            for arg in args:
+                out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "through", str(arg)], timeout=10)
+                assert int(out) == 83, (arg, out)
+
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.
     path.write_text("""function inc(x: Int) -> Int:

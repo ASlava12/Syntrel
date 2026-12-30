@@ -48,3 +48,16 @@ function cycle(x: UInt[64]) -> UInt[64]:
         slot ^= 4
         i += 1
     return n + 2
+
+function dispatch(slot: UInt[64], n: UInt[64]) -> UInt[64]:
+    val table = handlers()
+    val f = table[slot]
+    return f(n) + 1
+
+function route(slot: UInt[64], n: UInt[64]) -> UInt[64]:
+    return dispatch(slot, n)
+
+function through(x: UInt[64]) -> UInt[64]:
+    if (x & 8) == 0:
+        return route(x & 5, x >> 12)
+    return dispatch((x & 4) | 1, x >> 12)
