@@ -1,6 +1,7 @@
 # QEMU virt: one private U-mode computation per hart and per job.
 .set ISOLATED, 1
 .include "parallel_timer.S"
+.include "continuation.inc"
 
 .section .bss,"aw",@nobits
 .balign 4096
@@ -36,15 +37,7 @@ hart_tables_end:
 .include "sv39.inc"
 
 run_isolated:
-    # Save the M-mode continuation on the trusted worker stack. The trap
-    # handler locates it by mhartid, never by a user register.
-    addi sp, sp, -128
-    .set slot_offset, 0
-    .irp reg,ra,gp,tp,s0,s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11
-    sd \reg, slot_offset(sp)
-    .set slot_offset, slot_offset + 8
-    .endr
-
+    save_worker
     csrw mcounteren, zero
     csrw satp, zero
     csrr t0, satp
@@ -182,27 +175,7 @@ user_exit:
     csrr t1, pmpcfg0
     bnez t1, protection_failed
     sfence.vma
-    csrr t1, mhartid
-    la t2, irq_stacks
-    slli t3, t1, STACK_SHIFT
-    add t2, t2, t3
-    li t4, STACK_SIZE - IRQ_FRAME
-    add t4, t4, t2
-    bne sp, t4, corrupt
-    ld t4, 0(t2)
-    li t5, 0x5a17c000
-    add t5, t5, t1
-    not t5, t5
-    bne t4, t5, corrupt
-    la t2, worker_stacks
-    add t2, t2, t3
-    li t4, STACK_SIZE - 48 - 128
-    add t2, t2, t4
-    .set slot_offset, 0
-    .irp reg,ra,gp,tp,s0,s1,s2,s3,s4,s5,s6,s7,s8,s9,s10,s11
-    ld \reg, slot_offset(t2)
-    .set slot_offset, slot_offset + 8
-    .endr
+    restore_worker
 
     # Only exit(status, job, hart, value) transfers a result. A failed
     # slot keeps its job tag. Bit 3 marks an error on slots 0..7.

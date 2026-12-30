@@ -644,3 +644,89 @@ first_root:""")
         assert invalid != audit
         report_images(one, two, instrument=invalid)
         boot(status=8)
+
+    # Use the same binaries and FIFO in the parallel loader. Records are
+    # ordered by PID even when console bytes arrive in a different order.
+    def wave_boot(harts, records, markers=b"", status=0):
+        result = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", str(harts),
+                                 "-m", "128M", "-bios", "none", "-display", "none",
+                                 "-monitor", "none", "-serial", "stdio", "-nic", "none",
+                                 "-kernel", kernel], capture_output=True, timeout=12)
+        assert result.returncode == status, result
+        console, *rows = result.stdout.splitlines()
+        assert sorted(console) == sorted(markers) and len(rows) == len(records), result
+        for pid, (row, record) in enumerate(zip(rows, records), 1):
+            tag, ident, slot, kind, value, switches = row.split()
+            assert tag == b"P" and int(ident, 16) == pid and int(switches, 16) == 0, row
+            assert (int(slot, 16), kind, int(value, 16)) == record, row
+
+    subprocess.run([sys.executable, "-B", src / "build_elf.py", out, "--cli", sys.argv[1],
+                    "--smp", "--next", src / "squares.lsyn", "--next", src / "sum.lsyn",
+                    "--next", src / "identity.lsyn"], check=True)
+    wave_boot(2, [(0, b"E", total), (1, b"E", squares), (0, b"E", squares),
+                  (1, b"E", total), (0, b"E", 5)], b"SSQQ")
+
+    def waves(slots, *images):
+        first.write_bytes(images[0])
+        second.write_bytes(images[1])
+        for i, image in enumerate(images[2:]):
+            (out / f"queued_{i}.elf").write_bytes(image)
+        build_elf.queue_images(out, len(images) - 2, True, slots)
+        build_elf.embed(out, smp=True)
+
+    hung = variant("hung", start.replace("_user:", "_user: j ."))
+    guard = variant("guard", start.replace("_user:", "_user: sd zero, 0(sp)"))
+    waves(2, crashed, two, new, guard, one[:32], identity, hung, legacy)
+    wave_boot(2, [(0, b"F", 2), (1, b"E", squares), (0, b"E", total), (1, b"F", 15),
+                  (0, b"R", 13), (0, b"E", 6), (1, b"F", 258), (0, b"E", total)], b"QSS", 16)
+
+    for width in range(3, 9):
+        # The final partial wave must not restart any idle hart's old ELF.
+        waves(width, *([identity] * (width + 1)))
+        wave_boot(width, [(i % width, b"E", i + 1) for i in range(width + 1)])
+
+    # Every hart must reach its second getpid with a private marker at
+    # identical RW and stack addresses, before any of them may return.
+    tagged = variant("tagged", start.replace("_user:", """_user:
+    li a7, 3
+    ecall
+    la s1, result
+    sd a0, 0(s1)
+    sd a0, -8(sp)
+    li a7, 3
+    ecall
+    ld t0, 0(s1)
+    bne t0, a0, bad_tag
+    ld t0, -8(sp)
+    bne t0, a0, bad_tag
+    mv a1, a0
+    li a0, 0
+    li a7, 1
+    ecall
+bad_tag:
+    unimp"""))
+    waves(8, *([tagged] * 8))
+    instrument = (src / "smp.S").read_text().replace("    call syscall_return", """
+    ld t1, 72(sp)
+    beqz t1, first_pid
+    csrr t1, mhartid
+    addi t2, t1, 1
+    bne t0, t2, corrupt
+    li t2, 1
+    sll t2, t2, t1
+    la t1, concurrent
+    amoor.d.aqrl zero, t2, (t1)
+    li t2, 255
+wait_peers:
+    ld t3, 0(t1)
+    bne t3, t2, wait_peers
+    fence r, rw
+first_pid:
+    call syscall_return""")
+    instrument += '\n.section .bss\n.balign 8\nconcurrent: .zero 8\n'
+    subprocess.run(["llvm-mc", "-I", src, "-triple=riscv64-unknown-none-elf",
+                    "-mattr=+m,+a,+c,+zicsr,+zifencei", "-filetype=obj", "-o", "probe.o"],
+                   input=instrument.encode(), cwd=out, check=True)
+    objects = [fn + ".o" for group in build_elf.SMP_KERNEL.values() for fn in group]
+    build_elf.link(out, "virt.ld", ["probe.o", *objects, "tick.o", "process_row.o"], "kernel.elf")
+    wave_boot(8, [(i, b"E", i + 1) for i in range(8)])

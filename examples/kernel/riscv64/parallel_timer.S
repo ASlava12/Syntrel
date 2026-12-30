@@ -109,7 +109,11 @@ local_irq:
     srli t2, t2, 11
     andi t2, t2, 3
     bnez t2, trap
+    .ifdef SMP_ELF
+    bne t0, t1, elf_syscall
+    .else
     bne t0, t1, user_exit
+    .endif
     .else
     bne t0, t1, trap
     .endif
@@ -129,6 +133,7 @@ local_irq:
     ld t0, 8(s8)
     beqz t0, user_timeout
     .endif
+resume_irq:
     ld t0, 256(sp)
     ld t1, 264(sp)
     csrw mepc, t0

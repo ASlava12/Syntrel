@@ -25,12 +25,23 @@ KERNEL = {
 }
 
 
-def embed(out, results=False):
-    assemble(out, "elf")
-    objects = [fn + ".o" for group in KERNEL.values() for fn in group]
-    if results:
+SMP_KERNEL = {
+    "tasks": ("console", "completion"),
+    "memory": KERNEL["memory"],
+    "loader": KERNEL["loader"],
+}
+
+
+def embed(out, results=False, smp=False):
+    start = "smp" if smp else "elf"
+    assemble(out, start)
+    groups = SMP_KERNEL if smp else KERNEL
+    objects = [fn + ".o" for group in groups.values() for fn in group]
+    if smp:
+        objects.append("tick.o")
+    if results or smp:
         objects.append("process_row.o")
-    link(out, "virt.ld", ["elf.o", *objects], "kernel.elf")
+    link(out, "virt.ld", [start + ".o", *objects], "kernel.elf")
 
 
 def queue_images(out, count, results=False, slots=2):
@@ -46,12 +57,12 @@ def queue_images(out, count, results=False, slots=2):
             stream.write(f'.quad queued_{i}, queued_end_{i}\n')
 
 
-def build(out, first, second, cli, pending=(), results=False, slots=2):
+def build(out, first, second, cli, pending=(), results=False, slots=2, smp=False):
     out.mkdir(parents=True, exist_ok=True)
 
-    def emit(source, fn, obj):
+    def emit(source, fn, obj, export=None):
         subprocess.run([cli, "emit-object", source, fn, out / obj, "riscv64-virt",
-                        "--stack-guard", "--export", fn], check=True)
+                        "--stack-guard", "--export", export or fn], check=True)
 
     assemble(out, "user")
     programs = [("first", first), ("second", second)]
@@ -59,13 +70,17 @@ def build(out, first, second, cli, pending=(), results=False, slots=2):
     for slot, program in programs:
         emit(program, "program", slot + ".o")
         link(out, "user.ld", ["user.o", slot + ".o"], slot + ".elf")
+    results = results or smp
     queue_images(out, len(pending), results, slots)
+    if smp:
+        emit(SRC / "timer.lsyn", "watchdog", "tick.o", "tick")
     if results:
-        emit(SRC / "tasks.lsyn", "process_row", "process_row.o")
-    for source, functions in KERNEL.items():
+        emit(SRC / "tasks.lsyn", "parallel_row" if smp else "process_row", "process_row.o", "process_row")
+    groups = SMP_KERNEL if smp else KERNEL
+    for source, functions in groups.items():
         for fn in functions:
             emit(SRC / (source + ".lsyn"), fn, fn + ".o")
-    embed(out, results)
+    embed(out, results, smp)
 
 
 if __name__ == "__main__":
@@ -77,7 +92,9 @@ if __name__ == "__main__":
                         help="run this program in the next free slot (repeatable, FIFO)")
     parser.add_argument("--slots", type=int, choices=range(2, 9), default=2,
                         help="maximum number of runnable programs (default: 2)")
+    parser.add_argument("--smp", action="store_true",
+                        help="run one ELF per hart in waves (QEMU -smp must match --slots, implies --results)")
     parser.add_argument("--results", action="store_true", help="print one record per image after the summary")
     parser.add_argument("--cli", default="syntrel")
     args = parser.parse_args()
-    build(args.out, args.first, args.second, args.cli, args.pending, args.results, args.slots)
+    build(args.out, args.first, args.second, args.cli, args.pending, args.results, args.slots, args.smp)

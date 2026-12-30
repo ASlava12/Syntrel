@@ -99,6 +99,11 @@ run:
 dispatch:
     # Hart zero is the sole publisher. No slot can be reused until report
     # has validated the previous job and finished reading every result.
+    .ifdef SMP_ELF
+    call prepare_wave
+    beqz t0, success
+    li t1, 0
+    .else
     .ifdef BATCH
     sd s4, 0(sp)
     mv a0, sp
@@ -123,6 +128,7 @@ dispatch:
     bnez s4, success
     li t0, 1
     li t1, ITEMS
+    .endif
     .endif
     addi t2, s4, 1
     bne t0, t2, invalid_job
@@ -208,6 +214,7 @@ joined:
     addi t1, t1, -1
     bnez t1, join
     fence r, rw
+    .ifndef SMP_ELF
     la a0, report_args
     li a1, NUMBERED_OFFSET + 1
     mv a2, sp
@@ -223,6 +230,7 @@ joined:
     bne t0, s1, corrupt
     lbu t0, 0(sp)
     beqz t0, corrupt
+    .endif
     j dispatch
 success:
     li t0, -1

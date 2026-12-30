@@ -322,6 +322,7 @@ irq_checked:
         "syntrel_entry_stack_as_report", "work_end").replace(
         "la t1, worker_stacks", "li t1, 0x801ec000\n    li t0, 0").replace("STACK_SIZE - 48", "STACK_SIZE - 64")
     cross = user.replace('.include "parallel_timer.S"', user_probe).replace(
+        '.include "continuation.inc"', (src / "continuation.inc").read_text()).replace(
         "    ld t4, 0(t2)", "    ld t4, 24(t2)\n    beqz t4, corrupt\n    ld t4, 0(t2)")
     build(8, 1000000, cross, isolated=True)
     boot(8, expected=line(8, 1000000), counted_time=True)

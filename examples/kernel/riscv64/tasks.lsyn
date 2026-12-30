@@ -98,6 +98,20 @@ function process_row(pid: UInt[64], outcome: UInt[64], slot: UInt[64], value: UI
         return false
     return riscv_virt.put_byte(10)
 
+# Workers never migrate or switch programs within a wave. Separate the
+# interleaved user console from ordered records and retain any failed PID.
+function parallel_row(pid: UInt[64], outcome: UInt[64], slot: UInt[64], value: UInt[64], switches: UInt[64]) -> UInt[8]:
+    effects [io]
+    if pid == 0 or slot >= 8 or switches != 0:
+        return 0
+    if pid == 1 and not riscv_virt.put_byte(10):
+        return 0
+    if not process_row(pid, outcome, slot, value, switches):
+        return 0
+    if outcome == 1:
+        return 1
+    return 2
+
 # ELF summary: one result per slot, followed by one switch count per slot.
 function report_slots(words: Array[UInt[64], 16], slots: UInt[64]) -> Bool:
     effects [io]

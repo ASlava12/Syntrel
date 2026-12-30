@@ -3,7 +3,9 @@
 .equ SLOT_COUNT, 2
 .endif
 .set MULTITASK, 1
+.ifndef SMP_ELF
 .include "start.S"
+.endif
 
     .ifndef ELF_TASKS
 .section .task_pool,"aw",@nobits
@@ -47,6 +49,7 @@ roots:
 .balign 16
 task_bounds:
     .zero SLOT_COUNT * 16
+.ifndef SMP_ELF
 contexts:
     .zero SLOT_COUNT * FRAME_BYTES
 contexts_end:
@@ -66,9 +69,11 @@ summary_slots:
 failed_slots:
     .zero 8
 
+.endif
 .section .text.start,"ax"
 .option push
 .option norelax
+.ifndef SMP_ELF
 tasks_start:
     .ifdef ELF_TASKS
     j load_programs
@@ -129,6 +134,7 @@ clear_tables:
     j roots_ready
     .endif
 
+.endif
 .include "sv39.inc"
 
 # Build one slot on the bootstrap stack, leaving the other root intact.
@@ -204,6 +210,7 @@ map_stack:
     ld ra, 88(sp)
     addi sp, sp, 96
     ret
+.ifndef SMP_ELF
     .ifndef ELF_TASKS
 roots_ready:
     li s0, 0
@@ -281,8 +288,12 @@ run_task:
     .endif
 
 .section .text.start,"ax"
+.endif
 # PMP also grants read-only access for the current hardware page walker.
 install_access:
+    .ifdef SMP_ELF
+    csrr t0, mhartid
+    .else
     ld t0, 264(sp)
     li t1, 0x1800
     and t0, t0, t1
@@ -291,6 +302,7 @@ install_access:
     sd t0, 264(sp)
     la t0, state
     ld t0, 0(t0)
+    .endif
     slli t0, t0, 4
     la t1, task_bounds
     add t1, t1, t0
@@ -345,8 +357,12 @@ no_rw:
     srli t5, t5, 2
     csrw pmpaddr4, t4
     csrw pmpaddr5, t5
+    .ifdef SMP_ELF
+    csrr a1, mhartid
+    .else
     la a1, state
     ld a1, 0(a1)
+    .endif
     li a2, 12288
     root_address a4, a1, a3
     add a5, a4, a2
@@ -384,6 +400,7 @@ protection_failed:
     li t0, 0xc3333
     j finish
 
+.ifndef SMP_ELF
 user_trap:
     csrr t0, mcause
     li t1, 8
@@ -419,13 +436,29 @@ check_timer:
     bgtu t2, t4, complete_task
     j timer_select
 
+.endif
+.macro console_floor
+    .ifdef SMP_ELF
+    csrr a7, mhartid
+    slli a7, a7, STACK_SHIFT
+    la t6, irq_stacks
+    add a7, a7, t6
+    addi a7, a7, 32
+    .else
+    la a7, trap_stack_bottom
+    .endif
+.endm
 # ecall 2: write(a0=buffer, a1=count) -> a0=bytes written.
 # Stacked register offsets below include the 96-byte private kernel frame.
 user_write:
     addi sp, sp, -96
     sd ra, 88(sp)
+    .ifdef SMP_ELF
+    csrr t1, mhartid
+    .else
     la t1, state
     ld t1, 0(t1)
+    .endif
     la t2, task_bounds
     slli t3, t1, 4
     add t2, t2, t3
@@ -471,7 +504,7 @@ user_write:
     li a4, 4096
     li a5, 16
     addi a6, sp, 80
-    la a7, trap_stack_bottom
+    console_floor
     call syntrel_entry_stack_as_write_source
     bnez a0, error
     ld t0, 48(sp)
@@ -502,8 +535,20 @@ copy_buffer:
     li a4, 1048576
     li a5, 16
     addi a6, sp, 80
-    la a7, trap_stack_bottom
+    console_floor
+    .ifdef SMP_ELF
+    la t0, uart_lock
+    li t1, 1
+1:  amoswap.w.aq t2, t1, (t0)
+    bnez t2, 1b
+    fence rw, iorw
+    .endif
     call syntrel_entry_stack_as_console
+    .ifdef SMP_ELF
+    fence iorw, rw
+    la t0, uart_lock
+    amoswap.w.rl zero, zero, (t0)
+    .endif
     bnez a0, error
     ld t0, 72(sp)
 write_return:
@@ -516,6 +561,7 @@ syscall_return:
     sd t1, 256(sp)
     ret
 
+.ifndef SMP_ELF
 complete_task:
     addi sp, sp, -64
     sd ra, 56(sp)
@@ -734,6 +780,7 @@ restore_word:
     addi t1, t1, 8
     bne t1, t2, restore_word
     j resume_user
+.endif
 allocation_failed:
     li t0, 0x83333
     j finish

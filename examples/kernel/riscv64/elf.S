@@ -18,6 +18,11 @@ second_end:
 .error "invalid process slot count"
 .endif
 .equ EXTENT_BYTES, 80
+.ifdef SMP_ELF
+.equ HARTS, SLOT_COUNT
+.set ISOLATED, 1
+.include "parallel_timer.S"
+.endif
 .include "tasks.S"
 
 .section .bss
@@ -44,11 +49,13 @@ program_limit:
 .section .text.start,"ax"
 .option push
 .option norelax
+.ifndef SMP_ELF
 load_programs:
     li s6, 1
     li s10, 0
     j dispatch_next
 
+.endif
 load_image:
     sd ra, 1024(sp)
     sub t0, s5, s4
@@ -302,6 +309,7 @@ invalid_image:
 .option norelax
 # U traps arrive with interrupts masked. Load on the bootstrap stack and
 # leave the saved frames of all remaining processes alone.
+.ifndef SMP_ELF
 retire_program:
     la sp, stack_top
     la s7, active_processes
@@ -327,6 +335,12 @@ retire_program:
     or t0, t0, t1
     bnez t0, protection_failed
     csrw mscratch, zero
+.else
+# Coordinator owns all slots again after acquiring every completion.
+release_slot:
+    addi sp, sp, -16
+    sd ra, 0(sp)
+.endif
     la t0, roots
     slli t1, s0, 3
     add t0, t0, t1
@@ -381,11 +395,17 @@ released_range:
     mv a0, s1
     li a1, EXTENT_BYTES
     call scrub
+    .ifdef SMP_ELF
+    ld ra, 0(sp)
+    addi sp, sp, 16
+    ret
+    .else
     la a0, trap_stack_top
     addi a0, a0, -FRAME_BYTES
     li a1, FRAME_BYTES
     call scrub
 slot_free:
+    .endif
 dispatch_next:
     beqz s6, slot_idle
     mv s0, s10
@@ -425,6 +445,7 @@ handle_load_status:
     li a1, 3
     li a3, 0
     call store_record
+    .ifndef SMP_ELF
     # Rejected queued images never reach the copy step. Keep the peer alive
     # and remember the rejection even if another queued image succeeds.
     la t0, failed_slots
@@ -433,13 +454,16 @@ handle_load_status:
     sll t2, t2, s0
     or t1, t1, t2
     sd t1, 0(t0)
+    .endif
     j dispatch_next
 
 publish_image:
     fence.i
     call build_root
     sd s6, 0(s7)
+    .ifndef SMP_ELF
     call init_context
+    .endif
     li a0, 0
     call dispatch_event
     j dispatch_next
@@ -488,6 +512,7 @@ dispatch_event:
     sd t1, 0(t2)
     ret
 
+    .ifndef SMP_ELF
 slot_idle:
     la t0, state
     ld t1, 8(t0)
@@ -496,6 +521,7 @@ slot_idle:
     beqz t2, start_ready
     j select_after_exit
 
+    .endif
 # a0 is a trusted slot base, a1 a nonzero multiple of eight.
 scrub:
     add a1, a0, a1
@@ -543,11 +569,22 @@ report_next:
     li a4, 1048576
     li a5, 16
     addi a6, sp, 48
+    .ifdef SMP_ELF
+    la a7, stack_bottom
+    .else
     la a7, trap_stack_bottom
+    .endif
     call syntrel_entry_stack_as_process_row
     bnez a0, report_failed
     lbu t0, 40(sp)
     beqz t0, report_failed
+    .ifdef SMP_ELF
+    li t1, 1
+    beq t0, t1, 1f
+    la t1, batch_failed
+    sd t0, 0(t1)
+1:
+    .endif
     addi s3, s3, 32
     addi s2, s2, 1
     li t0, IMAGE_COUNT
