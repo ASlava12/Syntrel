@@ -52,6 +52,9 @@ if options.loader:
         if n > 1:
             orders["reverse"] = pages[::-1]
             orders["interleaved"] = pages[::2] + pages[1::2]
+            orders["alternating"] = [p for i in range(n // 2) for p in (i, n - 1 - i)]
+            # 13 is coprime to every table size here.
+            orders["permuted"] = [(13 * i + 3) % n for i in pages]
         for name, order in orders.items():
             used = [low + (2 * i + edge) * 4096 for i in order for edge in (0, 1)]
             expected = placed(low + (2 * n - 1) * 4096)

@@ -147,34 +147,60 @@ public function free_ranges[comptime N](base: UInt[64], limit: UInt[64], used: A
     val ordered = ascending or descending
     var cursor = base
     i = first
+    # Offsets are below N, so N marks an empty slot even at address zero.
+    var second: UInt[64] = N
+    var third: UInt[64] = N
     while true:
         var start = limit
         var finish = limit
         if active != 0:
-            # In either monotone order, resume where the last pass stopped.
-            # Otherwise select the lowest remaining address without sorting.
-            if not ordered:
+            var pos = second
+            if ordered:
+                while i < end:
+                    pos = i
+                    if descending:
+                        end -= 2
+                        pos = end
+                    else:
+                        i += 2
+                    if (active & ((1 as UInt[64]) << (pos >> 1))) != 0:
+                        break
+            elif second < N:
+                second = third
+                third = N
+            else:
+                # Select the three lowest starts in one scan. Only clear a
+                # bit after checking the record against its predecessor,
+                # including at the boundary between successive triples.
                 i = first
-            var selected: UInt[64] = 0
-            while i < end:
-                var pos = i
-                if descending:
-                    end -= 2
-                    pos = end
-                else:
+                var bits = active >> (first >> 1)
+                var second_low = limit
+                var third_low = limit
+                while bits != 0:
+                    if (bits & 1) != 0:
+                        val low = used[i]
+                        if low < third_low:
+                            if low < second_low:
+                                third_low = second_low
+                                third = second
+                                if low < start:
+                                    second_low = start
+                                    second = pos
+                                    start = low
+                                    pos = i
+                                else:
+                                    second_low = low
+                                    second = i
+                            else:
+                                third_low = low
+                                third = i
                     i += 2
-                val bit = (1 as UInt[64]) << (pos >> 1)
-                if (active & bit) != 0:
-                    val low = used[pos]
-                    if low < start:
-                        start = low
-                        finish = used[pos + 1]
-                        selected = bit
-                        if ordered:
-                            break
-            if selected == 0 or start < cursor:
+                    bits = bits >> 1
+            start = used[pos]
+            finish = used[pos + 1]
+            if start < cursor:
                 return None
-            active = active & (~selected)
+            active = active & (~((1 as UInt[64]) << (pos >> 1)))
         # Visit gaps in address order. Equal sizes keep the earlier gap.
         if start - cursor > gaps[9] - gaps[8]:
             var left = cursor

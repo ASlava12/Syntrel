@@ -25,21 +25,21 @@ def gap_cases():
         data = [str(x * 4096) for pair in pairs for x in pair]
         return f"Array::[UInt[64], {len(data)}]({', '.join(data)})"
 
-    def expected(records):
-        cursor = 0
+    def expected(records, base=0, limit=32):
+        cursor = base
         gaps = []
         for low, high in sorted(records):
             if (low, high) == (0, 0):
                 continue
-            if low < cursor or low >= high or high > 32:
+            if low < cursor or low >= high or high > limit:
                 return "None"
             if low > cursor:
                 gaps.append((cursor, low))
             cursor = high
-        if cursor < 32:
-            gaps.append((cursor, 32))
+        if cursor < limit:
+            gaps.append((cursor, limit))
         gaps.sort(key=lambda pair: (pair[0] - pair[1], pair[0]))
-        return f"Some({words((gaps + [(0, 0)] * 5)[:5])})"
+        return f"Some({words((gaps + [(base, base)] * 5)[:5])})"
 
     yield "@test"
     yield "function ordered_gaps():"
@@ -51,6 +51,27 @@ def gap_cases():
         examples.extend([ranges, ranges[::-1], ranges[::2] + ranges[1::2]])
     for records in examples:
         yield f"    assert frames.free_ranges(0, 131072, {words(records)}) == {expected(records)}"
+
+    # High addresses with all 64 slots active, then partial final batches
+    # and empty slots at both ends. Include an overlap at each batch position.
+    limit = (1 << 52) - 1
+    base = limit - 128
+    slots = [(base + 2 * i, base + 2 * i + 1) for i in range(64)]
+    order = [(13 * i + 3) % 64 for i in range(64)]
+    layouts = [slots, slots[:62] + [(0, 0)] * 2, slots[:63] + [(0, 0)]]
+    for i in (0, 1, 2, 5, 62):
+        overlap = slots.copy()
+        overlap[i] = (slots[i][0], slots[i + 1][1])
+        layouts.append(overlap)
+    for layout in layouts:
+        records = [layout[i] for i in order]
+        yield (f"    assert frames.free_ranges({base * 4096}, {limit * 4096}, {words(records)})"
+               f" == {expected(records, base, limit)}")
+    sparse = [(0, 0)] * 64
+    for i, record in zip((2, 8, 39, 61), (slots[50], slots[1], slots[62], slots[19])):
+        sparse[i] = record
+    yield (f"    assert frames.free_ranges({base * 4096}, {limit * 4096}, {words(sparse)})"
+           f" == {expected(sparse, base, limit)}")
 
 
 with tempfile.TemporaryDirectory() as work:
