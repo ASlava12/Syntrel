@@ -10897,8 +10897,9 @@ private:
         void arm_bindings(const Stmt& stmt,const MatchPattern& p) {
             // A whole subject or a single positional payload has a direct
             // source type. More complex patterns still shadow outer names.
-            if (stmt.expressions.size()==1 && stmt.expressions.front().kind==ExprKind::Name) {
-                auto depth=lookup(stmt.expressions.front().name).depth;
+            if (stmt.expressions.size()==1) {
+                const auto& subject=stmt.expressions.front();
+                auto depth=subject.kind==ExprKind::Name?lookup(subject.name).depth:0;
                 if (p.kind==PatternKind::Capture) {
                     bind(p.name,&stmt,depth,&p);
                     return;
@@ -10964,7 +10965,7 @@ private:
                     sites.push_back(&source);
                 }
                 if (literal) continue;
-                auto* type=decl && !local.capture && decl->annotation?&*decl->annotation:nullptr;
+                auto* type=decl && !local.capture?binding_hint(*decl):nullptr;
                 const Expr* init=arg;
                 if (decl && !local.capture && (decl->kind==StmtKind::Val || decl->kind==StmtKind::Var) &&
                     decl->expressions.size()==1) init=&decl->expressions.front();
@@ -11021,8 +11022,7 @@ private:
                     Binding later;
                     if (arg->kind==ExprKind::Name) {
                         auto local=lookup(arg->name);
-                        if (local.declaration && !local.capture && (local.declaration->kind==StmtKind::Val ||
-                            local.declaration->kind==StmtKind::Var))
+                        if (local.declaration && !local.capture && declares_in_block(*local.declaration))
                             callee.uses->producers.emplace_back(i,arg);
                         if (local.depth>=callee.depth) {
                             if (!local.declaration) continue;
@@ -11051,7 +11051,18 @@ private:
         Resolver& resolver;
         explicit LambdaIndex(Resolver& owner):resolver(owner) {}
         std::map<const Stmt*,Peers> groups;
+        std::map<const Stmt*,std::optional<Type>> subjects;
         std::map<const Expr*,const Peers*> peers;
+        // The expression stored on a match is its subject. Only the
+        // annotation or the independently known arm results describe the
+        // new binding, and only after all arm scopes have been restored.
+        const Type* binding_hint(const Stmt& decl) const {
+            if (decl.annotation) return &*decl.annotation;
+            if (decl.kind!=StmtKind::Match) return nullptr;
+            auto it=groups.find(&decl);
+            if (it==groups.end() || it->second.conflict || !it->second.type) return nullptr;
+            return &*it->second.type;
+        }
         const Type* peer(const Expr* root) const {
             auto it=peers.find(root);
             if (it==peers.end() || it->second->conflict || !it->second->type) return nullptr;
@@ -11099,12 +11110,11 @@ private:
                     auto ref=references.find(&call);
                     if (ref!=references.end()) {
                         auto* decl=ref->second;
-                        if (!decl || decl->name!=call.name ||
-                            (decl->kind!=StmtKind::Val && decl->kind!=StmtKind::Var)) return done();
+                        if (!decl || decl->name!=call.name || !declares_in_block(*decl)) return done();
                         if (auto it=checked.find(decl);it!=checked.end())
                             return use(resolver.output_.locals[it->second].type);
-                        if (decl->annotation) return use(*decl->annotation);
-                        if (decl->expressions.size()!=1) return done();
+                        if (auto* type=binding_hint(*decl)) return use(*type);
+                        if (decl->kind==StmtKind::Match || decl->expressions.size()!=1) return done();
                         if (decl->expressions.front().kind==ExprKind::Lambda) {
                             if (auto it=prepared.find(decl);it!=prepared.end()) return use(it->second.type);
                             if (waiting && (call.kind==ExprKind::Name ||
@@ -11273,8 +11283,19 @@ private:
                     peers.emplace(stage,context.peers);
                     if (auto type=evidence(root)) context.peers->add(std::move(*type));
                     if (root.kind==ExprKind::Name) {
-                        if (auto origin=lookup(root.name).origin;origin.uses)
+                        auto local=lookup(root.name);
+                        if (auto origin=local.origin;origin.uses)
                             origin.uses->contextual.push_back({nullptr,stage,origin.depth});
+                        // A subject contributes only when a branch returns
+                        // its capture. Resolve it once across all arms.
+                        if (local.capture) {
+                            auto [it,inserted]=subjects.try_emplace(local.declaration);
+                            if (inserted) it->second=evidence(local.declaration->expressions.front());
+                            if (it->second) {
+                                auto* type=resolver.lambda_capture_type(&*it->second,*local.capture);
+                                if (type) context.peers->add(*type);
+                            }
+                        }
                     }
                 }
                 if (stmt.kind!=StmtKind::Match && (context.type || context.write) &&
@@ -11290,7 +11311,7 @@ private:
                             it->second.expected=context.type;
                     }
                 }
-                if (stmt.expressions.size()==1 && !calls.empty()) {
+                if (stmt.kind!=StmtKind::Match && stmt.expressions.size()==1 && !calls.empty()) {
                     const auto& root=stmt.expressions.front();
                     const auto* stage=&hint_stage(root);
                     if (root.kind==ExprKind::Name && (context.type || context.write || context.peers))
@@ -11334,7 +11355,8 @@ private:
                 if (!declares_in_block(stmt)) continue;
                 if (stmt.pattern) pattern(*stmt.pattern);
                 else {
-                    auto depth=!stmt.annotation && stmt.expressions.size()==1?source_depth(stmt.expressions.front()):0;
+                    auto depth=stmt.kind!=StmtKind::Match && !stmt.annotation && stmt.expressions.size()==1?
+                        source_depth(stmt.expressions.front()):0;
                     Origin origin;
                     if (needs_lambda_inputs(stmt))
                         origin={&stmt.expressions.front(),&calls[&stmt],path.size()+1};
@@ -11443,8 +11465,7 @@ private:
         consult(name,sig,!source.labels.empty());
         return concrete_type(sig.result,std::vector<Type>{*endpoint,stride},limits_,source.span);
     }
-    const Type* lambda_capture_type(const Expr& subject,const MatchPattern& pattern) {
-        const auto* type=lambda_local_type(subject);
+    const Type* lambda_capture_type(const Type* type,const MatchPattern& pattern) {
         if (!type || pattern.kind==PatternKind::Capture) return type;
         if (!type->is_sum()) return nullptr;
         auto name=pattern.name==pull_some_pattern?"Some":visible_name(pattern.name,pattern.span);
@@ -11714,7 +11735,7 @@ private:
             const Type* type=nullptr;
             bool flexible=false;
             if (capture) {
-                type=lambda_capture_type(arg,*capture);
+                type=lambda_capture_type(lambda_local_type(arg),*capture);
                 if (!type) continue;
             } else if (later && later->kind==StmtKind::For) {
                 auto [it,inserted]=items.try_emplace(later);
@@ -11829,7 +11850,7 @@ private:
                 // Scan declarations only. Do not visit either side of an
                 // assignment or execute a branch to determine a capture.
                 if (!declares_in_block(stmt)) continue;
-                if (stmt.kind==StmtKind::Match || stmt.pattern || stmt.expressions.size()!=1 ||
+                if (stmt.pattern || stmt.expressions.size()!=1 ||
                     stmt.name.empty() || stmt.name=="_") {
                     remaining={};
                     break;
@@ -11847,7 +11868,8 @@ private:
                             if (auto it=names.find(name);it!=names.end() && std::none_of(lambda.lambda_parameters.begin(),
                                 lambda.lambda_parameters.end(),[&](const auto& p){return p.name==name;})) {
                                 const auto* binding=it->second;
-                                if (binding->expressions.front().kind==ExprKind::Lambda) independent=false;
+                                if (binding->kind!=StmtKind::Match &&
+                                    binding->expressions.front().kind==ExprKind::Lambda) independent=false;
                                 else captures[&stmt].insert(binding);
                             }
                         }
@@ -11894,7 +11916,9 @@ private:
                 FutureCaptures future{lambda,{},{}};
                 bool known=true;
                 for (auto* binding:captures[decl]) {
-                    auto type=binding->annotation?binding->annotation:index.evidence(binding->expressions.front());
+                    std::optional<Type> type;
+                    if (auto* hint=index.binding_hint(*binding)) type=*hint;
+                    else if (binding->kind!=StmtKind::Match) type=index.evidence(binding->expressions.front());
                     if (!type || symbolic(*type) || pending_result(*type)) {
                         known=false;
                         break;
@@ -11953,7 +11977,7 @@ private:
                 compose_inputs(inferred->expressions.front(),std::span(body).subspan(&stmt-body.data()),nesting);
             }
             auto [typed, next_falls] = statement(inferred?*inferred:stmt, nesting);
-            if (lambda_index_ && typed.local && (stmt.kind==StmtKind::Val || stmt.kind==StmtKind::Var))
+            if (lambda_index_ && typed.local && declares_in_block(stmt))
                 lambda_index_->remember(stmt,*typed.local);
             if (!falls) loop_has_break_=prior_break;
             result.push_back(std::move(typed));

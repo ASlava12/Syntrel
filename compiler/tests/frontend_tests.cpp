@@ -5001,6 +5001,112 @@ function outer(n: Text) -> Int:
         interpret(m,"capture",{integer("42")}).str()=="42","match arm propagates callback effect");
 }
 
+void match_binding_inputs() {
+    auto m=compile(R"LANG(function bump(inout calls: Int) -> Int:
+    calls += 1
+    return calls
+function answer(flag: Bool) -> (Int, Int):
+    var calls = 0
+    val double = n => n * 2
+    val offset = match flag:
+        case true:
+            bump(inout calls)
+        case false:
+            2
+    val inc = x => x + offset
+    return (double(inc(20)), calls)
+function both() -> ((Int, Int), (Int, Int)):
+    return (answer(true), answer(false))
+function writes() -> Int:
+    val double = n => n * 2
+    var offset = match true:
+        case true:
+            0
+        case false:
+            2
+    offset += 1
+    val inc = x => x + offset
+    offset = 10
+    return 20 |> inc |> double
+function nested() -> Int:
+    val double = n => n * 2
+    val offset = match true:
+        case true:
+            match false:
+                case true:
+                    2
+                case false:
+                    val offset = 1
+                    offset
+        case false:
+            3
+    val delta = offset
+    val inc = x => x + delta
+    return double(inc(20))
+function direct() -> Int:
+    val id = x => x
+    val value = match false:
+        case true:
+            1
+        case false:
+            42
+    return id(value)
+function typed() -> Int:
+    val double = n => n * 2
+    val offset: Int = match 1:
+        case val offset:
+            offset
+    val inc = x => x + offset
+    return double(inc(20))
+function passthrough(n: Int) -> Int:
+    val double = x => x * 2
+    val offset = match n:
+        case val v:
+            v
+    val inc = x => x + offset
+    return double(inc(20))
+function result() -> Int:
+    return passthrough(1)
+function optional(n: Option[Int]) -> Int:
+    val double = x => x * 2
+    val offset = match n:
+        case Some(val value):
+            value
+        case None:
+            return 0
+    val inc = x => x + offset
+    return double(inc(20))
+function payload() -> Int:
+    return optional(Some(1))
+function shadow() -> Int:
+    val double = x => x * 2
+    val offset = match 1:
+        case val offset:
+            offset
+    val inc = x => x + offset
+    return double(inc(20))
+function inner() -> Int:
+    val double = x => x * 2
+    val offset = match true:
+        case true:
+            val local = v => v + 1
+            local(0)
+        case false:
+            2
+    val inc = x => x + offset
+    return double(inc(20))
+)LANG");
+    for (auto name:{"writes","nested","direct","typed","result","payload","shadow","inner"})
+        check(interpret(m,name).str()=="42","match result is distinct from subject and arm bindings");
+    check(interpret(m,"both").str()=="((42, 1), (44, 0))","only the selected match arm runs");
+    for (auto arms:{"            []\n        case false:\n            []\n",
+                    "            1\n        case false:\n            false\n"}) {
+        rejects("E_INFER",[&]{compile(std::string("function bad():\n    val id = x => x\n"
+            "    val token = match true:\n        case true:\n")+arms+
+            "    val use = y => token\n    ignore id(use(1))\n");});
+    }
+}
+
 void assignment_sequence_inputs() {
     auto m=compile(R"LANG(function bump(inout calls: Int) -> Int:
     calls += 1
@@ -6026,7 +6132,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

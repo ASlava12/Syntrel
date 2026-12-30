@@ -248,6 +248,25 @@ foreach(mode run jit)
     run(0 "(42, 1)\n" "^$" "${CLI}" "${mode}" "${src}" writes)
 endforeach()
 
+# Match subject and branch values have different types. Only one arm runs.
+file(APPEND "${src}" [=[
+function selected_offset(flag: Bool) -> (Int, Int):
+    var calls = 0
+    val double = n => n * 2
+    val offset = match flag:
+        case true:
+            next_offset(inout calls)
+        case false:
+            2
+    val inc = x => x + offset
+    return (double(inc(20)), calls)
+function selected_both() -> ((Int, Int), (Int, Int)):
+    return (selected_offset(true), selected_offset(false))
+]=])
+foreach(mode run jit)
+    run(0 "((42, 1), (44, 0))\n" "^$" "${CLI}" "${mode}" "${src}" selected_both)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:
