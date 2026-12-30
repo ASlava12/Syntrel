@@ -118,42 +118,82 @@ public function free_ranges[comptime N](base: UInt[64], limit: UInt[64], used: A
         return None
     if N > 128 or (N & 1) != 0:
         return None
+    # Validate each record once. Empty slots do not affect address order.
+    var active: UInt[64] = 0
+    var ascending = true
+    var descending = true
+    var first: UInt[64] = 0
+    var end: UInt[64] = 0
+    var previous = base
+    var i: UInt[64] = 0
+    while i < N:
+        val low = used[i]
+        val high = used[i + 1]
+        if (low | high) != 0:
+            if low < base or high > limit or low >= high or ((low | high) & 4095) != 0:
+                return None
+            if active == 0:
+                first = i
+            else:
+                if low < previous:
+                    ascending = false
+                if low > previous:
+                    descending = false
+            end = i + 2
+            previous = low
+            active = active | ((1 as UInt[64]) << (i >> 1))
+        i += 2
     var gaps = array.fill(base, 10)
+    val ordered = ascending or descending
     var cursor = base
-    var seen: UInt[64] = 0
+    i = first
     while true:
         var start = limit
         var finish = limit
-        var next_bit: UInt[64] = 0
-        var i: UInt[64] = 0
-        while i < N:
-            val low = used[i]
-            val high = used[i + 1]
-            val bit = (1 as UInt[64]) << (i >> 1)
-            if (seen & bit) == 0 and (low != 0 or high != 0):
-                if low < cursor or high > limit or low >= high or ((low | high) & 4095) != 0:
-                    return None
-                if low < start:
-                    start = low
-                    finish = high
-                    next_bit = bit
-            i += 2
-        # Insert by descending size, retaining address order on ties.
-        var left = cursor
-        var right = start
-        var j: UInt[64] = 0
-        while j < 10 and left < right:
-            val old_left = gaps[j]
-            val old_right = gaps[j + 1]
-            if right - left > old_right - old_left:
-                gaps[j] = left
-                gaps[j + 1] = right
-                left = old_left
-                right = old_right
-            j += 2
-        if next_bit == 0:
+        if active != 0:
+            # In either monotone order, resume where the last pass stopped.
+            # Otherwise select the lowest remaining address without sorting.
+            if not ordered:
+                i = first
+            var selected: UInt[64] = 0
+            while i < end:
+                var pos = i
+                if descending:
+                    end -= 2
+                    pos = end
+                else:
+                    i += 2
+                val bit = (1 as UInt[64]) << (pos >> 1)
+                if (active & bit) != 0:
+                    val low = used[pos]
+                    if low < start:
+                        start = low
+                        finish = used[pos + 1]
+                        selected = bit
+                        if ordered:
+                            break
+            if selected == 0 or start < cursor:
+                return None
+            active = active & (~selected)
+        # Visit gaps in address order. Equal sizes keep the earlier gap.
+        if start - cursor > gaps[9] - gaps[8]:
+            var left = cursor
+            var right = start
+            var j: UInt[64] = 0
+            var shifting = false
+            while j < 10 and left < right:
+                val old_left = gaps[j]
+                val old_right = gaps[j + 1]
+                # Once inserted, shift the suffix intact, including ties.
+                if shifting or right - left > old_right - old_left:
+                    shifting = true
+                    gaps[j] = left
+                    gaps[j + 1] = right
+                    left = old_left
+                    right = old_right
+                j += 2
+        if start == limit:
             break
-        seen = seen | next_bit
         cursor = finish
     return Some(gaps)
 

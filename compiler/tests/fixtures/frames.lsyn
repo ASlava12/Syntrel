@@ -343,6 +343,17 @@ function table_ranges():
     full[126] = 4096
     full[127] = 8192
     assert frames.free_ranges(0, 12288, full) == frames.free_ranges(0, 12288, pair)
+    val empty = array.fill(0 as UInt[64], 0)
+    assert frames.free_ranges(0, 12288, empty) == Some(Array::[UInt[64], 10](0, 12288, 0, 0, 0, 0, 0, 0, 0, 0))
+    # All 64 bits active, reversed adjacent ranges, including page zero.
+    var index: UInt[64] = 0
+    while index < 64:
+        full[2 * index] = (63 - index) << 12
+        full[2 * index + 1] = (64 - index) << 12
+        index += 1
+    assert frames.free_ranges(0, 64 * 4096, full) == Some(array.fill(0 as UInt[64], 10))
+    full[127] = 8192
+    assert frames.free_ranges(0, 64 * 4096, full) == None
     val six = array.fill(1 as UInt[64], 6)
     val pool = Array::[UInt[64], 2](0, 24576)
     val expected = Array::[UInt[64], 6](0, 4096, 8192, 12288, 16384, 20480)

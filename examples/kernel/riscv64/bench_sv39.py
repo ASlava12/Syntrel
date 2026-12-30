@@ -43,6 +43,19 @@ if options.loader:
         "bad_header": [0] + inputs[1:] + [0] * 80 + [0, 13] + [0] * 12,
         "bad_extent": inputs + [0] * 78 + [low + 1, low + 4096] + [0, 16] + [0] * 12,
     }
+    # Leave a one-page hole between occupied pages, then enough space
+    # for the complete image. Record order must not affect placement.
+    for n in (1, 8, 20, 40):
+        pool = inputs[:-2] + [low + 128 * 4096, 0]
+        pages = list(range(n))
+        orders = {"ordered": pages}
+        if n > 1:
+            orders["reverse"] = pages[::-1]
+            orders["interleaved"] = pages[::2] + pages[1::2]
+        for name, order in orders.items():
+            used = [low + (2 * i + edge) * 4096 for i in order for edge in (0, 1)]
+            expected = placed(low + (2 * n - 1) * 4096)
+            cases[f"{name}_{n}"] = pool + used + [0] * (80 - len(used)) + expected
 else:
     source, function = "memory.lsyn", "write_source"
     input_bytes, output_bytes = 80, 16
@@ -78,7 +91,7 @@ next_case:
     sb t0, {output_bytes}(s2)
     mv a2, s2
     li a3, {output_bytes}
-    li a4, 65536
+    li a4, {524288 if options.loader else 65536}
     li a5, 16
     addi a6, sp, {site}
     la a7, stack_bottom
@@ -141,23 +154,24 @@ with tempfile.TemporaryDirectory() as work:
     # the harness call, result checks, and startup code.
     counts = []
     count = None
-    for line in log.read_text().splitlines():
-        match = re.match(r"Trace .*?\[[0-9a-f]+/([0-9a-f]+)/", line)
-        if not match:
-            if line.startswith("Trace "):
-                raise RuntimeError("Unknown QEMU trace format")
-            continue
-        pc = int(match[1], 16)
-        if pc == symbols["syntrel_entry_stack"]:
+    with log.open() as trace:
+        for line in trace:
+            match = re.match(r"Trace .*?\[[0-9a-f]+/([0-9a-f]+)/", line)
+            if not match:
+                if line.startswith("Trace "):
+                    raise RuntimeError("Unknown QEMU trace format")
+                continue
+            pc = int(match[1], 16)
+            if pc == symbols["syntrel_entry_stack"]:
+                if count is not None:
+                    raise RuntimeError(f"Missing return from {function}")
+                count = 0
             if count is not None:
-                raise RuntimeError(f"Missing return from {function}")
-            count = 0
-        if count is not None:
-            if pc == symbols["returned"]:
-                counts.append(count)
-                count = None
-            else:
-                count += 1
+                if pc == symbols["returned"]:
+                    counts.append(count)
+                    count = None
+                else:
+                    count += 1
     if len(counts) != len(cases) or count is not None:
         raise RuntimeError("Incomplete QEMU instruction trace")
     for name, total in zip(cases, counts):

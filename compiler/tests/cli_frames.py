@@ -1,4 +1,5 @@
 """Page allocation, stale handles, and the freestanding object boundary."""
+from itertools import permutations
 from pathlib import Path
 import subprocess
 import sys
@@ -18,9 +19,43 @@ def placements(mask, requests):
     return bool(taken)
 
 
+def gap_cases():
+    # Independent reference in page units. Sort all gaps, then truncate.
+    def words(pairs):
+        data = [str(x * 4096) for pair in pairs for x in pair]
+        return f"Array::[UInt[64], {len(data)}]({', '.join(data)})"
+
+    def expected(records):
+        cursor = 0
+        gaps = []
+        for low, high in sorted(records):
+            if (low, high) == (0, 0):
+                continue
+            if low < cursor or low >= high or high > 32:
+                return "None"
+            if low > cursor:
+                gaps.append((cursor, low))
+            cursor = high
+        if cursor < 32:
+            gaps.append((cursor, 32))
+        gaps.sort(key=lambda pair: (pair[0] - pair[1], pair[0]))
+        return f"Some({words((gaps + [(0, 0)] * 5)[:5])})"
+
+    yield "@test"
+    yield "function ordered_gaps():"
+    # Inserting a larger final gap must preserve earlier equal-size gaps.
+    examples = list(permutations([(1, 2), (3, 4), (5, 6), (0, 0)]))
+    for ranges in [[(i, i + 1) for i in range(1, 16, 2)],
+                   [(0, 2), (2, 4), (6, 8), (9, 12), (13, 16), (20, 32)],
+                   [(1, 5), (4, 6), (9, 12)], [(0, 2), (0, 2)], [(4, 4)], [(31, 33)]]:
+        examples.extend([ranges, ranges[::-1], ranges[::2] + ranges[1::2]])
+    for records in examples:
+        yield f"    assert frames.free_ranges(0, 131072, {words(records)}) == {expected(records)}"
+
+
 with tempfile.TemporaryDirectory() as work:
     src = Path(work) / "client.lsyn"
-    cases = [fixture.read_text()]
+    cases = [fixture.read_text(), "", *gap_cases()]
     requests = [(1, 1, 1, 1, 0), (1, 2, 0, 2, 0), (1, 1, 2, 2, 0), (1, 1, 1, 2, 1)]
     for index, sizes in enumerate(requests):
         cases.extend(["", "@test", f"function layout_{index}():"])
@@ -31,7 +66,7 @@ with tempfile.TemporaryDirectory() as work:
     src.write_text("\n".join(cases) + "\n")
     for mode in ("--both", "--aot"):
         output = subprocess.check_output([cli, "test", mode, src], timeout=55)
-        assert b"9 passed, 0 failed" in output, output[-200:]
+        assert b"10 passed, 0 failed" in output, output[-200:]
 
     for text, code in [
         ("function fake() -> frames.Run:\n    return frames.Run(0, 0, 0, 1)", "E_VISIBILITY"),
