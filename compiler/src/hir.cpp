@@ -10755,7 +10755,9 @@ private:
     // An argument name introduced after the lambda must not be read from
     // the resolver's (earlier) environment.
     struct CallbackCall {
-        const Expr* call;
+        const Expr* call{};
+        const CallbackCall* parent{};
+        std::size_t parent_slot{},callee_depth{};
         const Type* expected{};
         struct Argument {
             const Expr* value;
@@ -10855,10 +10857,19 @@ private:
             auto argument=[&](const Expr& arg){return arg.kind==ExprKind::PipeInput?pipe:&arg;};
             auto& source=producers[&call];
             source.call=&call;
+            source.callee_depth=target.depth;
             source.args.reserve(call.args.size());
             for (const auto& item:call.args) {
                 auto* arg=argument(item);
                 if (!arg) return;
+                // Link only actual argument expressions. Following a name
+                // back to its initializer would cross a statement boundary.
+                const auto& child=hint_stage(*arg);
+                if (child.kind==ExprKind::Call && child.owner_specialization.empty()) {
+                    auto& nested=producers[&child];
+                    nested.parent=&source;
+                    nested.parent_slot=source.args.size();
+                }
                 auto local=arg->kind==ExprKind::Name?lookup(arg->name):Binding{};
                 auto* decl=local.declaration;
                 auto* type=decl && !local.capture && decl->annotation?&*decl->annotation:nullptr;
@@ -11058,11 +11069,13 @@ private:
         const auto& payload=type->elements[tag-type->fields.begin()].elements;
         return payload.size()==1?&payload.front():nullptr;
     }
-    // Request either a callback parameter or the producer's result.
+    // Request either an argument's expected type or the producer's result.
     // Only signatures participate. Actual evaluation and checking of
     // arguments, modes and effects remain at the original call sites.
     std::optional<Type> generic_call_hint(const CallbackCall& input,std::size_t depth,
-                                  std::optional<std::size_t> position,SourceHints& hints,std::size_t nesting) {
+                                  std::optional<std::size_t> position,SourceHints& hints,std::size_t nesting,
+                                  const Type* context=nullptr,bool callback=false) {
+        if (!input.call || input.callee_depth>=depth) return {};
         const auto& call=*input.call;
         if (input.args.size()!=call.args.size()) return {};
         auto root=call.name.substr(0,call.name.find('.'));
@@ -11090,14 +11103,15 @@ private:
         };
         const auto& wanted=position?parameter(*position):sig.result;
         // An identity-like adapter can carry the entire callable in T.
-        if (position && !wanted.is_callable() && wanted.kind!=TypeKind::GenericParam) return {};
+        if (callback && !wanted.is_callable() && wanted.kind!=TypeKind::GenericParam) return {};
         consult(name,sig,!call.labels.empty());
         if (!symbolic(wanted)) return wanted;
         std::vector<InferenceSlot> slots(sig.type_parameters.size());
-        if (bind_type_prefix(call,sig,slots) && input.expected && !symbolic(*input.expected) &&
-            !pending_result(*input.expected) && !pending_result(sig.result) &&
-            !infer_type(sig.result,*input.expected,slots)) return {};
-        if (position && wanted.kind==TypeKind::GenericParam) {
+        const auto* expected=input.expected?input.expected:context;
+        if (bind_type_prefix(call,sig,slots) && expected && !symbolic(*expected) &&
+            !pending_result(*expected) && !pending_result(sig.result) &&
+            !infer_type(sig.result,*expected,slots)) return {};
+        if (callback && wanted.kind==TypeKind::GenericParam) {
             if (wanted.bits>=slots.size() || !slots[wanted.bits]) return {};
             return *slots[wanted.bits];
         }
@@ -11139,11 +11153,33 @@ private:
         // A consumer needs only the callback inputs. A producer must
         // supply its whole result type before it can guide another call.
         if (sig.constraints.empty()) return hint;
-        bool open=position?std::any_of(hint.elements.begin(),hint.elements.end()-1,symbolic):symbolic(hint);
+        bool open=callback?std::any_of(hint.elements.begin(),hint.elements.end()-1,symbolic):symbolic(hint);
         if (!open) return hint;
         infer_interface_arguments(sig,slots,call.span,name);
         nodes=0;
         return substitute(wanted,slots,1,nodes,call.span);
+    }
+    std::optional<Type> callback_hint(const CallbackSite& site,SourceHints& hints) {
+        // Walk the argument path once, then solve it outside in. At each
+        // step generic_call_hint skips the child on that path. Its sibling
+        // queries run bottom up only, so they cannot re-enter this walk.
+        std::vector<const CallbackCall*> path;
+        for (auto* child=site.source;child->parent && !child->expected;child=child->parent) {
+            // Each edge goes to an enclosing AST node, including a pipe's
+            // next stage. This iterative path is bounded by the indexed calls.
+            if (child->parent->callee_depth>=site.depth) break;
+            path.push_back(child);
+        }
+        std::optional<Type> context;
+        while (!path.empty()) {
+            auto* child=path.back();
+            path.pop_back();
+            context=generic_call_hint(*child->parent,site.depth,child->parent_slot,hints,0,
+                                      context?&*context:nullptr);
+            if (context && symbolic(*context)) context.reset();
+        }
+        return generic_call_hint(*site.source,site.depth,site.position,hints,0,
+                                 context?&*context:nullptr,true);
     }
     void infer_lambda_inputs(Expr& lambda,const LambdaUses& uses) {
         std::map<const Stmt*,std::optional<Type>> items;
@@ -11209,7 +11245,7 @@ private:
         SourceHints sources;
         for (const auto& site:uses.passed) {
             if (!missing) break;
-            if (auto target=generic_call_hint(*site.source,site.depth,site.position,sources,0))
+            if (auto target=callback_hint(site,sources))
                 apply(*target);
         }
         for (std::size_t i=0;i<hints.size();++i)

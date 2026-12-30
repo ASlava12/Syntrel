@@ -3989,6 +3989,59 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void nested_contextual_lambda_inputs() {
+    const auto source=std::string(R"LANG(function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
+    var out: List[T] = []
+    for item in items:
+        if f(item):
+            out.append(item)
+    return out
+function identity[T](value: T) -> T:
+    return value
+function wrap[T](item: T) -> List[T]:
+    return [item]
+function second[A, B](a: A, b: B) -> B:
+    return b
+function accept(values: List[Int]) -> Bool:
+    return values == []
+function nested() -> List[List[Int]]:
+    val keep = x => x > 0
+    return wrap(identity(retain([], keep)))
+function piped() -> List[List[Int]]:
+    val keep = x => x > 0
+    return [] |> retain(it, keep) |> identity |> wrap
+function named() -> List[Int]:
+    val keep = x => x > 0
+    return second(b = retain(f = keep, items = []), a = true)
+function changed() -> Bool:
+    val keep = x => x > 0
+    return accept(retain([], keep))
+function binding() -> Bool:
+    val keep = x => x > 0
+    val values: List[Int] = identity(retain([], keep))
+    return values == []
+function choose[T](value: T, fallback: T) -> T:
+    return value
+function sibling() -> Bool:
+    val keep = x => x > 0
+    val fallback: List[Int] = []
+    val values = choose(retain([], keep), fallback)
+    return values == []
+)LANG");
+    auto m=compile(source);
+    for (auto name:{"nested","piped"})
+        check(interpret(m,name).str()=="[[]]","nested expected type projects through wrappers");
+    for (auto name:{"changed","binding","sibling"})
+        check(interpret(m,name).str()=="true","outer argument determines nested callback input");
+    check(interpret(m,"named").str()=="[]","named argument selects the right type parameter");
+    for (const auto& [code,body]:std::vector<std::pair<std::string,std::string>>{
+        {"E_INFER","    return second(retain([], keep), true)\n"},
+        {"E_INFER","    val accept = (x: List[Bool]) => true\n    return accept(retain([], keep))\n"},
+        {"E_TYPE","    return accept(retain([true], keep))\n"},
+        {"E_TYPE","    return identity(accept(retain([], keep)))\n"},
+    }) rejects(code,[&]{compile(source+"function bad() -> Bool:\n    val keep = x => Shared(x).get() == x\n"+body);});
+}
+
 void contextual_lambda_inputs() {
     const auto source=std::string(R"LANG(function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
     var out: List[T] = []
@@ -4934,7 +4987,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

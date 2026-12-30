@@ -79,6 +79,16 @@ val step = x => x + 1
 val keep = x => x % 2 == 0
 val piped = 4 |> range |> iter.filter(it, keep) |> iter.map(it, step) |> list.collect
 assert piped == numbers
+function ordered() -> List[Int]:
+    val positive = x => x > 0
+    return list.sorted(list.filter([], positive))
+
+function pipeline() -> List[Int]:
+    val positive = x => x > 0
+    return [] |> list.filter(it, positive) |> list.sorted
+
+assert ordered() == []
+assert pipeline() == ordered()
 function keep_function[T](f: (T) -> T effects []) -> (T) -> T effects []:
     return f
 function next_value() -> (Int) -> Int effects []:
@@ -93,6 +103,13 @@ foreach(mode start start-jit)
 endforeach()
 run(0 "" "^$" "${CLI}" build "${src}" "${out}")
 run(0 "1 3\n" "^$" "${out}")
+
+# File compilation accepts long call chains. Contextual hints follow the
+# indexed expressions without imposing a second delimiter limit.
+string(REPEAT "identity(" 300 opens)
+string(REPEAT ")" 300 closes)
+file(WRITE "${src}" "from std import list\nfunction identity[T](value: T) -> T:\n    return value\nfunction positives() -> List[Int]:\n    val positive = x => x > 0\n    return ${opens}list.filter([], positive)${closes}\n")
+run(0 "[]\n" "^$" "${CLI}" run "${src}" positives)
 
 file(WRITE "${src}" [=[
 defer:
