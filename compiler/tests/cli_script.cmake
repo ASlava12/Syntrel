@@ -390,6 +390,28 @@ foreach(mode run jit)
     run(0 "(Option[Int].Some(value = 1), 2)\n" "^$" "${CLI}" "${mode}" "${src}" ordered_variant)
 endforeach()
 
+# Reordered tuple leaves and named fields determine different types of None.
+file(APPEND "${src}" [=[
+function swapped() -> (Option[Int], Option[Bool]):
+    val pair = (a, b) => (b, a)
+    return pair(None, None)
+function deep() -> (Option[Int], (Bool, Option[Text])):
+    val pack = (a, b) => (b, (true, a))
+    val copy = pack
+    val saved = None |> copy(it, None)
+    return saved
+function duplicate() -> (Option[Int], Option[Int]):
+    val twice = x => (x, x)
+    return twice(None)
+function fields() -> record(a: Option[Int], z: (Option[Bool], Int)):
+    val pair = (a, b) => record(z = (b, 42), a = a)
+    return pair(None, None)
+]=])
+foreach(mode run jit)
+    run(0 "(Option[Int].None, (true, Option[Text].None))\n" "^$" "${CLI}" "${mode}" "${src}" deep)
+    run(0 "record(a = Option[Int].None, z = (Option[Bool].None, 42))\n" "^$" "${CLI}" "${mode}" "${src}" fields)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

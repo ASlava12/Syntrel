@@ -2159,6 +2159,23 @@ void nested_lambda_queries() {
     check(session.compile(ast).report.hits==1,"nested call input replays on cache hit");
 }
 
+void returned_product_queries() {
+    CompilerSession session;
+    auto source=std::string(R"LANG(function read() -> (Option[Int], Option[Bool]):
+    val pair = (a, b) => (a, b)
+    return pair(None, None)
+)LANG");
+    auto first=session.compile(frontend::parse(source,"product.lsyn"));
+    source.replace(source.rfind("(a, b)"),6,"(b, a)");
+    auto ast=frontend::parse(source,"product.lsyn");
+    auto changed=session.compile(ast);
+    check(changed.module.get()==hir::compile(ast).get() && changed.module.get()!=first.module.get(),
+        "permuting returned parameters updates both input types");
+    auto warm=session.compile(ast);
+    check(warm.report.hits && !warm.report.misses && warm.module.get()==changed.module.get(),
+        "replay after permuting the return tuple");
+}
+
 void returned_parameter_queries() {
     CompilerSession session;
     auto source=std::string(R"LANG(function read() -> Result[Int, Bool]:
@@ -2966,7 +2983,7 @@ void entry_queries() {
 }
 int main() {
     try {
-        bool_copy_queries(); queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callback_replay_queries(); initializer_peer_lambda_queries(); generic_peer_lambda_queries(); collection_peer_lambda_queries(); peer_lambda_queries(); match_lambda_queries(); assignment_lambda_queries(); aggregate_lambda_queries(); nested_contextual_lambda_queries(); contextual_lambda_queries(); chained_lambda_queries(); iterable_lambda_queries(); passed_lambda_queries(); nested_lambda_queries(); returned_parameter_queries(); variant_lambda_queries(); constructor_lambda_queries(); struct_binding_queries(); tuple_binding_queries(); match_binding_queries(); assignment_sequence_queries(); intervening_lambda_queries(); reverse_lambda_queries(); composed_lambda_queries(); producer_lambda_queries(); lambda_call_queries(); typed_lambda_queries(); inferred_thunk_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
+        bool_copy_queries(); queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callback_replay_queries(); initializer_peer_lambda_queries(); generic_peer_lambda_queries(); collection_peer_lambda_queries(); peer_lambda_queries(); match_lambda_queries(); assignment_lambda_queries(); aggregate_lambda_queries(); nested_contextual_lambda_queries(); contextual_lambda_queries(); chained_lambda_queries(); iterable_lambda_queries(); passed_lambda_queries(); nested_lambda_queries(); returned_product_queries(); returned_parameter_queries(); variant_lambda_queries(); constructor_lambda_queries(); struct_binding_queries(); tuple_binding_queries(); match_binding_queries(); assignment_sequence_queries(); intervening_lambda_queries(); reverse_lambda_queries(); composed_lambda_queries(); producer_lambda_queries(); lambda_call_queries(); typed_lambda_queries(); inferred_thunk_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
         chain_queries(); module_queries(); visibility_queries(); shifted_queries(); initializer_queries();
         std::cout<<"Queries: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {

@@ -10817,6 +10817,54 @@ private:
         const auto& arg=stage.args[i];
         return &stage!=&expression && arg.kind==ExprKind::PipeInput?expression.args.front():arg;
     }
+    // Index only unchanged parameters in literal products. Paths share
+    // prefixes and belong to the declaration, including calls via aliases.
+    struct ReturnedParameters {
+        struct Step {
+            const Expr* value;
+            std::size_t parent,slot;
+        };
+        std::vector<Step> steps;
+        std::map<std::size_t,std::vector<std::size_t>> leaves;
+
+        void index(const Expr& lambda) {
+            if (lambda.args.size()!=1) return;
+            std::map<std::string_view,std::size_t> names;
+            for (std::size_t i=0;i<lambda.lambda_parameters.size();++i) {
+                const auto& param=lambda.lambda_parameters[i];
+                if (!param.annotation && param.name!="_") names.emplace(param.name,i);
+            }
+            steps.push_back({&lambda.args.front(),0,0});
+            for (std::size_t i=0;i<steps.size();++i) {
+                const auto& value=*steps[i].value;
+                if (value.kind==ExprKind::Name) {
+                    if (auto it=names.find(value.name);it!=names.end())
+                        leaves[it->second].push_back(i);
+                } else if (value.kind==ExprKind::Tuple || value.kind==ExprKind::Record) {
+                    for (std::size_t j=0;j<value.args.size();++j)
+                        steps.push_back({&value.args[j],i,j});
+                }
+            }
+        }
+        const Type* project(std::size_t slot,const Type* result) const {
+            if (!result) return nullptr;
+            const Type* agreed=nullptr;
+            std::vector<std::size_t> path;
+            for (auto leaf:leaves.at(slot)) {
+                for (auto i=leaf;i;i=steps[i].parent) path.push_back(i);
+                auto* type=result;
+                while (!path.empty()) {
+                    const auto& step=steps[path.back()];
+                    path.pop_back();
+                    type=product_element(*steps[step.parent].value,*type,step.slot);
+                    if (!type) return nullptr;
+                }
+                if (agreed && *agreed!=*type) return nullptr;
+                agreed=type;
+            }
+            return agreed;
+        }
+    };
     // A passing site shares its lexical environment between all callbacks.
     // An argument name introduced after the lambda must not be read from
     // the resolver's (earlier) environment.
@@ -10824,7 +10872,10 @@ private:
         const Expr* expression{};
         HintNode* parent{};
         bool contains_callback{};
-        std::optional<std::size_t> returned_parameter;
+        const ReturnedParameters* returned{};
+        bool returns(std::size_t slot) const {
+            return returned && returned->leaves.contains(slot);
+        }
         const Type* peer_item{};
         std::size_t parent_slot{},callee_depth{};
         const Type* expected{};
@@ -10845,6 +10896,7 @@ private:
         std::vector<LambdaArgument> direct;
         std::vector<std::pair<std::size_t,const Expr*>> producers;
         std::vector<CallbackSite> passed,forwarded;
+        ReturnedParameters returned;
         struct Context {
             const Type* type;
             const Expr* root;
@@ -11118,19 +11170,15 @@ private:
                 if (!callee.uses) continue;
                 const auto& params=callee.lambda->lambda_parameters;
                 if (params.size()!=e->args.size()) continue;
-                const auto& body=callee.lambda->args;
+                if (!callee.uses->returned.leaves.empty()) {
+                    auto& node=producers.at(e);
+                    node.returned=&callee.uses->returned;
+                    sites.push_back(&node);
+                }
                 for (std::size_t i=0;i<params.size();++i) {
                     if (params[i].annotation) continue;
-                    // Only a bare parameter establishes equality between
-                    // this input and the call result. Never infer it from
-                    // a transformed value, a capture or another argument.
-                    if (body.size()==1 && body.front().kind==ExprKind::Name &&
-                        body.front().name==params[i].name && params[i].name!="_") {
-                        auto& node=producers.at(e);
-                        node.returned_parameter=i;
-                        callee.uses->forwarded.push_back({&node,i,callee.depth});
-                        sites.push_back(&node);
-                    }
+                    if (callee.uses->returned.leaves.contains(i))
+                        callee.uses->forwarded.push_back({&producers.at(e),i,callee.depth});
                     auto* arg=e->args[i].kind==ExprKind::PipeInput?pipe:&e->args[i];
                     if (!arg) continue;
                     Binding later;
@@ -11513,9 +11561,10 @@ private:
                     auto depth=stmt.kind!=StmtKind::Match && !stmt.annotation && stmt.expressions.size()==1?
                         source_depth(stmt.expressions.front()):0;
                     Origin origin;
-                    if (needs_lambda_inputs(stmt))
+                    if (needs_lambda_inputs(stmt)) {
                         origin={&stmt.expressions.front(),&calls[&stmt],path.size()+1};
-                    else if (stmt.kind==StmtKind::Val && !stmt.annotation && stmt.expressions.size()==1 &&
+                        origin.uses->returned.index(*origin.lambda);
+                    } else if (stmt.kind==StmtKind::Val && !stmt.annotation && stmt.expressions.size()==1 &&
                              stmt.expressions.front().kind==ExprKind::Name)
                         origin=lookup(stmt.expressions.front().name).origin;
                     bind(stmt.name,&stmt,depth,nullptr,origin);
@@ -11816,7 +11865,7 @@ private:
             // Each edge goes to an enclosing AST node, including a pipe's
             // next stage. This iterative path is bounded by the indexed calls.
             if (child->parent->callee_depth>=site.depth &&
-                child->parent->returned_parameter!=child->parent_slot) break;
+                !child->parent->returns(child->parent_slot)) break;
             path.push_back(child);
         }
         // A projected element borrows from the enclosing type. Keep the
@@ -11838,8 +11887,8 @@ private:
         auto project=[&](const HintNode& node,std::size_t slot,bool callback) -> const Type* {
             if (!node.expression) return nullptr;
             const auto& value=*node.expression;
-            if (!callback && node.returned_parameter==slot)
-                return node.expected?node.expected:context;
+            if (!callback && node.returns(slot))
+                return node.returned->project(slot,node.expected?node.expected:context);
             if (value.kind==ExprKind::Call) {
                 owner=generic_call_hint(node,site.depth,slot,hints,0,context,callback);
                 return owner && (callback || !symbolic(*owner))?&*owner:nullptr;
@@ -11874,7 +11923,7 @@ private:
             for (const auto& site:sites) {
                 auto* node=site.source;
                 while (node->parent && !node->expected && (node->parent->callee_depth<depth ||
-                       node->parent->returned_parameter==node->parent_slot))
+                       node->parent->returns(node->parent_slot)))
                     node=node->parent;
                 auto it=results.find(node);
                 if (it!=results.end() && reachable.emplace(it->second.order,node).second)
@@ -11899,7 +11948,7 @@ private:
                     if (type) agreed.add(*type);
                 }
                 for (auto site:consumers.passed) {
-                    if (site.source->callee_depth>=depth && site.source->returned_parameter!=site.position) continue;
+                    if (site.source->callee_depth>=depth && !site.source->returns(site.position)) continue;
                     site.depth=depth;
                     if (auto type=callback_hint(site,hints,peer,&inferred,false))
                         agreed.add(std::move(*type));
@@ -12002,24 +12051,24 @@ private:
         // A result constraint can complete a partial constructor (Ok,
         // None, etc.) before numeric arguments acquire their default widths.
         if (missing && !uses.forwarded.empty()) {
+            std::vector<LambdaIndex::Peers> by_parameter(hints.size());
             for (bool peer:{false,true}) {
                 if (!missing) break;
-                LambdaIndex::Peers agreed;
                 for (const auto& site:uses.forwarded) {
+                    auto& agreed=by_parameter[site.position];
+                    if (agreed.conflict || lambda.lambda_parameters[site.position].annotation) continue;
                     auto type=callback_hint(site,sources,peer,peer?nullptr:&results,false);
                     if (type) agreed.add(std::move(*type));
-                    if (agreed.conflict) break;
                 }
-                if (!agreed.type) continue;
-                const auto i=uses.forwarded.front().position;
-                auto& annotation=lambda.lambda_parameters[i].annotation;
-                auto* literal=hints[i].type;
-                if (!annotation && !agreed.conflict && (!literal ||
-                    (literal->is_integer()?agreed.type->is_integer():agreed.type->is_float()))) {
+                for (std::size_t i=0;i<hints.size();++i) {
+                    auto& agreed=by_parameter[i];
+                    auto& annotation=lambda.lambda_parameters[i].annotation;
+                    if (annotation || !agreed.type || agreed.conflict) continue;
+                    if (auto* literal=hints[i].type;literal &&
+                        !(literal->is_integer()?agreed.type->is_integer():agreed.type->is_float())) continue;
                     annotation=std::move(*agreed.type);
                     --missing;
                 }
-                break;
             }
         }
         // Only fill remaining holes. A generic producer or collection
