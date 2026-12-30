@@ -2135,8 +2135,9 @@ class Generator {
         auto* slot=entry_alloca(layout,"pipeline.outcome");
         auto* descriptor=list_descriptor(Type::process_status());
         auto [timed,ms]=process_timeout(args[1]);
-        auto* critical=runtime("syntrel_child_pipeline_optional",i32(),{ptr(),i32(),i32(),ptr(),ptr(),ptr(),ptr(),ptr()},
-            {args[0],timed,ms,args.size()==3?args[2]:null(),blob_context_,list_context_,descriptor,slot});
+        auto* critical=runtime("syntrel_child_pipeline_bounded",i32(),{ptr(),i32(),i32(),i64(),ptr(),ptr(),ptr(),ptr(),ptr()},
+            {args[0],timed,ms,args.size()==4?args[3]:b_.getInt64(UINT64_MAX),
+             args.size()>2?args[2]:null(),blob_context_,list_context_,descriptor,slot});
         guard_code(b_.CreateICmpEQ(critical,status(SYNTREL_OK)),error_site,location,critical,return_type);
         auto* outcome=b_.CreateLoad(layout,slot);
         auto* code=b_.CreateExtractValue(outcome,{0,0});
@@ -2169,8 +2170,9 @@ class Generator {
         auto* outcome_type=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),i64(),ptr(),ptr()});
         auto* outcome=entry_alloca(outcome_type,"child.outcome");
         auto [timed,ms]=process_timeout(args[2]);
-        runtime("syntrel_child_capture_optional",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),ptr(),ptr(),ptr()},
-            {args[0],args[1],timed,ms,args.size()==4?args[3]:null(),blob_context_,outcome});
+        runtime("syntrel_child_capture_bounded",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),i64(),ptr(),ptr(),ptr()},
+            {args[0],args[1],timed,ms,args.size()==5?args[4]:b_.getInt64(UINT64_MAX),
+             args.size()>3?args[3]:null(),blob_context_,outcome});
         auto get=[&](unsigned index) {
             return b_.CreateLoad(outcome_type->getElementType(index),b_.CreateStructGEP(outcome_type,outcome,index));
         };

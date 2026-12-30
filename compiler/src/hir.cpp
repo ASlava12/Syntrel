@@ -7443,13 +7443,13 @@ private:
     }
     Expression process_call(const Expr& input,std::size_t nesting,bool pipeline) {
         const auto& s=input.span;
-        static const std::string capture_names[]{"executable","arguments","timeout_ms","stdin"};
-        static const std::string pipeline_names[]{"commands","timeout_ms","stdin"};
+        static const std::string capture_names[]{"executable","arguments","timeout_ms","stdin","max_output_bytes"};
+        static const std::string pipeline_names[]{"commands","timeout_ms","stdin","max_output_bytes"};
         const std::span<const std::string> names=pipeline?std::span<const std::string>(pipeline_names):
                                                          std::span<const std::string>(capture_names);
         if (input.args.empty() || !input.specialization.empty())
-            fail("E_ARGUMENT",pipeline?"process.pipeline expects commands and optional timeout_ms, stdin":
-                                        "process.capture expects executable and optional arguments, timeout_ms, stdin",s);
+            fail("E_ARGUMENT",pipeline?"process.pipeline expects commands and optional timeout_ms, stdin, max_output_bytes":
+                                        "process.capture expects executable and optional arguments, timeout_ms, stdin, max_output_bytes",s);
         Expression out{pipeline?ExprKind::ProcessPipeline:ExprKind::ProcessCapture,
                        pipeline?Type::pipeline_result():Type::process_result(),{},{},{},{},s};
         auto positions=argument_positions(input,names,names.size(),out);
@@ -7459,7 +7459,7 @@ private:
         }
         if (out.order[0]==UINT32_MAX) fail("E_ARGUMENT","missing required parameter '"+names[0]+"'",s);
         auto words=Type::list(Type::text());
-        const auto timeout=names.size()-2;
+        const auto timeout=names.size()-3;
         for (std::size_t i=0;i<input.args.size();++i) {
             const auto& arg=input.args[i];
             auto pos=positions[i];
@@ -7467,7 +7467,8 @@ private:
                 fail("E_ARGUMENT","expected value argument '"+names[pos]+"'",arg.span);
             if (pos==timeout) out.args.push_back(timeout_argument(arg,nesting+1));
             else {
-                auto type=pos==0?(pipeline?Type::list(words):Type::text()):pos==1?words:Type::bytes();
+                auto type=pos==0?(pipeline?Type::list(words):Type::text()):pos==1?words:
+                          pos==timeout+1?Type::bytes():Type::natural(64);
                 out.args.push_back(expr(arg,nesting+1,&type));
                 expect(out.args.back().type,type,arg.span);
             }
@@ -7480,7 +7481,13 @@ private:
             out.order[timeout]=out.args.size();
             out.args.push_back({ExprKind::VariantConstruct,Type::option(Type::natural(32)),{},{},{},{},s,0});
         }
-        if (out.order.back()==UINT32_MAX) out.order.pop_back();
+        if (out.order.back()==UINT32_MAX) {
+            out.order.pop_back();
+            if (out.order.back()==UINT32_MAX) out.order.pop_back();
+        } else if (out.order[timeout+1]==UINT32_MAX) {
+            out.order[timeout+1]=out.args.size();
+            out.args.push_back({ExprKind::Literal,Type::bytes(),{},{},{},Value::blob(Type::bytes(),""),s});
+        }
         return out;
     }
     std::string call_hint(const std::string& name,const Span& at) const {

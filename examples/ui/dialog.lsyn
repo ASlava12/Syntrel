@@ -18,7 +18,9 @@ function reply(worker: Option[Text], message: Text) -> Text:
         case None:
             return f"Получено байтов в UTF-8: {message.byte_length()}"
         case Some(path):
-            match process.capture(path, stdin = message.encode_utf8(), timeout_ms = Some(15000)):
+            match process.capture(path, stdin = message.encode_utf8(), timeout_ms = 15000, max_output_bytes = 16384):
+                case Err(ProcessError.OutputLimit):
+                    return "Вывод обработчика превышает 16 КиБ."
                 case Err(ProcessError.TimedOut):
                     return "Обработчик не ответил за 15 секунд."
                 case Err(_):
@@ -26,8 +28,6 @@ function reply(worker: Option[Text], message: Text) -> Text:
                 case Ok(output):
                     if output.status != ProcessStatus.Exited(0):
                         return "Обработчик завершился с ошибкой."
-                    if output.stdout.byte_length() > 16384:
-                        return "Ответ превышает 16 КиБ."
                     return output.stdout.decode_utf8().ok().value_or("Ответ не является текстом UTF-8.")
 
 function update(worker: Option[Text], turns: List[Turn], event: ui_local.Event) -> List[Turn]:

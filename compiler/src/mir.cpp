@@ -1463,14 +1463,16 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
     case Op::StderrWrite: case Op::StderrWriteLine: case Op::StderrWriteBytes:
         arity(1);expect(args[0],writes_bytes(inst.op)?Type::bytes():Type::text(),s);expect(inst.result.type,Type::console_result(),s);break;
     case Op::ProcessPipeline:
-        if (args.size()==3) expect(args[2],Type::bytes(),s);
-        else arity(2);
+        if (args.size()==4) expect(args[3],Type::natural(64),s);
+        else if (args.size()!=3) arity(2);
+        if (args.size()>2) expect(args[2],Type::bytes(),s);
         expect(args[0],Type::list(Type::list(Type::text())),s);
         if (args[1]!=Type::option(Type::natural(32))) expect(args[1],Type::natural(32),s);
         expect(inst.result.type,Type::pipeline_result(),s);break;
     case Op::ProcessCapture:
-        if (args.size()==4) expect(args[3],Type::bytes(),s);
-        else arity(3);
+        if (args.size()==5) expect(args[4],Type::natural(64),s);
+        else if (args.size()!=4) arity(3);
+        if (args.size()>3) expect(args[3],Type::bytes(),s);
         expect(args[0],Type::text(),s);expect(args[1],Type::list(Type::text()),s);
         if (args[2]!=Type::option(Type::natural(32))) expect(args[2],Type::natural(32),s);
         expect(inst.result.type,Type::process_result(),s);break;

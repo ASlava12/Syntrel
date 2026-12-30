@@ -31,8 +31,13 @@ typedef struct syntrel_pipeline_outcome {
 int32_t syntrel_child_pipeline_optional(const syntrel_list* commands,uint32_t has_timeout,uint32_t timeout_ms,
     const syntrel_blob* input,syntrel_blob_context*,syntrel_list_context*,const syntrel_list_descriptor*,
     syntrel_pipeline_outcome*);
+int32_t syntrel_child_pipeline_bounded(const syntrel_list* commands,uint32_t has_timeout,uint32_t timeout_ms,
+    uint64_t max_output_bytes,const syntrel_blob* input,syntrel_blob_context*,syntrel_list_context*,const syntrel_list_descriptor*,
+    syntrel_pipeline_outcome*);
 void syntrel_child_capture_optional(const syntrel_blob* executable,const syntrel_list* arguments,
     uint32_t has_timeout,uint32_t timeout_ms,const syntrel_blob* input,syntrel_blob_context*,syntrel_child_outcome*);
+void syntrel_child_capture_bounded(const syntrel_blob* executable,const syntrel_list* arguments,
+    uint32_t has_timeout,uint32_t timeout_ms,uint64_t max_output_bytes,const syntrel_blob* input,syntrel_blob_context*,syntrel_child_outcome*);
 
 /* Timed entry points retained for previously compiled objects. */
 int32_t syntrel_child_pipeline(const syntrel_list* commands,uint32_t timeout_ms,const syntrel_blob* input,

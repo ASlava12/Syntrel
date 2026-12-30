@@ -1154,8 +1154,9 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         words.data(),words.empty()?0:words.size()-1,argument});
                 }
                 auto outcome=child_process::pipeline(stages,timeout_value(*args[1]),
-                    budget.blob_bytes,budget.limit.blob-budget.used.blob,
-                    args.size()==3?std::string_view(args[2]->data):std::string_view{});
+                    args.size()==4?std::min<uint64_t>(budget.blob_bytes,args[3]->bits.getZExtValue()):budget.blob_bytes,
+                    budget.limit.blob-budget.used.blob,
+                    args.size()>2?std::string_view(args[2]->data):std::string_view{});
                 if (outcome.status==SYNTREL_CHILD_MEMORY)
                     throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
                 if (outcome.status==SYNTREL_CHILD_UNAVAILABLE) {fail_pipeline(0);continue;}
@@ -1479,8 +1480,9 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                             return static_cast<const Value*>(input)[i].data;
                         };
                         outcome=child_process::capture(a.data,items.data(),items.size(),argument_at,
-                            timeout_value(*args[2]),budget.blob_bytes,budget.limit.blob-budget.used.blob,
-                            args.size()==4?std::string_view(args[3]->data):std::string_view{});
+                            timeout_value(*args[2]),args.size()==5?std::min<uint64_t>(budget.blob_bytes,args[4]->bits.getZExtValue()):budget.blob_bytes,
+                            budget.limit.blob-budget.used.blob,
+                            args.size()>3?std::string_view(args[3]->data):std::string_view{});
                     }
                     if (outcome.status==SYNTREL_CHILD_MEMORY)
                         throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);

@@ -108,3 +108,13 @@ with tempfile.TemporaryDirectory() as work:
     with dialog(app, "--worker", Path(work) / "missing") as origin:
         request(origin, "/send/0", b"message=test", status=303)
         assert "Не удалось получить ответ" in request(origin)
+
+    # A worker that never exits must be stopped on overflow, before its 15 s timeout.
+    noisy = Path(work) / "noisy"
+    for channel in (1, 2):
+        noisy.write_text(f"#!/bin/sh\nwhile :; do printf '%08000d' 1 >&{channel}; done\n")
+        noisy.chmod(0o700)
+        with dialog(app, "--worker", noisy) as origin:
+            request(origin, "/send/0", b"message=test", status=303)
+            assert "Вывод обработчика превышает 16 КиБ." in request(origin)
+            request(origin, "/clear/1", b"", status=303)

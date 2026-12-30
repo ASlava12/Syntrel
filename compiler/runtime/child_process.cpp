@@ -1,5 +1,6 @@
 #include "lang/child_process.hpp"
 #include "lang/process_deadline.hpp"
+#include <algorithm>
 #include <cstring>
 
 #if defined(LANG_LINUX_STANDALONE_CAPTURE)
@@ -17,7 +18,6 @@
 #endif
 
 #if defined(LANG_CHILD_CAN_SPAWN)
-#include <algorithm>
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -460,10 +460,15 @@ extern "C" void syntrel_child_capture_input(const syntrel_blob* executable,const
 extern "C" void syntrel_child_capture_optional(const syntrel_blob* executable,const syntrel_list* arguments,
         uint32_t has_timeout,uint32_t timeout_ms,const syntrel_blob* input,syntrel_blob_context* context,
         syntrel_child_outcome* outcome) {
+    syntrel_child_capture_bounded(executable,arguments,has_timeout,timeout_ms,UINT64_MAX,input,context,outcome);
+}
+extern "C" void syntrel_child_capture_bounded(const syntrel_blob* executable,const syntrel_list* arguments,
+        uint32_t has_timeout,uint32_t timeout_ms,uint64_t max_output_bytes,const syntrel_blob* input,syntrel_blob_context* context,
+        syntrel_child_outcome* outcome) {
     const auto* domain=syntrel_blob_domain(context);
     const auto timeout=has_timeout?std::optional{timeout_ms}:std::nullopt;
     auto result=lang::child_process::capture(view(executable),arguments,syntrel_list_length(arguments),&argument,
-        timeout,domain->value_limit,domain->account->limit-domain->account->live,input?view(input):std::string_view{});
+        timeout,std::min<uint64_t>(max_output_bytes,domain->value_limit),domain->account->limit-domain->account->live,input?view(input):std::string_view{});
     publish(result,context,outcome);
 }
 
@@ -474,6 +479,11 @@ extern "C" int32_t syntrel_child_pipeline(const syntrel_list* commands,uint32_t 
 }
 extern "C" int32_t syntrel_child_pipeline_optional(const syntrel_list* commands,uint32_t has_timeout,
         uint32_t timeout_ms,const syntrel_blob* input,syntrel_blob_context* context,syntrel_list_context* lists,
+        const syntrel_list_descriptor* descriptor,syntrel_pipeline_outcome* outcome) {
+    return syntrel_child_pipeline_bounded(commands,has_timeout,timeout_ms,UINT64_MAX,input,context,lists,descriptor,outcome);
+}
+extern "C" int32_t syntrel_child_pipeline_bounded(const syntrel_list* commands,uint32_t has_timeout,
+        uint32_t timeout_ms,uint64_t max_output_bytes,const syntrel_blob* input,syntrel_blob_context* context,syntrel_list_context* lists,
         const syntrel_list_descriptor* descriptor,syntrel_pipeline_outcome* outcome) {
     using namespace lang::child_process;
     const auto timeout=has_timeout?std::optional{timeout_ms}:std::nullopt;
@@ -491,7 +501,7 @@ extern "C" int32_t syntrel_child_pipeline_optional(const syntrel_list* commands,
             stages.push_back({n?argument(words,0):std::string_view{},words,n?static_cast<std::size_t>(n-1):0,arg});
         }
         auto* domain=syntrel_blob_domain(context);
-        auto result=pipeline(stages,timeout,domain->value_limit,domain->account->limit-domain->account->live,
+        auto result=pipeline(stages,timeout,std::min<uint64_t>(max_output_bytes,domain->value_limit),domain->account->limit-domain->account->live,
             input?view(input):std::string_view{});
         outcome->stage=result.stage;
         publish(result,context,&outcome->capture);

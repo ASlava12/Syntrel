@@ -23,6 +23,34 @@ function main() -> Result[ExitStatus, ProcessError]:
     assert empty.status == ProcessStatus.Exited(0)
     val raw = process.capture("/bin/cat", stdin = b"a\0b")?
     assert raw.stdout == b"a\0b"
+    val zero = process.capture("/bin/cat", max_output_bytes = 0)?
+    assert zero.stdout == b""
+    val limit = raw.stdout.byte_length()
+    val exact = process.capture(max_output_bytes = limit, executable = "/bin/cat", stdin = raw.stdout)?
+    assert exact.stdout == raw.stdout
+    match process.capture("/bin/cat", stdin = raw.stdout, max_output_bytes = limit - 1):
+        case Err(ProcessError.OutputLimit):
+            pass
+        case _:
+            assert false
+    match process.pipeline([["/bin/cat"], ["/bin/cat"]], max_output_bytes = 2, stdin = raw.stdout):
+        case Err(ProcessPipelineError.Capture(ProcessError.OutputLimit)):
+            pass
+        case _:
+            assert false
+    match process.pipeline([["/bin/cat"]], max_output_bytes = 0):
+        case Ok(nothing):
+            assert nothing.stdout == b""
+        case Err(_):
+            assert false
+    val both = process.capture("/bin/sh", ["-c", "printf 123; printf 456 >&2"], max_output_bytes = 3)?
+    assert both.stdout == b"123"
+    assert both.stderr == b"456"
+    match process.pipeline([["/bin/sh", "-c", "printf x >&2"], ["/bin/sh", "-c", "printf abc >&2"]], max_output_bytes = 3):
+        case Err(ProcessPipelineError.Capture(ProcessError.OutputLimit)):
+            pass
+        case _:
+            assert false
     var order = 0
     val out = process.capture(stdin = input(inout order), timeout_ms = deadline(inout order), executable = tool(inout order))?
     assert order == 123
