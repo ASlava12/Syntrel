@@ -10761,6 +10761,13 @@ private:
         pop_scope();
         return result;
     }
+    // Only these declarations can change which name a later statement
+    // sees. Loop variables, case captures and other nested bindings expire
+    // with their own block. Writes preserve the destination's static type.
+    static bool declares_in_block(const Stmt& stmt) {
+        return stmt.kind==StmtKind::Val || stmt.kind==StmtKind::Var ||
+            (stmt.kind==StmtKind::Match && (stmt.match_mode==MatchMode::Val || stmt.match_mode==MatchMode::Var));
+    }
     static bool needs_lambda_inputs(const Stmt& stmt) {
         if (stmt.kind!=StmtKind::Val || stmt.annotation || stmt.pattern || stmt.name.empty() ||
             stmt.name=="_" || stmt.expressions.size()!=1) return false;
@@ -11324,8 +11331,7 @@ private:
                     block(arm.body,result,&context);
                     restore(outer);
                 }
-                if (stmt.kind!=StmtKind::Val && stmt.kind!=StmtKind::Var &&
-                    !(stmt.kind==StmtKind::Match && (stmt.match_mode==MatchMode::Val || stmt.match_mode==MatchMode::Var))) continue;
+                if (!declares_in_block(stmt)) continue;
                 if (stmt.pattern) pattern(*stmt.pattern);
                 else {
                     auto depth=!stmt.annotation && stmt.expressions.size()==1?source_depth(stmt.expressions.front()):0;
@@ -11820,8 +11826,11 @@ private:
             while (!remaining.empty() && !std::less<const Stmt*>{}(target,&remaining.front())) {
                 const auto& stmt=remaining.front();
                 remaining=remaining.subspan(1);
-                if ((stmt.kind!=StmtKind::Val && stmt.kind!=StmtKind::Var) || stmt.pattern ||
-                    stmt.expressions.size()!=1 || stmt.name.empty() || stmt.name=="_") {
+                // Scan declarations only. Do not visit either side of an
+                // assignment or execute a branch to determine a capture.
+                if (!declares_in_block(stmt)) continue;
+                if (stmt.kind==StmtKind::Match || stmt.pattern || stmt.expressions.size()!=1 ||
+                    stmt.name.empty() || stmt.name=="_") {
                     remaining={};
                     break;
                 }
@@ -12301,10 +12310,13 @@ private:
                         auto it=lambda_index_->checked.find(decl);
                         if (it==lambda_index_->checked.end() || lookup(decl->name,capture.span)!=it->second)
                             fail("E_INFER","cannot resolve lambda capture '"+decl->name+"'",capture.span);
-                        require_owned_binding(it->second,capture.span);
                         expect(output_.locals[it->second].type,capture.type,capture.span);
                         capture.local=it->second;
                     }
+                    // Recheck even captures bound before the first lambda:
+                    // an intervening operation may have borrowed the source.
+                    for (const auto& capture:prepared.mapped().args)
+                        require_owned_binding(capture.local.value(),capture.span);
                     out.expressions.push_back(std::move(prepared.mapped()));
                     continue;
                 }

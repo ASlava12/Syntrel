@@ -233,6 +233,21 @@ foreach(mode run jit)
     run(0 "(42, 1)\n" "^$" "${CLI}" "${mode}" "${src}" intervening)
 endforeach()
 
+# A write changes the captured value, including through an index.
+file(APPEND "${src}" [=[
+function writes() -> (Int, Int):
+    var calls = 0
+    val double = n => n * 2
+    var offsets = Array(0, 0)
+    offsets[1] += next_offset(inout calls)
+    val inc = x => x + offsets[1]
+    offsets[1] = 9
+    return (double(inc(20)), calls)
+]=])
+foreach(mode run jit)
+    run(0 "(42, 1)\n" "^$" "${CLI}" "${mode}" "${src}" writes)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:
