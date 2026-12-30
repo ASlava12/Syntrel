@@ -5401,23 +5401,25 @@ static void bare_stack_entry(llvm::Module& module,const std::string& symbol) {
 )" + ".size "+symbol+", .-"+symbol+"\n");
 }
 // Save names and edges after inlining, before code generation mutates IR.
-// A missing node denotes an unresolved call and poisons reachable paths.
-using StackCalls=std::unordered_map<std::string,std::vector<std::string>>;
+struct StackNode {
+    std::vector<std::string> calls;
+    std::string_view issue;
+};
+using StackCalls=std::unordered_map<std::string,StackNode>;
 static StackCalls guarded_calls(const llvm::Module& module) {
     StackCalls graph;
     for (const auto& fn:module) {
         if (fn.isDeclaration()) continue;
-        std::vector<std::string> calls;
-        bool resolved=true;
+        auto& node=graph[fn.getName().str()];
         for (const auto& block:fn) for (const auto& inst:block) {
             const auto* call=llvm::dyn_cast<llvm::CallBase>(&inst);
             if (!call || call->isInlineAsm()) continue;
             auto* target=call->getCalledFunction();
             if (target && target->isIntrinsic()) continue;
-            if (!target || target->isDeclaration()) resolved=false;
-            else calls.push_back(target->getName().str());
+            if (!target) node.issue="indirect call";
+            else if (target->isDeclaration()) node.issue="external call";
+            else node.calls.push_back(target->getName().str());
         }
-        if (resolved) graph.emplace(fn.getName().str(),std::move(calls));
     }
     return graph;
 }
@@ -5449,29 +5451,34 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
     NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes),
                         std::move(symbol),frame,generated.removed_indices};
     object.stack_machine_depth=guarded.machine.depth;
-    if (guarded.machine.depth) {
+    if (bare_stack) {
         auto ir=detail::stack_path<std::string>("lang.stack.body",
-            [&](const std::string& fn,auto& out,uint64_t& size) {
+            [&](const std::string& fn,auto& out,uint64_t& size) -> std::string_view {
                 auto it=graph.find(fn);
-                if (it==graph.end()) return false;
+                if (it==graph.end()) return "unresolved call target";
                 size=guarded.frames.size(fn);
-                out=std::move(it->second);
-                return true;
+                out=std::move(it->second.calls);
+                return it->second.issue;
             },[](const std::string& name) { return name; });
         // Keep two full frames free even for checks left behind by inlining.
         auto peak=std::max(ir.bytes,guarded.machine.bytes);
-        if (ir.depth && frame<=(UINT64_MAX-peak)/2) {
+        auto label=[&](const std::string& name) {
+            if (name=="lang.stack.body") return std::string("ABI");
+            auto source=generated.stack_names.find(name);
+            return source==generated.stack_names.end()?name:source->second;
+        };
+        // Prefer a source-level cause when both stages failed.
+        object.stack_path_from_ir=!ir.depth || (guarded.machine.depth && ir.bytes>guarded.machine.bytes);
+        const auto& path=object.stack_path_from_ir?ir:guarded.machine;
+        if (!path.depth || frame>(UINT64_MAX-peak)/2) {
+            object.stack_unknown=path.depth?"guard reserve overflow":path.issue;
+            for (const auto& name:path.symbols) object.stack_unknown_path.push_back(label(name));
+        } else {
             object.stack_path_bytes=peak;
             object.stack_reserve_bytes=peak+2*frame;
-            object.stack_path_from_ir=ir.bytes>guarded.machine.bytes;
-            const auto& path=object.stack_path_from_ir?ir:guarded.machine;
-            for (const auto& name:path.symbols) {
-                auto source=generated.stack_names.find(name);
-                auto label=name=="lang.stack.body"?std::string("ABI"):
-                    source==generated.stack_names.end()?name:source->second;
-                object.stack_path.push_back({std::move(label),guarded.frames.size(name),
+            for (const auto& name:path.symbols)
+                object.stack_path.push_back({label(name),guarded.frames.size(name),
                                              !guarded.frames.sizes.contains(name)});
-            }
         }
     }
     if (objects::freestanding(object.target)) {

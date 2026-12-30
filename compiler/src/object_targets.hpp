@@ -125,11 +125,26 @@ inline void report(std::ostream& out,const NativeObject& object) {
     if (object.stack_frame_bytes) out<<"stack_frame_bytes\t"<<object.stack_frame_bytes<<'\n';
     if (object.stack_machine_depth) out<<"stack_machine_depth\t"<<object.stack_machine_depth<<'\n';
     if (object.stack_path_bytes) out<<"stack_path_bytes\t"<<object.stack_path_bytes<<'\n';
+    auto print_name=[&](std::string_view name) {
+        for (unsigned char c:name) out.put(c<32 || c==127?'?':char(c));
+    };
+    if (!object.stack_unknown.empty()) {
+        out<<"stack_unknown\t"<<object.stack_unknown
+           <<"\nstack_unknown_origin\t"<<(object.stack_path_from_ir?"ir":"object")<<'\n';
+        if (!object.stack_unknown_path.empty()) {
+            out<<"stack_unknown_path\t";
+            for (const auto& name:object.stack_unknown_path) {
+                if (&name!=&object.stack_unknown_path.front()) out<<" -> ";
+                print_name(name);
+            }
+            out<<'\n';
+        }
+    }
     if (!object.stack_path.empty()) {
         out<<"stack_path_origin\t"<<(object.stack_path_from_ir?"ir":"object")<<"\nstack_path\t";
         for (const auto& frame:object.stack_path) {
             if (&frame!=&object.stack_path.front()) out<<" -> ";
-            for (unsigned char c:frame.function) out.put(c<32 || c==127?'?':char(c));
+            print_name(frame.function);
             out<<" ("<<frame.bytes<<(frame.estimated?" B max)":" B)");
         }
         out<<'\n';

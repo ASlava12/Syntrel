@@ -53,7 +53,7 @@ void rv64_stack_calls() {
             bytes.push_back(char(half>>8));
         }
         std::vector<uint64_t> edges;
-        check(lang::detail::rv64::calls(bytes,8192,edges)==ok && edges==expected,"RV64 machine edges");
+        check(lang::detail::rv64::calls(bytes,8192,edges).empty()==ok && edges==expected,"RV64 machine edges");
     };
     scan({0x8082,0x8067,0},true); // C.RET, RET
     scan({0x0001,0xf0ef,0xff9f,0x006f,0x0010},true,{8186,10246}); // JAL -8, J +2048
@@ -72,7 +72,7 @@ void rv64_stack_calls() {
     auto path=[&] { return lang::detail::stack_path(0,[&](int i,auto& out,uint64_t& frame) {
         out=graph.at(i);
         frame=weights.at(i);
-        return true;
+        return std::string_view{};
     },[](int i) { return std::to_string(i); }); };
     check(path().depth==4 && path().bytes==272,"RV64 heavy sibling beats deepest path");
     check(path().symbols==std::vector<std::string>{"0","4"},"RV64 heaviest witness");
@@ -82,10 +82,12 @@ void rv64_stack_calls() {
     weights[4]=80;
     check(path().symbols==std::vector<std::string>{"0","2","1","3"},"RV64 stable equal path");
     weights[4]=UINT64_MAX;
-    check(!path().depth,"RV64 path overflow");
+    check(!path().depth && path().issue=="stack size overflow","RV64 path overflow");
     weights[4]=16;
     graph[3]={2};
-    check(!path().depth && path().symbols.empty(),"RV64 recursive call graph");
+    auto cycle=path();
+    check(!cycle.depth && !cycle.bytes && cycle.issue=="recursive call" &&
+          cycle.symbols==std::vector<std::string>{"0","1","3","2","1"},"RV64 recursive call graph");
     using lang::detail::rv64::read_stack_size;
     std::string records(17,0);
     records+="\xc0\x08"; // zero and 1088, each after an eight-byte placeholder

@@ -141,6 +141,12 @@ KERNEL_STACK_BYTES = 16 * 1024 - 4096
 
 def verify_stack(fn, report):
     rows = dict(line.split("\t", 1) for line in report.splitlines())
+    if reason := rows.get("stack_unknown"):
+        origin = rows.get("stack_unknown_origin", "unknown")
+        message = f"{fn}: unknown stack reserve ({origin}): {reason}"
+        if path := rows.get("stack_unknown_path"):
+            message += f"\n  {path}"
+        raise ValueError(message)
     reserve = int(rows.get("stack_reserve_bytes", 0))
     frame = int(rows.get("stack_frame_bytes", 0))
     depth = int(rows.get("stack_machine_depth", 0))

@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as work:
         run("llvm-mc", "-triple=riscv64-unknown-none-elf", "-mattr=+m,+a,+c,+zicsr,+zifencei",
             "-filetype=obj", path, "-o", start)
 
-    def emit(source, function, obj, *options, recursive=False):
+    def emit(source, function, obj, *options, unknown=None):
         report = run(cli, "emit-object", source, function, obj, "riscv64-virt", "--stack-guard", *options, "--report")
         symbol = b"syntrel_entry_stack" + (b"_as_" + options[1].encode() if options else b"")
         assert b"entry\t" + symbol + b"\n" in report
@@ -38,10 +38,19 @@ with tempfile.TemporaryDirectory() as work:
         assert rows[b"abi"] == b"syntrel_entry_stack"
         frame = int(rows[b"stack_frame_bytes"])
         assert frame > 0 and frame % 16 == 0
-        if recursive:
+        if unknown:
+            assert rows[b"stack_unknown"] == unknown
+            assert rows[b"stack_unknown_origin"] == b"ir"
+            chain = rows[b"stack_unknown_path"].split(b" -> ")
+            assert chain[:2] == [b"ABI", b"boot"], chain
+            if unknown == b"recursive call":
+                assert chain[-2:] == [b"descend", b"descend"], chain
+            else:
+                assert chain[-1] in (b"boot", b"apply"), chain
             assert b"stack_path" not in rows and b"stack_path_origin" not in rows
             assert b"stack_reserve_bytes" not in rows and b"stack_path_bytes" not in rows
         else:
+            assert not any(key.startswith(b"stack_unknown") for key in rows)
             depth = int(rows[b"stack_machine_depth"])
             peak = int(rows[b"stack_path_bytes"])
             assert depth >= 1 and peak > 0 and peak % 16 == 0
@@ -372,6 +381,28 @@ function boot(address: UInt[64]) -> UInt[64]:
     link()
     execute(0, b"")
 
+    # A runtime choice of callback prevents static sizing but must still run.
+    callback = root / "callback.lsyn"
+    callback.write_text("""function inc(x: UInt[64]) -> UInt[64]:
+    return x + 1
+
+function dec(x: UInt[64]) -> UInt[64]:
+    return x - 1
+
+function apply(f: (UInt[64]) -> UInt[64] effects [], x: UInt[64]) -> UInt[64]:
+    return f(x)
+
+function boot(x: UInt[64]) -> UInt[64]:
+    var f: (UInt[64]) -> UInt[64] effects [] = inc
+    if x > 3:
+        f = dec
+    return apply(f, x >> 12) + 1
+""")
+    emit(callback, "boot", page, unknown=b"indirect call")
+    assemble(src / "start.S")
+    link()
+    execute(0, b"")
+
     # Keep logical call depth independent of the actual byte limit. A checked
     # addition after each call prevents tail recursion from erasing the frames.
     recursive = root / "recursive.lsyn"
@@ -383,7 +414,7 @@ function boot(address: UInt[64]) -> UInt[64]:
 function boot(address: UInt[64]) -> UInt[64]:
     return descend(address >> 12)
 """)
-    frame, _ = emit(recursive, "boot", page, recursive=True)
+    frame, _ = emit(recursive, "boot", page, unknown=b"recursive call")
     deep = template.replace("li a5, 16", "li a5, 256")
     injected.write_text(deep)
     assemble(injected)

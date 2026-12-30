@@ -1887,6 +1887,20 @@ for report in [frame_report, frame_report + f"stack_reserve_bytes\t{limit}", sta
     else:
         raise AssertionError(report)
 
+# An unknown bound must fail even if another field claims a finite reserve.
+for reason, origin, chain in [("recursive call", "ir", "ABI -> boot -> loop -> loop"),
+                              ("indirect call", "ir", "ABI -> boot -> apply"),
+                              ("invalid stack size table", "object", "")]:
+    report = stack_report + f"stack_reserve_bytes\t{limit}\nstack_unknown\t{reason}\nstack_unknown_origin\t{origin}"
+    if chain:
+        report += f"\nstack_unknown_path\t{chain}"
+    try:
+        build_elf.verify_stack("boot", report)
+    except ValueError as exc:
+        assert str(exc) == f"boot: unknown stack reserve ({origin}): {reason}" + ("\n  " + chain if chain else "")
+    else:
+        raise AssertionError(report)
+
 # Include the winning chain and both guard frames only on a budget error.
 over = (depth_report + "stack_path_bytes\t10256\n" + f"stack_reserve_bytes\t{limit + 16}\n"
         "stack_path_origin\tir\nstack_path\tABI (16 B)" + " -> work (1024 B max)" * 10)

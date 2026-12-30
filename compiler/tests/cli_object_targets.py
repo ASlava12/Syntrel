@@ -264,6 +264,31 @@ function size(data: Bytes) -> UInt[64]:
         run("emit-object", cases, "page", obj, name, "--stack-guard", fail=True)
         assert obj.read_bytes() == original
 
+        mutual = Path(d) / "mutual.lsyn"
+        mutual.write_text("""function left(n: UInt[64]) -> UInt[64]:
+    if n == 0:
+        return 0
+    return right(n - 1) + 1
+
+function right(n: UInt[64]) -> UInt[64]:
+    if n == 0:
+        return 0
+    return left(n - 1) + 2
+
+function boot(x: UInt[64]) -> UInt[64]:
+    return left(x)
+""")
+        for target in sorted(bare):
+            args = ("emit-object", mutual, "boot", obj, target, "--stack-guard")
+            assert not run(*args)
+            quiet = obj.read_bytes()
+            info = dict(row.split("\t") for row in run(*args, "--report").splitlines())
+            assert obj.read_bytes() == quiet
+            assert info["stack_unknown"] == "recursive call"
+            assert "stack_reserve_bytes" not in info and "stack_path" not in info
+            chain = info["stack_unknown_path"].split(" -> ")
+            assert chain[0] == "ABI" and chain[-1] in chain[1:-1], chain
+
         virt = "riscv64-virt"
         board = source.parents[1] / "kernel/riscv64/pages.lsyn"
         for target in (virt, targets[virt]):
