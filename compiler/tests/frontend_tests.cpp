@@ -5001,6 +5001,90 @@ function outer(n: Text) -> Int:
         interpret(m,"capture",{integer("42")}).str()=="42","match arm propagates callback effect");
 }
 
+void returned_parameter_inputs() {
+    auto m=compile(R"LANG(function ok() -> Result[Int, Bool]:
+    val id = x => x
+    return id(Ok(42))
+function error_path() -> Result[Int, Bool]:
+    val second = (a, b) => b
+    return Err(false) |> second("unused", it)
+function none() -> Option[Int]:
+    val id = x => x
+    return id(None)
+function alias() -> Result[Int, Bool]:
+    val id = x => x
+    val copy = id
+    val res = Ok(42) |> copy
+    val other = res
+    return other
+function nested() -> (Option[UInt[8]], Int):
+    val id = x => x
+    return (id(id(Some(42))), 1)
+function assign() -> Option[Int]:
+    val id = x => x
+    var value = Some(42)
+    value = id(None)
+    return value
+function peer() -> Option[Int]:
+    val id = x => x
+    val xs = [id(None), Some(42)]
+    return xs[0]
+function earlier() -> Option[Int]:
+    val id = x => x
+    val next = y => y
+    return next(id(None))
+function wrap[T](value: T) -> T:
+    return value
+function adapter() -> Result[Int, Bool]:
+    val id = x => x
+    return wrap(id(Ok(42)))
+function match_case(flag: Bool) -> Option[Int]:
+    val id = x => x
+    val item = match flag:
+        case true:
+            id(None)
+        case false:
+            Some(42)
+    return item
+function typed() -> Option[Int]:
+    val id = x => x
+    val item: Option[Int] = id(None)
+    return item
+function both() -> (Option[Int], Option[Int]):
+    return (match_case(true), match_case(false))
+function advance(inout calls: Int) -> Int:
+    calls += 1
+    return calls
+function ordered() -> (Option[Int], Int):
+    var calls = 0
+    val second = (a, b) => b
+    val item: Option[Int] = Some(advance(inout calls)) |> second(advance(inout calls), it)
+    return (item, calls)
+)LANG");
+    for (auto fn:{"ok","alias","adapter"})
+        check(interpret(m,fn).str()=="Result[Int, Bool].Ok(value = 42)","forward expected error type");
+    for (auto fn:{"none","assign","peer","earlier","typed"})
+        check(interpret(m,fn).str()=="Option[Int].None","nullary variant in context");
+    check(interpret(m,"nested").str()=="(Option[UInt[8]].Some(value = 42), 1)","outer width through nested calls");
+    check(interpret(m,"error_path").str()=="Result[Int, Bool].Err(error = false)","only second parameter is returned");
+    check(interpret(m,"both").str()=="(Option[Int].None, Option[Int].Some(value = 42))","match peer provides context");
+    check(interpret(m,"ordered").str()=="(Option[Int].Some(value = 1), 2)","pipe input still runs first");
+    rejects("E_INFER",[]{compile(R"LANG(function bad() -> Option[Int]:
+    val first = x => Some(42)
+    return first(None)
+)LANG");});
+    rejects("E_INFER",[]{compile(R"LANG(function bad():
+    val id = x => x
+    val a: Option[Int] = id(None)
+    val b: Option[Bool] = id(None)
+    ignore (a, b)
+)LANG");});
+    rejects("E_INFER",[]{compile(R"LANG(function bad() -> Option[Int]:
+    val second = (a, b) => b
+    return second(None, Some(42))
+)LANG");});
+}
+
 void variant_lambda_inputs() {
     auto m=compile(R"LANG(enum Reading[T]:
     Sample(value: T)
@@ -5062,13 +5146,24 @@ function both() -> (Reading[Int], Measure[Bool]):
 )LANG");
     check(interpret(distinct,"both").str()=="(Reading[Int].Sample(value = 42), Measure[Bool].Sample(value = true))",
         "qualified variants keep separate owners");
-    rejects("E_INFER",[]{compile(R"LANG(enum Reading[T]:
+    const std::string variants=R"LANG(enum Reading[T]:
     Sample(value: T)
 enum Measure[T]:
     Sample(value: T)
-function direct() -> Reading[Int]:
+)LANG";
+    auto contextual=compile(variants+R"LANG(function one() -> Reading[Int]:
     val id = x => x
     return id(Sample(42))
+function two() -> Measure[Int]:
+    val id = x => x
+    return id(Sample(42))
+)LANG");
+    check(interpret(contextual,"one").str()=="Reading[Int].Sample(value = 42)" &&
+          interpret(contextual,"two").str()=="Measure[Int].Sample(value = 42)",
+          "the declared result selects the owner of the same short variant");
+    rejects("E_INFER",[&]{compile(variants+R"LANG(function bad():
+    val id = x => x
+    ignore id(Sample(42))
 )LANG");});
 }
 
@@ -6346,7 +6441,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); variant_lambda_inputs(); constructor_lambda_inputs(); struct_binding_inputs(); tuple_binding_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); returned_parameter_inputs(); variant_lambda_inputs(); constructor_lambda_inputs(); struct_binding_inputs(); tuple_binding_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

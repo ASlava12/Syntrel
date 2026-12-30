@@ -367,6 +367,29 @@ foreach(mode run jit)
     run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}" run_variant)
 endforeach()
 
+# Expected result reaches the returned parameter, including a non-first pipe input.
+file(APPEND "${src}" [=[
+function ok() -> Result[Int, Bool]:
+    val id = x => x
+    return id(Ok(42))
+function error_path() -> Result[Int, Bool]:
+    val second = (a, b) => b
+    return Err(false) |> second("unused", it)
+function advance(inout calls: Int) -> Int:
+    calls += 1
+    return calls
+function ordered_variant() -> (Option[Int], Int):
+    var calls = 0
+    val second = (a, b) => b
+    val item: Option[Int] = Some(advance(inout calls)) |> second(advance(inout calls), it)
+    return (item, calls)
+]=])
+foreach(mode run jit)
+    run(0 "Result[Int, Bool].Ok(value = 42)\n" "^$" "${CLI}" "${mode}" "${src}" ok)
+    run(0 "Result[Int, Bool].Err(error = false)\n" "^$" "${CLI}" "${mode}" "${src}" error_path)
+    run(0 "(Option[Int].Some(value = 1), 2)\n" "^$" "${CLI}" "${mode}" "${src}" ordered_variant)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

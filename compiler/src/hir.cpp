@@ -9564,7 +9564,21 @@ private:
                     return {ExprKind::Pipe,std::move(result),{std::move(value),std::move(invoked)},local,{}, {},s};
                 }
             }
-            auto value=expr(source,nesting+1);
+            // A local stage already has a checked signature. Give its
+            // value argument the same context as an ordinary indirect
+            // call, without reordering the source or borrowing a local
+            // type across a possible reallocation in expr().
+            std::optional<Type> source_type;
+            if (auto local=bindings_.find(call->name);local!=bindings_.end() &&
+                !local->second.empty() && !generic_alias(call->name) &&
+                marker->argument_mode==ParameterMode::Value && source.argument_mode==ParameterMode::Value) {
+                const auto& target=output_.locals[local->second.back()].type;
+                auto slot=static_cast<std::size_t>(marker-call->args.begin());
+                if (target.is_callable() && target.parameter_count()==call->args.size() &&
+                    target.parameter_mode(slot)==ParameterMode::Value)
+                    source_type=target.elements[slot];
+            }
+            auto value=expr(source,nesting+1,source_type?&*source_type:nullptr);
             auto name="<pipe:"+std::to_string(output_.locals.size())+">"; // impossible source name
             bool writable=marker->argument_mode==ParameterMode::Inout;
             marker->kind=ExprKind::Name;
@@ -10810,6 +10824,7 @@ private:
         const Expr* expression{};
         HintNode* parent{};
         bool contains_callback{};
+        std::optional<std::size_t> returned_parameter;
         const Type* peer_item{};
         std::size_t parent_slot{},callee_depth{};
         const Type* expected{};
@@ -10829,7 +10844,7 @@ private:
     struct LambdaUses {
         std::vector<LambdaArgument> direct;
         std::vector<std::pair<std::size_t,const Expr*>> producers;
-        std::vector<CallbackSite> passed;
+        std::vector<CallbackSite> passed,forwarded;
         struct Context {
             const Type* type;
             const Expr* root;
@@ -11103,8 +11118,19 @@ private:
                 if (!callee.uses) continue;
                 const auto& params=callee.lambda->lambda_parameters;
                 if (params.size()!=e->args.size()) continue;
+                const auto& body=callee.lambda->args;
                 for (std::size_t i=0;i<params.size();++i) {
                     if (params[i].annotation) continue;
+                    // Only a bare parameter establishes equality between
+                    // this input and the call result. Never infer it from
+                    // a transformed value, a capture or another argument.
+                    if (body.size()==1 && body.front().kind==ExprKind::Name &&
+                        body.front().name==params[i].name && params[i].name!="_") {
+                        auto& node=producers.at(e);
+                        node.returned_parameter=i;
+                        callee.uses->forwarded.push_back({&node,i,callee.depth});
+                        sites.push_back(&node);
+                    }
                     auto* arg=e->args[i].kind==ExprKind::PipeInput?pipe:&e->args[i];
                     if (!arg) continue;
                     Binding later;
@@ -11789,7 +11815,8 @@ private:
         for (auto* child=site.source;child->parent && !child->expected;child=child->parent) {
             // Each edge goes to an enclosing AST node, including a pipe's
             // next stage. This iterative path is bounded by the indexed calls.
-            if (child->parent->callee_depth>=site.depth) break;
+            if (child->parent->callee_depth>=site.depth &&
+                child->parent->returned_parameter!=child->parent_slot) break;
             path.push_back(child);
         }
         // A projected element borrows from the enclosing type. Keep the
@@ -11811,6 +11838,8 @@ private:
         auto project=[&](const HintNode& node,std::size_t slot,bool callback) -> const Type* {
             if (!node.expression) return nullptr;
             const auto& value=*node.expression;
+            if (!callback && node.returned_parameter==slot)
+                return node.expected?node.expected:context;
             if (value.kind==ExprKind::Call) {
                 owner=generic_call_hint(node,site.depth,slot,hints,0,context,callback);
                 return owner && (callback || !symbolic(*owner))?&*owner:nullptr;
@@ -11840,22 +11869,24 @@ private:
         const auto& results=lambda_index_->results;
         std::map<std::size_t,const HintNode*> reachable;
         std::vector<const HintNode*> work;
-        const auto depth=uses.passed.front().depth;
-        auto enqueue=[&](const LambdaUses& inputs) {
-            for (const auto& site:inputs.passed) {
+        const auto depth=(uses.passed.empty()?uses.forwarded:uses.passed).front().depth;
+        auto enqueue=[&](const std::vector<CallbackSite>& sites) {
+            for (const auto& site:sites) {
                 auto* node=site.source;
-                while (node->parent && !node->expected && node->parent->callee_depth<depth)
+                while (node->parent && !node->expected && (node->parent->callee_depth<depth ||
+                       node->parent->returned_parameter==node->parent_slot))
                     node=node->parent;
                 auto it=results.find(node);
                 if (it!=results.end() && reachable.emplace(it->second.order,node).second)
                     work.push_back(node);
             }
         };
-        enqueue(uses);
+        enqueue(uses.passed);
+        enqueue(uses.forwarded);
         while (!work.empty()) {
             auto* node=work.back();
             work.pop_back();
-            enqueue(results.at(node).consumers);
+            enqueue(results.at(node).consumers.passed);
         }
         ResultHints inferred;
         for (auto it=reachable.rbegin();it!=reachable.rend();++it) {
@@ -11868,7 +11899,7 @@ private:
                     if (type) agreed.add(*type);
                 }
                 for (auto site:consumers.passed) {
-                    if (site.source->callee_depth>=depth) continue;
+                    if (site.source->callee_depth>=depth && site.source->returned_parameter!=site.position) continue;
                     site.depth=depth;
                     if (auto type=callback_hint(site,hints,peer,&inferred,false))
                         agreed.add(std::move(*type));
@@ -11960,11 +11991,35 @@ private:
                 if (auto target=callback_hint(site,sources,true)) apply(*target);
             }
         }
-        if (missing && !uses.passed.empty() && !lambda_index_->results.empty()) {
-            auto results=result_hints(uses,sources);
+        ResultHints results;
+        if (missing && (!uses.passed.empty() || !uses.forwarded.empty()) && !lambda_index_->results.empty()) {
+            results=result_hints(uses,sources);
             for (const auto& site:uses.passed) {
                 if (!missing || results.empty()) break;
                 if (auto target=callback_hint(site,sources,false,&results)) apply(*target);
+            }
+        }
+        // A result constraint can complete a partial constructor (Ok,
+        // None, etc.) before numeric arguments acquire their default widths.
+        if (missing && !uses.forwarded.empty()) {
+            for (bool peer:{false,true}) {
+                if (!missing) break;
+                LambdaIndex::Peers agreed;
+                for (const auto& site:uses.forwarded) {
+                    auto type=callback_hint(site,sources,peer,peer?nullptr:&results,false);
+                    if (type) agreed.add(std::move(*type));
+                    if (agreed.conflict) break;
+                }
+                if (!agreed.type) continue;
+                const auto i=uses.forwarded.front().position;
+                auto& annotation=lambda.lambda_parameters[i].annotation;
+                auto* literal=hints[i].type;
+                if (!annotation && !agreed.conflict && (!literal ||
+                    (literal->is_integer()?agreed.type->is_integer():agreed.type->is_float()))) {
+                    annotation=std::move(*agreed.type);
+                    --missing;
+                }
+                break;
             }
         }
         // Only fill remaining holes. A generic producer or collection
