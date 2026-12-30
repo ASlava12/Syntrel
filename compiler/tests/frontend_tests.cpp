@@ -3989,6 +3989,99 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void generic_peer_lambda_inputs() {
+    const auto source=std::string(R"LANG(function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
+    var out: List[T] = []
+    for item in items:
+        if f(item):
+            out.append(item)
+    return out
+function identity[T](value: T) -> T:
+    return value
+function wrap[T](value: T) -> List[T]:
+    return [value]
+function pick[A, B](first: A, second: B) -> B:
+    return second
+function same[T](a: T, b: T) -> T:
+    return b
+function groups() -> List[List[Int]]:
+    val keep = x => x > 0
+    val values = [retain([], keep), identity([42])]
+    return values
+function rev() -> Array[List[Int], 2]:
+    val keep = x => x > 0
+    val values = Array(42 |> wrap |> identity, [] |> retain(it, keep))
+    return values
+function nested() -> List[(Bool, List[Int])]:
+    val keep = x => x > 0
+    val values = [(true, retain([], keep)), (false, pick(second = identity(wrap(42)), first = true))]
+    return values
+function arm() -> List[Int]:
+    val keep = x => x > 0
+    val values = match true:
+        case true:
+            retain([], keep)
+        case false:
+            identity([42])
+    return values
+function local() -> List[Int]:
+    val values = match false:
+        case true:
+            [42] |> identity
+        case false:
+            val keep = x => x > 0
+            retain([], keep)
+    return values
+function produce[T](inout count: Int, x: T) -> List[T]:
+    count += 1
+    return [x]
+function once() -> (List[List[Int]], Int):
+    var calls = 0
+    val keep = x => x > 0
+    val values = [retain([], keep), produce(inout calls, 42), retain([], keep)]
+    return (values, calls)
+function narrow() -> List[List[UInt[8]]]:
+    val n: UInt[8] = 2
+    val keep = x => x > 0
+    val items = [retain([], keep), wrap(same(1, n))]
+    return items
+function gather[S: Iterable[C], C: Iterator[T], T](source: S) -> List[T]:
+    var out: List[T] = []
+    for item in source:
+        out.append(item)
+    return out
+function interface_peer() -> List[List[Int]]:
+    val keep = x => x > 0
+    val values = [retain([], keep), gather([42])]
+    return values
+function known() -> List[List[Int]]:
+    val keep = x => x > 0
+    val values = [retain([], keep), identity::[List[Int]]([])]
+    return values
+function numbers() -> List[List[Int]]:
+    val keep = x => x > 0
+    val values = [retain([], keep), wrap(-42), wrap(40 + 2)]
+    return values
+function decimals() -> List[List[Float[64]]]:
+    val keep = x => x > 0.0
+    val values = [retain([], keep), wrap(-1.25)]
+    return values
+)LANG");
+    auto m=compile(source);
+    for (const auto& [name,expected]:std::vector<std::pair<std::string,std::string>>{
+        {"groups","[[], [42]]"},{"rev","Array[List[Int], 2]([42], [])"},{"nested","[(true, []), (false, [42])]"},
+        {"arm","[]"},{"local","[]"},{"once","([[], [42], []], 1)"},{"narrow","[[], [2]]"},
+        {"interface_peer","[[], [42]]"},{"known","[[], []]"},{"numbers","[[], [-42], [42]]"},{"decimals","[[], [-1.25]]"}
+    }) check(interpret(m,name).str()==expected,"generic peer derives result from independent arguments");
+    for (auto expr:{"identity([])","identity(retain([], keep))","identity([42]), identity([true])","gather([])"})
+        rejects("E_INFER",[&]{compile(source+"function bad():\n    val keep = x => true\n"
+                                         "    val values = [retain([], keep), "+expr+"]\n");});
+    rejects("E_INFER",[&]{compile(source+"function bad():\n    val keep = x => true\n"
+        "    val identity = (n: Int) => [false]\n    val values = [retain([], keep), identity(1)]\n");});
+    rejects("E_TYPE",[&]{compile(source+"function bad():\n    val keep = x => Shared(x).get() == x\n"
+                                         "    val values = [retain([], keep), identity([42])]\n");});
+}
+
 void collection_peer_lambda_inputs() {
     const auto source=std::string(R"LANG(function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
     var out: List[T] = []
@@ -5390,7 +5483,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

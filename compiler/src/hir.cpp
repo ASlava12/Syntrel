@@ -10989,16 +10989,42 @@ private:
                 }
             }
             if (auto* type=resolver.lambda_local_type(value)) return *type;
-            if (value.kind==ExprKind::Call) {
-                auto root=value.name.substr(0,value.name.find('.'));
-                if (lookup(root).depth || resolver.bindings_.contains(root) || !value.owner_specialization.empty()) return {};
-                auto name=resolver.visible_callee(value);
+            if (integer_expression_shape(value)) return Type::big_integer();
+            if (float_literal_shape(value)) return Type::floating(64);
+            const auto& call=hint_stage(value);
+            if (!closed && call.kind==ExprKind::Call) {
+                auto root=call.name.substr(0,call.name.find('.'));
+                if (lookup(root).depth || resolver.bindings_.contains(root) || !call.owner_specialization.empty()) return {};
+                auto name=resolver.visible_callee(call);
                 auto it=resolver.signatures_.find(name);
                 if (it==resolver.signatures_.end()) return {};
                 const auto& sig=it->second;
-                if (sig.receiver || sig.variant || sig.constant || !sig.type_parameters.empty()) return {};
-                resolver.consult(name,sig,false);
-                return sig.result;
+                if (sig.receiver || sig.variant || sig.constant) return {};
+                resolver.consult(name,sig,!call.labels.empty());
+                if (!symbolic(sig.result)) return sig.result;
+                if (sig.owner_parameters || sig.constructor || pending_result(sig.result)) return {};
+                std::vector<std::size_t> positions;
+                if (!resolver.hint_positions(call,sig,positions)) return {};
+                std::vector<InferenceSlot> slots(sig.type_parameters.size());
+                resolver.bind_type_prefix(call,sig,slots);
+                // No expected result here. Only the producer's own arguments
+                // can bind its slots. Numeric literals follow typed inputs.
+                for (bool defaults:{false,true}) {
+                    for (std::size_t i=0;i<call.args.size();++i) {
+                        const auto& pattern=sig.parameters[positions.empty()?i:positions[i]];
+                        if (!symbolic(pattern)) continue;
+                        const auto& arg=hint_argument(value,i);
+                        if (defaults!=(integer_expression_shape(arg) || float_literal_shape(arg) ||
+                            (aggregate(arg.kind) && numeric_context(arg)))) continue;
+                        std::size_t nodes=0;
+                        if (!symbolic(substitute(pattern,slots,1,nodes,call.span))) continue;
+                        auto actual=evidence(arg,depth+1);
+                        if (actual && !symbolic(*actual) && !infer_type(pattern,*actual,slots)) return {};
+                    }
+                }
+                auto result=resolver.finish_hint(call,sig,name,sig.result,slots,false);
+                if (symbolic(result) || pending_result(result)) return {};
+                return result;
             }
             if (!aggregate(value.kind)) return {};
             if (value.target) return *value.target;
@@ -11246,6 +11272,29 @@ private:
         const auto& payload=type->elements[tag-type->fields.begin()].elements;
         return payload.size()==1?&payload.front():nullptr;
     }
+    bool hint_positions(const Expr& call,const Signature& sig,std::vector<std::size_t>& positions) {
+        if (call.args.size()>sig.parameters.size()) return false;
+        if (!call.labels.empty()) {
+            if (call.labels.size()!=call.args.size() ||
+                (!call.label_spans.empty() && call.label_spans.size()!=call.args.size())) return false;
+            Expression order{};
+            positions=argument_positions(call,sig.names,sig.parameters.size(),order);
+        }
+        return true;
+    }
+    Type finish_hint(const Expr& call,const Signature& sig,const std::string& name,const Type& wanted,
+                     std::vector<InferenceSlot>& slots,bool callback) {
+        std::size_t nodes=0;
+        auto hint=substitute(wanted,slots,1,nodes,call.span);
+        // A consumer needs only the callback inputs. A producer must
+        // supply its whole result type before it can guide another call.
+        if (sig.constraints.empty()) return hint;
+        bool open=callback?std::any_of(hint.elements.begin(),hint.elements.end()-1,symbolic):symbolic(hint);
+        if (!open) return hint;
+        infer_interface_arguments(sig,slots,call.span,name);
+        nodes=0;
+        return substitute(wanted,slots,1,nodes,call.span);
+    }
     // Request either an argument's expected type or the producer's result.
     // Only signatures participate. Actual evaluation and checking of
     // arguments, modes and effects remain at the original call sites.
@@ -11266,15 +11315,9 @@ private:
         auto found=signatures_.find(name);
         if (found==signatures_.end()) return {};
         const auto& sig=found->second;
-        if (sig.receiver || sig.owner_parameters || sig.constructor || sig.variant || sig.constant ||
-            call.args.size()>sig.parameters.size()) return {};
+        if (sig.receiver || sig.owner_parameters || sig.constructor || sig.variant || sig.constant) return {};
         std::vector<std::size_t> positions;
-        if (!call.labels.empty()) {
-            if (call.labels.size()!=call.args.size() ||
-                (!call.label_spans.empty() && call.label_spans.size()!=call.args.size())) return {};
-            Expression order{};
-            positions=argument_positions(call,sig.names,sig.parameters.size(),order);
-        }
+        if (!hint_positions(call,sig,positions)) return {};
         auto parameter=[&](std::size_t i)->const Type& {
             return sig.parameters[positions.empty()?i:positions[i]];
         };
@@ -11325,16 +11368,7 @@ private:
                 else if (float_literal_shape(*arg.value)) fallback(pattern,Type::floating(64));
             }
         }
-        std::size_t nodes=0;
-        auto hint=substitute(wanted,slots,1,nodes,call.span);
-        // A consumer needs only the callback inputs. A producer must
-        // supply its whole result type before it can guide another call.
-        if (sig.constraints.empty()) return hint;
-        bool open=callback?std::any_of(hint.elements.begin(),hint.elements.end()-1,symbolic):symbolic(hint);
-        if (!open) return hint;
-        infer_interface_arguments(sig,slots,call.span,name);
-        nodes=0;
-        return substitute(wanted,slots,1,nodes,call.span);
+        return finish_hint(call,sig,name,wanted,slots,callback);
     }
     // A write supplies only the type of its destination. resolve_target
     // remains the sole checker of mutability, visibility and index expressions.

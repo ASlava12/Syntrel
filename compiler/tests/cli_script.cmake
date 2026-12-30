@@ -137,6 +137,22 @@ val negative_item = x => x < 0
 val fixed_rows = Array([42], list.filter([], negative_item))
 assert fixed_rows[0] == [42]
 assert fixed_rows[1] == []
+function wrap_item[T](value: T) -> List[T]:
+    return [value]
+function selected_rows(flag: Bool) -> List[Int]:
+    val test = x => x > 0
+    val values = match flag:
+        case true:
+            list.filter([], test)
+        case false:
+            42 |> wrap_item
+    return values
+assert selected_rows(true) == []
+assert selected_rows(false) == [42]
+val keep_item = x => x > 0
+val wrapped_rows = Array(list.filter([], keep_item), wrap_item(42))
+assert wrapped_rows[0] == []
+assert wrapped_rows[1] == [42]
 function keep_function[T](f: (T) -> T effects []) -> (T) -> T effects []:
     return f
 function next_value() -> (Int) -> Int effects []:
