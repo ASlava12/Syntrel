@@ -7,3 +7,17 @@ function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UIn
     if plan[7] != 0:
         page = sv39.user_page(frame, true).value_or(0)
     return (plan[0], plan[1], plan[2], plan[3], plan[4], plan[5], plan[6], plan[7], page)
+
+# Remove a completed slot from the ready mask before it can be reused.
+# A nonzero second result selects a one-based entry in the FIFO.
+function retire(slot: UInt[64], ready: UInt[64], consumed: UInt[64], queued: UInt[64]) -> (UInt[64], UInt[64]):
+    effects []
+    if slot > 1 or ready > 3 or consumed > queued:
+        return (4, 0)
+    val mask = (1 as UInt[64]) << slot
+    if (ready & mask) == 0:
+        return (4, 0)
+    val remaining = ready ^ mask
+    if consumed == queued:
+        return (remaining, 0)
+    return (remaining, consumed + 1)

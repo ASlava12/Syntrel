@@ -91,9 +91,16 @@ clear_tables:
     sd zero, 0(t0)
     addi t0, t0, 8
     bltu t0, t1, clear_tables
-    addi sp, sp, -96
     li s0, 0
+    call build_root
+    li s0, 1
+    call build_root
+    j roots_ready
+
+# Build one slot on the bootstrap stack, leaving the other root intact.
 build_root:
+    addi sp, sp, -96
+    sd ra, 88(sp)
     la s1, tables_base
     li t0, 12288
     mul t0, t0, s0
@@ -183,10 +190,10 @@ map_stack:
     li a1, USER_TOP
     ld a2, 72(sp)
     call map_pages
-    addi s0, s0, 1
-    li t0, 2
-    bltu s0, t0, build_root
+    ld ra, 88(sp)
     addi sp, sp, 96
+    ret
+roots_ready:
 
     # Construct the suspended task's first mret.
     la t0, other_context
@@ -543,6 +550,9 @@ complete_task:
     slli t1, s0, 3
     add t0, t0, t1
     sd t2, 0(t0)
+    .ifdef ELF_TASKS
+    j retire_program
+    .else
     la t0, state
     ld t1, 8(t0)
     li t2, 1
@@ -553,6 +563,7 @@ complete_task:
     beqz t1, all_done
     la a7, trap_stack_bottom
     j choose_task
+    .endif
 
 all_done:
     csrw mie, zero

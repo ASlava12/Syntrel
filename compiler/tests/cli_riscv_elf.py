@@ -178,3 +178,132 @@ done:
     objects = [fn + ".o" for group in build_elf.KERNEL.values() for fn in group]
     build_elf.link(out, "virt.ld", ["dirty.o", *objects], "kernel.elf")
     boot((total, squares))
+
+    # Check memory and CPU permissions at the handoff itself, including
+    # unused pages of the segment pool, before a new image can overwrite them.
+    audit = (src / "elf.S").read_text().replace("slot_free:", """slot_free:
+    csrr t0, satp
+    csrr t1, pmpcfg0
+    or t0, t0, t1
+    csrr t1, pmpcfg2
+    or t0, t0, t1
+    csrr t1, mscratch
+    or t0, t0, t1
+    bnez t0, fail
+    la t0, state
+    ld t1, 8(t0)
+    srl t1, t1, s0
+    andi t1, t1, 1
+    bnez t1, fail
+    la t0, roots
+    slli t1, s0, 3
+    add t0, t0, t1
+    ld t0, 0(t0)
+    bnez t0, fail
+    mv a0, s2
+    li a1, 64
+    call check_clean
+    mv a0, s3
+    li a1, 49152
+    call check_clean
+    la a0, tables_base
+    li a1, 12288
+    mul t0, s0, a1
+    add a0, a0, t0
+    call check_clean
+    la a0, task_bounds
+    slli t1, s0, 4
+    add a0, a0, t1
+    ld a0, 0(a0)
+    li a1, 65536
+    call check_clean
+    la a0, trap_stack_top
+    addi a0, a0, -272
+    li a1, 272
+    call check_clean""")
+    audit += """
+check_clean:
+    add a1, a0, a1
+read_word:
+    ld t0, 0(a0)
+    bnez t0, fail
+    addi a0, a0, 8
+    bltu a0, a1, read_word
+    ret
+"""
+
+    def queued(a, b, *images):
+        first.write_bytes(a)
+        second.write_bytes(b)
+        for i, image in enumerate(images):
+            (out / f"queued_{i}.elf").write_bytes(image)
+        build_elf.queue_images(out, len(images))
+        subprocess.run(["llvm-mc", "-I", src, "-triple=riscv64-unknown-none-elf",
+                        "-mattr=+m,+a,+c,+zicsr,+zifencei", "-filetype=obj",
+                        "-o", "audit.o"], cwd=out, input=audit.encode(), check=True)
+        build_elf.link(out, "virt.ld", ["audit.o", *objects], "kernel.elf")
+
+    # This first program fills its stack, then terminates without using
+    # the Syntrel wrapper. The peer must stay runnable across the replacement.
+    fill = """
+    li t0, 65536
+    sub t0, sp, t0
+    li t1, -1
+fill_stack:
+    sd t1, 0(t0)
+    addi t0, t0, 8
+    bltu t0, sp, fill_stack
+    la t0, step_budget
+    sd t1, 0(t0)
+    la t0, result
+    sd t1, 0(t0)
+    li a0, 0
+    li a1, 99
+    li a7, 1
+    ecall
+"""
+    fresh = """
+    bnez a1, stale
+    bnez a7, stale
+    bnez s1, stale
+    bnez t1, stale
+    li t0, 65536
+    sub t0, sp, t0
+read_stack:
+    ld t1, 0(t0)
+    bnez t1, stale
+    addi t0, t0, 8
+    bltu t0, sp, read_stack
+    la t0, result
+    ld t1, 0(t0)
+    bnez t1, stale
+    la t0, step_budget
+    ld t1, 0(t0)
+    li t0, 80000000
+    beq t1, t0, clean
+stale:
+    unimp
+clean:
+"""
+    old = variant("old", start.replace("_user:", "_user:" + fill))
+    new = variant("new", start.replace("_user:", "_user:" + fresh))
+    queued(old, two, new)
+    boot((total, squares))
+    queued(two, old, new)
+    boot((squares, total))
+    # A fault or a rejected pending file remains visible in the exit mask.
+    crashed = variant("crashed", start.replace("_user:", "_user:" + fill.replace("ecall", "unimp")))
+    queued(crashed, two, new)
+    boot((total, squares), 9)
+    queued(old, two, one[:32], changed(one, 0, 0), new)
+    boot((total, squares), 9)
+    queued(old, two, one[:32])
+    boot((99, squares), 9, (b"Q",))
+    # More than one reuse of the same slot. A legacy image has no RW mapping.
+    queued(old, two, old, old, legacy)
+    boot((total, squares))
+
+    # Exercise the documented build switch and the uninstrumented kernel.
+    subprocess.run([sys.executable, "-B", src / "build_elf.py", out, "--cli", sys.argv[1],
+                    "--next", src / "squares.lsyn", "--next", src / "sum.lsyn"], check=True)
+    boot((squares, total), markers=(b"SQSQ", b"SQQS"))

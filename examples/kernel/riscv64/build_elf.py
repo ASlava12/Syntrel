@@ -1,4 +1,4 @@
-"""Build two RV64 user executables and a kernel containing both images."""
+"""Build RV64 user executables and a kernel with two slots and an optional queue."""
 import argparse
 from pathlib import Path
 import subprocess
@@ -20,7 +20,7 @@ def link(out, script, objects, dest):
 KERNEL = {
     "tasks": ("schedule", "report", "completion", "console"),
     "memory": ("descriptors", "write_source"),
-    "loader": ("validate",),
+    "loader": ("validate", "retire"),
     "stacks": ("stacks",),
     "trap": ("fault",),
 }
@@ -32,7 +32,17 @@ def embed(out):
     link(out, "virt.ld", ["elf.o", *objects], "kernel.elf")
 
 
-def build(out, first, second, cli):
+def queue_images(out, count):
+    # Only generated basenames appear in assembler source.
+    with (out / "queue.inc").open("w") as stream:
+        for i in range(count):
+            stream.write(f'.balign 8\nqueued_{i}:\n.incbin "queued_{i}.elf"\nqueued_end_{i}:\n')
+        stream.write(f'.balign 8\nqueue_count:\n.quad {count}\nqueue_entries:\n')
+        for i in range(count):
+            stream.write(f'.quad queued_{i}, queued_end_{i}\n')
+
+
+def build(out, first, second, cli, pending=()):
     out.mkdir(parents=True, exist_ok=True)
 
     def emit(source, fn, obj):
@@ -40,9 +50,12 @@ def build(out, first, second, cli):
                         "--stack-guard", "--export", fn], check=True)
 
     assemble(out, "user")
-    for slot, program in (("first", first), ("second", second)):
+    programs = [("first", first), ("second", second)]
+    programs.extend((f"queued_{i}", path) for i, path in enumerate(pending))
+    for slot, program in programs:
         emit(program, "program", slot + ".o")
         link(out, "user.ld", ["user.o", slot + ".o"], slot + ".elf")
+    queue_images(out, len(pending))
     for source, functions in KERNEL.items():
         for fn in functions:
             emit(SRC / (source + ".lsyn"), fn, fn + ".o")
@@ -54,6 +67,8 @@ if __name__ == "__main__":
     parser.add_argument("out", type=Path)
     parser.add_argument("--first", type=Path, default=SRC / "sum.lsyn")
     parser.add_argument("--second", type=Path, default=SRC / "squares.lsyn")
+    parser.add_argument("--next", action="append", type=Path, default=[], dest="pending",
+                        help="run this program in the next free slot (repeatable, FIFO)")
     parser.add_argument("--cli", default="syntrel")
     args = parser.parse_args()
-    build(args.out, args.first, args.second, args.cli)
+    build(args.out, args.first, args.second, args.cli, args.pending)
