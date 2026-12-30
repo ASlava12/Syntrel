@@ -283,6 +283,26 @@ foreach(mode run jit)
     run(0 "(42, 1)\n" "^$" "${CLI}" "${mode}" "${src}" tuple_input)
 endforeach()
 
+# Named projections follow field labels, even when captures use a different order.
+file(APPEND "${src}" [=[
+struct Adjustment:
+    delta: Int
+    unused: Bool
+    pair: (Text, Int)
+function make_adjustment(inout calls: Int) -> Adjustment:
+    calls += 1
+    return Adjustment(3, false, ("ok", 2))
+function projected() -> ((Text, Int), Int):
+    var calls = 0
+    val id = n => n
+    val Adjustment(pair = (name, shift), delta = offset, *_) = make_adjustment(inout calls)
+    val adjust = x => (name, x - shift + offset)
+    return (id(adjust(41)), calls)
+]=])
+foreach(mode run jit)
+    run(0 "((\"ok\", 42), 1)\n" "^$" "${CLI}" "${mode}" "${src}" projected)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

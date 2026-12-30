@@ -201,12 +201,29 @@ assert numbers.read(c) == 42
 assert c.step == 2
 assert numbers.Counter().step == 1
 assert numbers.checked(42) == Ok(c)
+function projected() -> Int:
+    val double = n => n * 2
+    val numbers.Counter(step = offset, *_) = numbers.create(42)
+    val inc = x => x + offset
+    return double(inc(19))
+assert projected() == 42
 ]=])
 foreach(mode start start-jit)
     run(0 "" "^$" "${CLI}" "${mode}" "${root}")
 endforeach()
 run(0 "" "^$" "${CLI}" build -O2 "${root}" "${out}")
 run(0 "" "^$" "${out}")
+file(WRITE "${root}" [=[import math.numbers
+function forbidden():
+    val id = x => x
+    val numbers.Counter(entries = hidden, *_) = numbers.create(42)
+    ignore id(hidden)
+]=])
+# Inference may stop before binding. Neither path may print the private type.
+execute_process(COMMAND "${CLI}" check "${root}" RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status STREQUAL "1" OR NOT error MATCHES "E_(INFER|VISIBILITY)" OR error MATCHES "Entry")
+    fail("private projection exposed a type or passed checking: ${error}")
+endif()
 foreach(code "val x = numbers.create(1).entries"
              "var c = numbers.create(1)\nc.entries = []"
              "val x = numbers.Counter([], 2)"

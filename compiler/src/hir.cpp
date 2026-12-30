@@ -8484,11 +8484,14 @@ private:
         }
         scopes_.pop_back();
     }
+    static std::size_t field_position(const std::vector<std::string>& names,const std::string& label) {
+        return static_cast<std::size_t>(std::find(names.begin(),names.end(),label)-names.begin());
+    }
     std::size_t pattern_field(const Type& expected,const std::vector<std::string>& names,
                               const std::vector<std::string>& labels,const std::vector<std::optional<Span>>& used,
                               const std::string& label,const std::string& owner,const Span& site) {
-        auto found=std::find(names.begin(),names.end(),label);
-        if (found==names.end()) {
+        auto index=field_position(names,label);
+        if (index==names.size()) {
             auto message="unknown pattern field '"+label+"' in "+owner;
             // A correction must not conflict with a later label
             // or expose a module-only field through a suggestion.
@@ -8504,7 +8507,7 @@ private:
             if (hint) message+=". Did you mean '"+*hint+"'?";
             fail("E_FIELD",std::move(message),site);
         }
-        return static_cast<std::size_t>(found-names.begin());
+        return index;
     }
     [[noreturn]] void skipped_result_field(const Type& owner,const std::vector<std::string>* names,
                                            std::size_t index,const Span& at) {
@@ -10901,10 +10904,32 @@ private:
                 auto& field=fields[decl][p.name];
                 if (type) field=*type;
             }
-            bool tuple=type && p.constructor.empty() && type->is_tuple() &&
-                       type->elements.size()==p.elements.size();
-            for (std::size_t i=0;i<p.elements.size();++i)
-                pattern(p.elements[i],decl,tuple?&type->elements[i]:nullptr);
+            if (p.elements.empty()) return;
+            if (p.constructor.empty()) {
+                bool tuple=type && type->is_tuple() && type->elements.size()==p.elements.size();
+                for (std::size_t i=0;i<p.elements.size();++i)
+                    pattern(p.elements[i],decl,tuple?&type->elements[i]:nullptr);
+                return;
+            }
+            // Only project visible fields of the actual constructor. Even
+            // without a hint each leaf shadows its previous lexical binding.
+            auto root=p.constructor.substr(0,p.constructor.find('.'));
+            bool known=type && type->kind==TypeKind::Struct &&
+                       type->fields.size()==type->elements.size() &&
+                       !lookup(root).depth && !resolver.bindings_.contains(root) &&
+                       resolver.visible_name(p.constructor,p.span)==type->nominal;
+            for (std::size_t i=0;i<p.elements.size();++i) {
+                const Type* field=nullptr;
+                if (known) {
+                    auto index=i;
+                    if (i<p.labels.size() && !p.labels[i].empty())
+                        index=field_position(type->fields,p.labels[i]);
+                    if (index<type->fields.size() &&
+                        !resolver.field_restriction(*type,type->fields[index],p.elements[i].span))
+                        field=&type->elements[index];
+                }
+                pattern(p.elements[i],decl,field);
+            }
         }
         void captures(const MatchPattern& p) {
             if (p.kind==PatternKind::Capture || p.kind==PatternKind::Sequence) bind(p.name,nullptr);
