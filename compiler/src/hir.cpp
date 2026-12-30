@@ -10945,6 +10945,7 @@ private:
         // been bound. Remember the original local ID, never a vector address.
         std::map<const Expr*,LocalId> outer_locals;
         std::map<const Stmt*,LocalId> checked;
+        std::map<const Stmt*,Expression> prepared;
         mutable std::map<const Stmt*,std::optional<Type>> initializers;
         void remember(const Stmt& declaration,LocalId local) {
             checked.emplace(&declaration,local);
@@ -11037,7 +11038,8 @@ private:
             std::vector<Type> fields;
             explicit EvidenceFrame(const Expr& expr):value(expr) {}
         };
-        const Expr* advance(EvidenceFrame& frame,std::optional<Type>& result) const {
+        const Expr* advance(EvidenceFrame& frame,std::optional<Type>& result,
+                            std::vector<const Stmt*>* waiting) const {
             const auto& value=frame.value;
             auto done=[&](std::optional<Type> type={}) -> const Expr* {
                 result=std::move(type);
@@ -11069,6 +11071,13 @@ private:
                             return use(resolver.output_.locals[it->second].type);
                         if (decl->annotation) return use(*decl->annotation);
                         if (decl->expressions.size()!=1) return done();
+                        if (decl->expressions.front().kind==ExprKind::Lambda) {
+                            if (auto it=prepared.find(decl);it!=prepared.end()) return use(it->second.type);
+                            if (waiting && (call.kind==ExprKind::Name ||
+                                decl->expressions.front().lambda_parameters.size()==call.args.size()))
+                                waiting->push_back(decl);
+                            return done();
+                        }
                         // The empty entry also breaks any cyclic dependency.
                         auto [it,inserted]=initializers.try_emplace(decl);
                         if (!inserted) return it->second?use(*it->second):done();
@@ -11148,12 +11157,12 @@ private:
             if (value.labels.size()!=frame.fields.size()) return done();
             return done(Type::record(value.labels,std::move(frame.fields)));
         }
-        std::optional<Type> evidence(const Expr& value) const {
+        std::optional<Type> evidence(const Expr& value,std::vector<const Stmt*>* waiting=nullptr) const {
             std::vector<EvidenceFrame> stack;
             stack.emplace_back(value);
             std::optional<Type> result;
             while (!stack.empty()) {
-                if (auto* child=advance(stack.back(),result)) {
+                if (auto* child=advance(stack.back(),result,waiting)) {
                     result.reset();
                     stack.emplace_back(*child);
                 } else stack.pop_back();
@@ -11657,7 +11666,7 @@ private:
         }
         return inferred;
     }
-    void infer_lambda_inputs(Expr& lambda,const LambdaUses& uses) {
+    void infer_lambda_inputs(Expr& lambda,const LambdaUses& uses,std::vector<const Stmt*>& waiting) {
         std::map<const Stmt*,std::optional<Type>> items;
         // A numeric literal can take a later concrete width. A local has
         // already acquired its type, even if initialized by the same literal.
@@ -11748,7 +11757,7 @@ private:
             if (!missing) break;
             auto& annotation=lambda.lambda_parameters[i].annotation;
             if (annotation) continue;
-            auto type=lambda_index_->evidence(*value);
+            auto type=lambda_index_->evidence(*value,&waiting);
             if (!type || symbolic(*type) || pending_result(*type)) continue;
             if (auto* literal=hints[i].type;literal && !(literal->is_integer()?type->is_integer():type->is_float())) continue;
             annotation=std::move(*type);
@@ -11757,6 +11766,95 @@ private:
         for (std::size_t i=0;i<hints.size();++i)
             if (hints[i].flexible && !lambda.lambda_parameters[i].annotation)
                 lambda.lambda_parameters[i].annotation=*hints[i].type;
+    }
+    // Type-check independent producers on demand, but leave binding and
+    // closure creation at the original statement. No provisional HIR is
+    // emitted for a consumer whose inputs are still unknown.
+    void compose_inputs(Expr& root,std::span<const Stmt> remaining,std::size_t nesting) {
+        auto& index=*lambda_index_;
+        auto complete=[](const Expr& e) {
+            return std::all_of(e.lambda_parameters.begin(),e.lambda_parameters.end(),
+                               [](const auto& p){return p.annotation.has_value();});
+        };
+        std::vector<const Stmt*> waiting;
+        const auto* first=&remaining.front();
+        // Peer discovery does not record dependencies. Revisit any cached
+        // misses while collecting the declarations that could resolve them.
+        index.initializers.clear();
+        infer_lambda_inputs(root,index.calls.at(first),waiting);
+        if (complete(root) || waiting.empty()) return;
+
+        // Only cross adjacent lambda declarations. Their bodies must see
+        // exactly the same captured locals as at their textual declaration.
+        std::set<std::string_view> names;
+        std::set<const Stmt*> eligible;
+        auto scan_until=[&](const Stmt* target) {
+            while (!remaining.empty() && !std::less<const Stmt*>{}(target,&remaining.front())) {
+                const auto& stmt=remaining.front();
+                remaining=remaining.subspan(1);
+                if (stmt.kind!=StmtKind::Val || stmt.annotation || stmt.pattern ||
+                    stmt.expressions.size()!=1 || stmt.expressions.front().kind!=ExprKind::Lambda) {
+                    remaining={};
+                    break;
+                }
+                const auto& lambda=stmt.expressions.front();
+                if (&stmt!=first && !index.prepared.contains(&stmt)) {
+                    std::vector<const Expr*> scan{&lambda};
+                    bool independent=true;
+                    while (independent && !scan.empty()) {
+                        auto* e=scan.back();
+                        scan.pop_back();
+                        if (e->kind==ExprKind::Name || e->kind==ExprKind::Call) {
+                            auto name=std::string_view(e->name).substr(0,e->name.find('.'));
+                            if (names.contains(name) && std::none_of(lambda.lambda_parameters.begin(),
+                                lambda.lambda_parameters.end(),[&](const auto& p){return p.name==name;}))
+                                independent=false;
+                        }
+                        for (const auto& arg:e->args) scan.push_back(&arg);
+                    }
+                    if (independent) eligible.insert(&stmt);
+                }
+                if (bindings_.contains(stmt.name) || !names.insert(stmt.name).second) remaining={};
+            }
+        };
+
+        // Every declaration is scheduled at most once. A back edge cannot
+        // supply an input until another use independently fixes its type.
+        struct Work {
+            const Stmt* stmt;
+            std::vector<const Stmt*> dependencies;
+            std::size_t next{};
+        };
+        std::vector<Work> stack;
+        stack.push_back({first,std::move(waiting)});
+        while (!stack.empty()) {
+            auto& current=stack.back();
+            if (current.next<current.dependencies.size()) {
+                auto* dependency=current.dependencies[current.next++];
+                scan_until(dependency);
+                if (eligible.erase(dependency)) stack.push_back({dependency,{}});
+                continue;
+            }
+            auto* decl=current.stmt;
+            Expr lambda=decl->expressions.front();
+            std::vector<const Stmt*> dependencies;
+            if (auto it=index.calls.find(decl);it!=index.calls.end()) {
+                index.initializers.clear();
+                infer_lambda_inputs(lambda,it->second,dependencies);
+            }
+            if (!complete(lambda)) {
+                if (current.dependencies.empty() && !dependencies.empty()) {
+                    current.dependencies=std::move(dependencies);
+                    continue;
+                }
+            } else if (decl==first) {
+                root=std::move(lambda);
+            } else {
+                index.prepared.emplace(decl,expr(lambda,nesting+1,nullptr));
+                index.initializers.clear();
+            }
+            stack.pop_back();
+        }
     }
     static bool needs_peer_index(const Stmt& stmt) {
         if (stmt.kind!=StmtKind::Match || stmt.annotation ||
@@ -11795,9 +11893,9 @@ private:
                     lambda_index_=index.get();
                 }
             }
-            if (local) {
+            if (local && !lambda_index_->prepared.contains(&stmt)) {
                 inferred=std::make_unique<Stmt>(stmt);
-                infer_lambda_inputs(inferred->expressions.front(),lambda_index_->calls.at(&stmt));
+                compose_inputs(inferred->expressions.front(),std::span(body).subspan(&stmt-body.data()),nesting);
             }
             auto [typed, next_falls] = statement(inferred?*inferred:stmt, nesting);
             if (lambda_index_ && typed.local && (stmt.kind==StmtKind::Val || stmt.kind==StmtKind::Var))
@@ -12148,6 +12246,13 @@ private:
         }
         const Expr* enumeration=nullptr;
         for (const auto& operand : input.expressions) {
+            if (lambda_index_ && operand.kind==ExprKind::Lambda) {
+                auto prepared=lambda_index_->prepared.extract(&input);
+                if (prepared) {
+                    out.expressions.push_back(std::move(prepared.mapped()));
+                    continue;
+                }
+            }
             // Mutable inputs and case-local views need contextual enumeration.
             // Owned sources use the same evaluation order as saved values.
             if (input.kind==StmtKind::For && operand.kind==ExprKind::Call && operand.name=="enumerate" &&

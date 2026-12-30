@@ -5001,6 +5001,76 @@ function outer(n: Text) -> Int:
         interpret(m,"capture",{integer("42")}).str()=="42","match arm propagates callback effect");
 }
 
+void reverse_lambda_inputs() {
+    auto m=compile(R"LANG(function answer() -> Int:
+    val double = n => n * 2
+    val inc = x => x + 1
+    return double(inc(20))
+function piped() -> Int:
+    val double = n => n * 2
+    val inc = x => x + 1
+    val alias = inc
+    return 20 |> alias |> double
+function nested() -> Int:
+    val scaled = x => x + 2
+    val double = n => n * 2
+    val inc = x => x + 1
+    return scaled(double(inc(19)))
+function before() -> Int:
+    val double = n => n * 2
+    val inc = (x: Int) => x + 1
+    return double(inc(20))
+function snapshot() -> Int:
+    var offset = 1
+    val double = n => n * 2
+    val inc = x => Shared(x + offset).get()
+    offset = 3
+    return double(inc(20))
+function shadow() -> Int:
+    val double = n => n * 2
+    val inc = x => x + 1
+    val alias = inc
+    if true:
+        val inc = (v: Bool) => v
+        assert inc(true)
+        return double(alias(20))
+    return 0
+function cached() -> Int:
+    val double = n => n * 2
+    val inc = x => x + 1
+    val item = inc(20)
+    val rows = match true:
+        case true:
+            item
+        case false:
+            1
+    return double(item)
+function pair() -> Int:
+    val sum = (a, b) => a + b
+    val inc = x => x + 1
+    val dec = x => x - 1
+    return sum(inc(20), dec(22))
+)LANG");
+    for (auto name:{"answer","piped","nested","before","snapshot","shadow","cached","pair"})
+        check(interpret(m,name).str()=="42","reverse composition preserves input and capture order");
+    check(m.function("snapshot").inferred_effects==effect_identity,"prepared lambda retains its effects");
+    rejects("E_INFER",[]{compile(R"LANG(function bad():
+    val f = x => x
+    val g = y => y
+    ignore f(g([]))
+)LANG");});
+    rejects("E_INFER",[]{compile(R"LANG(function bad():
+    val f = x => x
+    val g = y => f(y)
+    ignore f(g(42))
+)LANG");});
+    rejects("E_INFER",[]{compile(R"LANG(function bad():
+    val f = x => x
+    val g = y => y
+    ignore f(g(f))
+)LANG");});
+}
+
 void composed_lambda_inputs() {
     auto m=compile(R"LANG(function identity[T](x: T) -> T:
     return x
@@ -5131,11 +5201,12 @@ function narrow(n: UInt[8]) -> List[UInt[8]]:
         "typed use constrains earlier list literals");
     for (auto expr:{"identity([])","identity(id)","[id]"})
         rejects("E_INFER",[&]{compile(source+"function bad():\n    val id = x => x\n    ignore id("+expr+")\n");});
-    rejects("E_INFER",[&]{compile(source+R"LANG(function bad():
+    auto shadowed=compile(source+R"LANG(function shadowed() -> List[Bool]:
     val id = x => x
     val wrap = (n: Int) => [false]
-    ignore id(wrap(1))
-)LANG");});
+    return id(wrap(1))
+)LANG");
+    check(interpret(shadowed,"shadowed").str()=="[false]","local producer hides the global generic function");
     rejects("E_TYPE",[&]{compile(source+R"LANG(function bad():
     val id = x => x
     ignore id(wrap(42))
@@ -5808,7 +5879,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

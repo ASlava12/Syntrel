@@ -203,6 +203,19 @@ foreach(mode run jit)
     run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}" composed)
 endforeach()
 
+# Check the producer once and emit its captures at the original statement.
+file(APPEND "${src}" [=[
+function reversed() -> Int:
+    var offset = 1
+    val double = n => n * 2
+    val inc = x => x + offset
+    offset = 3
+    return 20 |> inc |> double
+]=])
+foreach(mode run jit)
+    run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}" reversed)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:
