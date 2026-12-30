@@ -232,7 +232,9 @@ Number divide(const Number& a,NumberView b,bool modulo,Magnitude out,Number* res
         return a;
     }
     if (b.mag.size()==1) return divide_word<Wide,Pair>(a,b,modulo,std::move(out),residue);
-#if defined(__SIZEOF_INT128__)
+    // clang-cl exposes 128-bit integers but the MSVC runtime lacks
+    // the division helpers. Use the existing multi-limb path on that ABI.
+#if defined(__SIZEOF_INT128__) && !defined(_MSC_VER)
     if (b.mag.size()==2) return divide_word<__uint128_t,Pair>(a,b,modulo,std::move(out),residue);
 #endif
     // Shift both operands so the most significant divisor bit is set.

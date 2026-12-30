@@ -575,7 +575,7 @@ std::string_view argument(const void* opaque,std::size_t index) {
     return view(blob);
 }
 void publish(const lang::child_process::Capture& result,syntrel_blob_context* context,syntrel_child_outcome* outcome) {
-    *outcome={result.status,result.signaled,result.detail,0,result.argument_index,nullptr,nullptr};
+    *outcome={static_cast<uint32_t>(result.status),result.signaled,result.detail,0,result.argument_index,nullptr,nullptr};
     if (result.status!=SYNTREL_CHILD_OK) return;
     auto create=[&](const std::string& bytes) {
         return syntrel_blob_from_bytes(context,reinterpret_cast<const uint8_t*>(bytes.data()),bytes.size(),0);

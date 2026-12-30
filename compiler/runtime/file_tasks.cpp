@@ -59,7 +59,7 @@ extern "C" uint32_t syntrel_files_group_masked(syntrel_blob_context* context,syn
                             domain->account->limit-domain->account->live,*remaining,results);
     for (uint32_t i=0;i<count;++i) {
         auto code=results[i].status;
-        outcomes[i]={code,0,results[i].offset};
+        outcomes[i]={static_cast<uint32_t>(code),0,results[i].offset};
         if (code>=SYNTREL_FILE_BUDGET) return code;
         if ((checked & (1u<<i)) && code!=SYNTREL_FILE_OK) return SYNTREL_FILE_OK;
     }

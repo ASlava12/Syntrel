@@ -10,6 +10,7 @@
 #include "task_cancellation.hpp"
 #include "task_start.hpp"
 #include <condition_variable>
+#include <cstddef>
 #include <mutex>
 #include <thread>
 #include <cstring>
@@ -284,7 +285,7 @@ struct FileJob {
         if (result.status==SYNTREL_FILE_BUDGET) return Reply{17};
         if (writing && (result.status==SYNTREL_FILE_OK || result.status==SYNTREL_FILE_SIZE_CHANGED))
             return Reply{19,result.status==SYNTREL_FILE_OK};
-        if (result.status!=SYNTREL_FILE_OK) return Reply{16,result.status};
+        if (result.status!=SYNTREL_FILE_OK) return Reply{16,static_cast<std::uint64_t>(result.status)};
         return Reply{15,0,std::move(result.bytes)};
     }
 };
@@ -577,7 +578,7 @@ struct Registry {
     // One scratch buffer per execution, shared by blocking and reactor reads.
     // Small replies own just their prefix. Large replies take the allocation.
     std::string input;
-    ssize_t receive(NativeSocket fd) {
+    std::ptrdiff_t receive(NativeSocket fd) {
         input.resize(16384);
 #ifdef __APPLE__
         // TCP needs neither a source address nor message flags. Use the
@@ -589,7 +590,7 @@ struct Registry {
         return ::recv(fd,input.data(),input.size(),0);
 #endif
     }
-    ssize_t receive_peer(const Socket& peer,[[maybe_unused]] bool& revisit) {
+    std::ptrdiff_t receive_peer(const Socket& peer,[[maybe_unused]] bool& revisit) {
 #if defined(__linux__) && defined(TCP_INQ) && !defined(SYNTREL_TCP_POLL)
         if (peer.edge_read) {
             // Deliver at most one chunk per turn. TCP_INQ tells us whether
@@ -811,7 +812,7 @@ struct Registry {
 #endif
                 if (s.written<s.length) {
                     const auto split=s.length-s.tail.size();
-                    ssize_t n;
+                    std::ptrdiff_t n;
 #ifdef _WIN32
                     // Preserve both pinned spans across short writes.
                     if (s.written<split) n=send_bytes(s.fd,s.prefix()+s.written,split-s.written);
@@ -1172,7 +1173,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         return {0};
     }
     if (op==3) {
-        ssize_t n;
+        std::ptrdiff_t n;
         do { n=ctx->receive(fd); } while (n<0 && errno==EINTR);
         if (n<0) return {2};
         return {0,0,ctx->received(static_cast<size_t>(n),source.native)};

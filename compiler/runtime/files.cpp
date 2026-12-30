@@ -1047,7 +1047,7 @@ extern "C" uint64_t syntrel_stream_bind(syntrel_blob_context* context,uint32_t m
 }
 static syntrel_blob* stream_result(syntrel_blob_context* context,syntrel_file_result* outcome,
                                     lang::files::ReadResult result) {
-    *outcome={result.status,0,result.offset};
+    *outcome={static_cast<uint32_t>(result.status),0,result.offset};
     if (result.status!=SYNTREL_FILE_OK || (result.bytes.empty() && !result.empty_line)) return nullptr;
     auto* blob=lang::detail::adopt_blob(context,std::move(result.bytes),result.scalars);
     if (!blob) outcome->status=SYNTREL_FILE_MEMORY;
@@ -1091,7 +1091,7 @@ extern "C" syntrel_blob* syntrel_files_read_at(syntrel_blob_context* context,con
     const auto* domain=syntrel_blob_domain(context);
     auto result=lang::files::read_at(view(path,size),offset,count,domain->value_limit,
                                      domain->account->limit-domain->account->live,*remaining);
-    *outcome={result.status,0,result.offset};
+    *outcome={static_cast<uint32_t>(result.status),0,result.offset};
     return result.status==SYNTREL_FILE_OK?
         lang::detail::adopt_blob(context,std::move(result.bytes),result.scalars):nullptr;
 }
@@ -1101,7 +1101,7 @@ extern "C" syntrel_blob* syntrel_files_read_limited(syntrel_blob_context* contex
     const auto* domain=syntrel_blob_domain(context);
     auto result=lang::files::read(view(path,size),std::min<uint64_t>(domain->value_limit,max_bytes),
                                   domain->account->limit-domain->account->live,*remaining,text!=0);
-    *outcome={result.status,0,result.offset};
+    *outcome={static_cast<uint32_t>(result.status),0,result.offset};
     return result.status==SYNTREL_FILE_OK?
         lang::detail::adopt_blob(context,std::move(result.bytes),result.scalars):nullptr;
 }

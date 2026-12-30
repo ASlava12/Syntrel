@@ -58,6 +58,9 @@ target_include_directories(lang_files_runtime PUBLIC include)
 target_compile_options(lang_files_runtime PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(lang_files_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_link_libraries(lang_files_runtime PRIVATE lang_blob_runtime Threads::Threads)
+if(WIN32)
+    target_link_libraries(lang_files_runtime PRIVATE ws2_32 advapi32)
+endif()
 target_link_libraries(lang_core PRIVATE lang_files_runtime)
 
 # Generic typed-slot List runtime; optional resource domains are passed via
