@@ -183,6 +183,12 @@ run(0 "[]\n" "^$" "${CLI}" run "${src}" positives)
 file(APPEND "${src}" "function sibling() -> List[List[Int]]:\n    val keep = x => x > 0\n    val other = ${opens}[42]${closes}\n    val rows = [list.filter([], keep), other]\n    return rows\n")
 run(0 "[[], [42]]\n" "^$" "${CLI}" run "${src}" sibling)
 
+# Direct lambda arguments use the same iterative producer walk.
+file(APPEND "${src}" "function nested_input() -> List[Int]:\n    val id = x => x\n    return id(${opens}list.sorted([42, 1])${closes})\n")
+foreach(mode run jit)
+    run(0 "[1, 42]\n" "^$" "${CLI}" "${mode}" "${src}" nested_input)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

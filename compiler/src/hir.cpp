@@ -10781,6 +10781,7 @@ private:
     };
     struct LambdaUses {
         std::vector<LambdaArgument> direct;
+        std::vector<std::pair<std::size_t,const Expr*>> producers;
         std::vector<CallbackSite> passed;
         struct Context {
             const Type* type;
@@ -10940,7 +10941,10 @@ private:
         // A later initializer must use its own bindings even if a use
         // occurs in another arm or after the callee has been shadowed.
         std::map<const Expr*,const Stmt*> references;
-        std::map<const Stmt*,std::optional<Type>> initializers;
+        // Deferred argument queries can run after additional locals have
+        // been bound. Remember the original local ID, never a vector address.
+        std::map<const Expr*,LocalId> outer_locals;
+        mutable std::map<const Stmt*,std::optional<Type>> initializers;
         void expression(const Expr& root) {
             pending.emplace_back(&root,nullptr);
             while (!pending.empty()) {
@@ -10954,8 +10958,14 @@ private:
                 for (auto it=e->args.rbegin();it!=e->args.rend();++it)
                     pending.emplace_back(&*it,e->kind==ExprKind::Propagate?pipe:nullptr);
                 if (e->kind==ExprKind::Name || e->kind==ExprKind::Call) {
-                    auto local=lookup(std::string_view(e->name).substr(0,e->name.find('.')));
+                    auto name=e->name.substr(0,e->name.find('.'));
+                    auto local=lookup(name);
                     if (local.depth) references.emplace(e,local.capture?nullptr:local.declaration);
+                    else if (auto it=resolver.bindings_.find(name);it!=resolver.bindings_.end() && !it->second.empty()) {
+                        if (e->kind==ExprKind::Name && name==e->name)
+                            outer_locals.emplace(e,it->second.back());
+                        else references.emplace(e,nullptr);
+                    }
                 }
                 if (e->kind==ExprKind::Call || aggregate(e->kind)) callbacks(*e,pipe);
                 if (e->kind!=ExprKind::Call) continue;
@@ -10971,9 +10981,15 @@ private:
                     if (arg->kind==ExprKind::Name) {
                         auto local=lookup(arg->name);
                         if (local.depth>=callee.depth) {
-                            if (!local.declaration || local.source_depth>=callee.depth) continue;
+                            if (!local.declaration) continue;
+                            if (!local.capture && (local.declaration->kind==StmtKind::Val ||
+                                local.declaration->kind==StmtKind::Var))
+                                callee.uses->producers.emplace_back(i,arg);
+                            if (local.source_depth>=callee.depth) continue;
                             later=local;
                         }
+                    } else if (hint_stage(*arg).kind==ExprKind::Call || aggregate(arg->kind)) {
+                        callee.uses->producers.emplace_back(i,arg);
                     }
                     callee.uses->direct.push_back({i,arg,later.declaration,later.capture});
                 }
@@ -11015,7 +11031,7 @@ private:
             std::vector<Type> fields;
             explicit EvidenceFrame(const Expr& expr):value(expr) {}
         };
-        const Expr* advance(EvidenceFrame& frame,std::optional<Type>& result) {
+        const Expr* advance(EvidenceFrame& frame,std::optional<Type>& result) const {
             const auto& value=frame.value;
             auto done=[&](std::optional<Type> type={}) -> const Expr* {
                 result=std::move(type);
@@ -11040,14 +11056,15 @@ private:
                         frame.cache=&it->second;
                         return &decl->expressions.front();
                     }
+                    auto it=outer_locals.find(&value);
+                    if (it==outer_locals.end()) return done();
+                    return done(resolver.output_.locals[it->second].type);
                 }
                 if (auto* type=resolver.lambda_local_type(value)) return done(*type);
                 if (integer_expression_shape(value)) return done(Type::big_integer());
                 if (float_literal_shape(value)) return done(Type::floating(64));
                 if (call.kind==ExprKind::Call) {
-                    auto root=call.name.substr(0,call.name.find('.'));
-                    if (references.contains(&call) || resolver.bindings_.contains(root) ||
-                        !call.owner_specialization.empty()) return done();
+                    if (references.contains(&call) || !call.owner_specialization.empty()) return done();
                     frame.name=resolver.visible_callee(call);
                     auto it=resolver.signatures_.find(frame.name);
                     if (it==resolver.signatures_.end()) return done();
@@ -11114,7 +11131,7 @@ private:
             if (value.labels.size()!=frame.fields.size()) return done();
             return done(Type::record(value.labels,std::move(frame.fields)));
         }
-        std::optional<Type> evidence(const Expr& value) {
+        std::optional<Type> evidence(const Expr& value) const {
             std::vector<EvidenceFrame> stack;
             stack.emplace_back(value);
             std::optional<Type> result;
@@ -11706,6 +11723,19 @@ private:
                 if (!missing || results.empty()) break;
                 if (auto target=callback_hint(site,sources,false,&results)) apply(*target);
             }
+        }
+        // Only fill remaining holes. A generic producer or collection
+        // can accept context from another call, so do not commit its
+        // default element widths ahead of established constraints.
+        for (const auto& [i,value]:uses.producers) {
+            if (!missing) break;
+            auto& annotation=lambda.lambda_parameters[i].annotation;
+            if (annotation) continue;
+            auto type=lambda_index_->evidence(*value);
+            if (!type || symbolic(*type) || pending_result(*type)) continue;
+            if (auto* literal=hints[i].type;literal && !(literal->is_integer()?type->is_integer():type->is_float())) continue;
+            annotation=std::move(*type);
+            --missing;
         }
         for (std::size_t i=0;i<hints.size();++i)
             if (hints[i].flexible && !lambda.lambda_parameters[i].annotation)
