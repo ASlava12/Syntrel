@@ -1,0 +1,12 @@
+from std import riscv_virt
+
+# Only signal harts participating in this kernel's dispatch queue.
+function notify(hart: UInt[64], online: UInt[64]) -> Bool:
+    effects [io]
+    if hart >= online:
+        return false
+    return riscv_virt.signal_hart(hart)
+
+function acknowledge() -> Unit:
+    effects [io]
+    riscv_virt.clear_ipi()

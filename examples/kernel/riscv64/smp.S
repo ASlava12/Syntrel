@@ -14,13 +14,68 @@ next_ticket: .zero 8
 serving: .zero 8
 
 .section .text.start,"ax"
+# The sender runs under the allocator lock on the bootstrap stack.
+# Only a remote target needs an MSIP. The local hart rechecks its PID
+# directly on leaving the dispatcher.
+notify_peer:
+    csrr t0, mhartid
+    beq t0, s0, notified
+    addi sp, sp, -48
+    sd ra, 40(sp)
+    sd s0, 0(sp)
+    li t0, HARTS
+    sd t0, 8(sp)
+    mv a0, sp
+    li a1, 16
+    addi a2, sp, 16
+    li a3, 1
+    li a4, 4096
+    li a5, 16
+    addi a6, sp, 24
+    la a7, stack_bottom
+    call syntrel_entry_stack_as_notify
+    bnez a0, error
+    lbu t0, 16(sp)
+    beqz t0, invalid_job
+    ld ra, 40(sp)
+    addi sp, sp, 48
+notified:
+    ret
+
 schedule_elf:
     beqz s0, enter_dispatch
 wait_pid:
+    # Keep global MIE clear so an IPI cannot trap between the last check
+    # and WFI. MSIE alone lets a pending level wake the local hart.
+    csrci mstatus, 8
+    li t0, 8
+    csrw mie, t0
+    csrr t1, mie
+    bne t0, t1, corrupt
+check_pid_again:
+    # Clear before reading the mailbox. The MMIO fences in clear_ipi
+    # and signal_hart ensure either a visible PID or a pending wakeup.
+    addi sp, sp, -16
+    mv a0, sp
+    li a1, 0
+    addi a2, sp, 8
+    li a3, 1                    # packed Unit
+    li a4, 4096
+    li a5, 16
+    mv a6, sp
+    addi a7, s2, 16
+    call syntrel_entry_stack_as_acknowledge
+    bnez a0, error
+    addi sp, sp, 16
     # s7 points to the last published PID for this slot. PIDs never wrap
     # or repeat in the embedded queue, including after rejected images.
     ld t0, 0(s7)
-    beq t0, s4, wait_pid
+    bne t0, s4, new_pid
+idle_wait:
+    wfi
+    j check_pid_again
+new_pid:
+    csrw mie, zero
     bltu t0, s4, invalid_job
     li t1, IMAGE_COUNT
     bgtu t0, t1, invalid_job

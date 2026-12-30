@@ -477,6 +477,7 @@ publish_image:
     bleu t1, t2, invalid_job
     fence rw, w
     sd t1, 0(t0)
+    call notify_peer
     .endif
     j dispatch_next
 

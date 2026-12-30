@@ -437,6 +437,7 @@ private:
         case ExprKind::VirtUserWrite: return Op::VirtUserWrite;
         case ExprKind::VirtUartStatus: case ExprKind::VirtUartWrite:
         case ExprKind::VirtTime: case ExprKind::VirtCompare:
+        case ExprKind::VirtSignal: case ExprKind::VirtClearIpi:
             return virt_register(kind)->op;
         case ExprKind::Tcp: return Op::Tcp;
         case ExprKind::TcpClient: return Op::TcpClient;

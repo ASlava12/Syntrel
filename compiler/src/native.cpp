@@ -3346,17 +3346,23 @@ class Generator {
                 }
                 else if (const auto* reg=virt_register(inst.op)) {
                     llvm::Value* location_bits=b_.getInt64(reg->address);
-                    if (inst.op==Op::VirtCompare) {
-                        // Only the executing hart owns this comparator. No
-                        // program-supplied offset can select another hart.
-                        auto* read_hart=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),false),
-                            "csrr $0, mhartid","=r",true);
-                        auto* hart=b_.CreateCall(read_hart);
+                    const bool signal=inst.op==Op::VirtSignal;
+                    const bool clear=inst.op==Op::VirtClearIpi;
+                    if (inst.op==Op::VirtCompare || signal || clear) {
+                        // A peer may only be signalled. Acknowledgement and
+                        // timer programming always address the executing hart.
+                        llvm::Value* hart=nullptr;
+                        if (signal) hart=args.at(0);
+                        else {
+                            auto* read_hart=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),false),
+                                "csrr $0, mhartid","=r",true);
+                            hart=b_.CreateCall(read_hart);
+                        }
                         constexpr auto slots=(virt_register(Op::VirtTime)->address-
                                               virt_register(Op::VirtCompare)->address)/8;
                         guard(b_.CreateICmpULT(hart,b_.getInt64(slots)),error_site,location,
                               SYNTREL_BAD_ARGUMENT,f.result);
-                        location_bits=b_.CreateAdd(location_bits,b_.CreateShl(hart,3));
+                        location_bits=b_.CreateAdd(location_bits,b_.CreateShl(hart,signal || clear?2:3));
                     }
                     auto* address=b_.CreateIntToPtr(location_bits,ptr());
                     const llvm::Align alignment(reg->bits/8);
@@ -3365,7 +3371,8 @@ class Generator {
                     b_.CreateCall(barrier);
                     if (reg->read) value=b_.CreateAlignedLoad(b_.getIntNTy(reg->bits),address,alignment,true);
                     else {
-                        b_.CreateAlignedStore(args.at(0),address,alignment,true);
+                        auto* payload=signal || clear?b_.getInt32(signal?1:0):args.at(0);
+                        b_.CreateAlignedStore(payload,address,alignment,true);
                         value=zero(inst.result.type);
                     }
                     b_.CreateCall(barrier);

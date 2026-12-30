@@ -78,3 +78,20 @@ public function user_put_byte(value: UInt[8]) -> Bool:
 public function process_id() -> UInt[64]:
     effects [io]
     return pid_ecall()
+
+# M-mode, QEMU virt. Only the local hart may acknowledge its own MSIP.
+function raise_ipi(hart: UInt[64]) -> Unit:
+    effects [io]
+    return write_msip(hart)
+
+# One MSIP per timer comparator. The caller knows which harts are online.
+public function signal_hart(hart: UInt[64]) -> Bool:
+    effects [io]
+    if hart >= 4095:
+        return false
+    raise_ipi(hart)
+    return true
+
+public function clear_ipi() -> Unit:
+    effects [io]
+    return clear_msip()

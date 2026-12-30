@@ -266,6 +266,8 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                 {"user_write","console_ecall",hir::ExprKind::VirtUserWrite},
                 {"ticks","read_mtime",hir::ExprKind::VirtTime},
                 {"set_timer","write_mtimecmp",hir::ExprKind::VirtCompare},
+                {"raise_ipi","write_msip",hir::ExprKind::VirtSignal},
+                {"clear_ipi","clear_msip",hir::ExprKind::VirtClearIpi},
             };
             for (auto& def:unit.program.functions) for (const auto& bridge:bridges) {
                 if (def.name!=bridge.name) continue;

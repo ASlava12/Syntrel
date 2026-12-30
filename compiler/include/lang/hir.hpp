@@ -13,13 +13,15 @@ enum class ExprKind {
     Literal, Name, Add, Sub, Mul, Equal, Less, Not, And, Or, If, Call,
     Neg, FloorDiv, Mod, BitNot, BitAnd, BitOr, BitXor, Shl, Shr,
     NotEqual, LessEqual, Greater, GreaterEqual, Cast, Pos, Tuple, Project, Record, Field, Construct, VariantConstruct, Propagate, MemberCall, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, List, ListLength, ListAppend, Pipe, PipeInput, RangeAdvance, ListAppendInout, ListInsertInout, ListRemoveInout, IdentityValue, SharedCreate, SharedGet, FunctionRef, IndirectCall, FunctionWiden, Lambda, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatLiteral, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesReadAt, FilesWriteText, FilesWriteBytes, FilesAppendBytes, FilesReplaceBytes, ProcessCapture, ProcessPipeline, TaskScope, MapLiteral, CheckedEntry, CountByte, FilesChunks, FilesTextChunks, StdinChunks, StdinTextChunks, FileLines, StdinLines,
-    ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, FindAnyByte, TextNext, StreamPull, StreamLinePull, Power, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, Chain, VariantText, PrefixChain, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice, PreviousField, TcpClient, VirtUartStatus, VirtUartWrite, VirtTime, VirtCompare, VirtUserWrite, VirtProcessId
+    ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, FindAnyByte, TextNext, StreamPull, StreamLinePull, Power, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, Chain, VariantText, PrefixChain, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice, PreviousField, TcpClient, VirtUartStatus, VirtUartWrite, VirtTime, VirtCompare, VirtUserWrite, VirtProcessId, VirtSignal, VirtClearIpi
 };
 constexpr const VirtRegister* virt_register(ExprKind kind) {
     switch (kind) {
     case ExprKind::VirtUartStatus: return lang::virt_register(Op::VirtUartStatus);
     case ExprKind::VirtUartWrite: return lang::virt_register(Op::VirtUartWrite);
     case ExprKind::VirtTime: return lang::virt_register(Op::VirtTime);
+    case ExprKind::VirtSignal: return lang::virt_register(Op::VirtSignal);
+    case ExprKind::VirtClearIpi: return lang::virt_register(Op::VirtClearIpi);
     case ExprKind::VirtCompare: return lang::virt_register(Op::VirtCompare);
     default: return nullptr;
     }

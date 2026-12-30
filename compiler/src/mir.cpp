@@ -1451,10 +1451,11 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(args[1],Type::natural(64),s);
         expect(inst.result.type,Type::natural(64),s);
         break;
-    case Op::VirtUartStatus: case Op::VirtUartWrite: case Op::VirtTime: case Op::VirtCompare: {
+    case Op::VirtUartStatus: case Op::VirtUartWrite: case Op::VirtTime: case Op::VirtCompare:
+    case Op::VirtSignal: case Op::VirtClearIpi: {
         const auto& reg=*virt_register(inst.op);
-        arity(reg.read?0:1);
-        if (!reg.read) expect(args[0],Type::natural(reg.bits),s);
+        arity(reg.argument_bits()?1:0);
+        if (reg.argument_bits()) expect(args[0],Type::natural(reg.argument_bits()),s);
         expect(inst.result.type,reg.read?Type::natural(reg.bits):Type::unit(),s);
         break;
     }

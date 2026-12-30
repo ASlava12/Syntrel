@@ -781,3 +781,65 @@ first_pid:
         link_probe(instrument)
         smp_boot(2, [(0, b"E", 1), (1, b"E", 2), (fast, b"F", 2),
                      (fast, b"R", 13), (fast, b"E", 5)], status=16)
+
+    # Force hart 1 through a stale local MSIP with no PID. Then hold hart
+    # zero until the peer has cleared it and checked the mailbox again.
+    # Publish either before WFI (pending level) or while the hart idles.
+    smp_images(2, identity, identity)
+    base = (src / "smp.S").read_text()
+    assert base.count("idle_wait:\n    wfi") == 1
+    for pending in (False, True):
+        instrument = base.replace("schedule_elf:", """schedule_elf:
+    bnez s0, wait_pid
+    la t0, receiver_ready
+1:  ld t1, 0(t0)
+    beqz t1, 1b
+    fence r, rw
+""").replace("idle_wait:", """idle_wait:
+    beqz s0, do_wait
+    bnez s4, do_wait
+    li t0, 0x02000004
+    lw t1, 0(t0)
+    bnez t1, corrupt
+    csrr t1, mie
+    li t2, 8
+    bne t1, t2, corrupt
+    csrr t1, mstatus
+    andi t1, t1, 8
+    bnez t1, corrupt
+    la t1, stale_sent
+    ld t2, 0(t1)
+    bnez t2, ready_now
+    li t2, 1
+    sd t2, 0(t1)
+    fence iorw, iorw
+    sw t2, 0(t0)
+    fence iorw, iorw
+    j do_wait
+ready_now:
+    la t1, receiver_ready
+    fence rw, w
+    sd t2, 0(t1)
+""" + ("""1:  csrr t1, mip
+    andi t1, t1, 8
+    beqz t1, 1b
+""" if pending else "") + "do_wait:")
+        instrument += '\n.section .bss\n.balign 8\nstale_sent: .zero 8\nreceiver_ready: .zero 8\n'
+        link_probe(instrument)
+        smp_boot(2, [(0, b"E", 1), (1, b"E", 2)])
+
+    # Out-of-bank hart IDs must return false without touching any device,
+    # even if the caller's online count is too large.
+    invalid = out / "invalid_ipi.lsyn"
+    invalid.write_text("""from std import riscv_virt
+
+function notify(hart: UInt[64], online: UInt[64]) -> Bool:
+    effects [io]
+    if riscv_virt.signal_hart(4095) or riscv_virt.signal_hart(18446744073709551615):
+        return false
+    return riscv_virt.signal_hart(hart)
+""")
+    subprocess.run([sys.argv[1], "emit-object", invalid, "notify", out / "notify.o",
+                    "riscv64-virt", "--stack-guard", "--export", "notify"], check=True)
+    build_elf.embed(out, smp=True)
+    smp_boot(2, [(0, b"E", 1), (1, b"E", 2)])

@@ -330,7 +330,7 @@ enum class Op {
     Neg, FloorDiv, Mod, BitNot, BitAnd, BitOr, BitXor, Shl, Shr,
     NotEqual, LessEqual, Greater, GreaterEqual, ConvertExact, Tuple, Project, Product, ReplaceField,
     MakeVariant, IsVariant, VariantProject, Require, Ensure, Assert, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, CheckIndex, ReplaceIndex, List, ListLength, ListAppend, TextNext, RangeAdvance, SharedCreate, SharedGet, FunctionRef, CallIndirect, FunctionWiden, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesReadAt, FilesWriteText, FilesWriteBytes, FilesAppendBytes, FilesReplaceBytes, ProcessCapture, ProcessPipeline, ReadGroup, TaskGroup, ViewIndex, ListAppendCow, ListInsert, ListRemove, CountByte, StreamBegin, StreamNext, StreamEnd, StdinBegin,
-    ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, StreamLineNext, FindAnyByte, StreamBind, ReaderNext, StreamEndParent, FloatPower, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, VariantText, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice, PreviousField, TcpClient, VirtUartStatus, VirtUartWrite, VirtTime, VirtCompare, VirtUserWrite, VirtProcessId
+    ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, StreamLineNext, FindAnyByte, StreamBind, ReaderNext, StreamEndParent, FloatPower, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, VariantText, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice, PreviousField, TcpClient, VirtUartStatus, VirtUartWrite, VirtTime, VirtCompare, VirtUserWrite, VirtProcessId, VirtSignal, VirtClearIpi
 };
 // RV64 virt register allowlist. VirtCompare uses the current hart's slot
 // starting at the listed base. Programs cannot supply addresses or widths.
@@ -339,12 +339,20 @@ struct VirtRegister {
     std::uint64_t address;
     unsigned bits;
     bool read;
+    // MSIP stores are fixed 32-bit constants. Only the destination hart
+    // of a signal is supplied by the program, never an address or payload.
+    constexpr unsigned argument_bits() const {
+        if (read || op==Op::VirtClearIpi) return 0;
+        return op==Op::VirtSignal?64:bits;
+    }
 };
 inline constexpr VirtRegister virt_registers[] = {
     {Op::VirtUartStatus,0x10000005,8,true},
     {Op::VirtUartWrite, 0x10000000,8,false},
     {Op::VirtTime,      0x0200bff8,64,true},
     {Op::VirtCompare,   0x02004000,64,false},
+    {Op::VirtSignal,    0x02000000,32,false},
+    {Op::VirtClearIpi,  0x02000000,32,false},
 };
 constexpr const VirtRegister* virt_register(Op op) {
     for (const auto& reg:virt_registers) if (reg.op==op) return &reg;

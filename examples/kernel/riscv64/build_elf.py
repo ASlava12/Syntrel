@@ -26,6 +26,7 @@ KERNEL = {
 
 
 SMP_KERNEL = {
+    "ipi": ("notify", "acknowledge"),
     "tasks": ("console", "completion"),
     "memory": KERNEL["memory"],
     "loader": KERNEL["loader"],

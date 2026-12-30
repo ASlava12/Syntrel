@@ -9215,13 +9215,13 @@ private:
             return out;
         }
         if (const auto* reg=virt_register(input.kind)) {
-            arity(reg->read?0:1);
-            const auto type=Type::natural(reg->bits);
-            if (!reg->read) {
+            arity(reg->argument_bits()?1:0);
+            if (reg->argument_bits()) {
+                const auto type=Type::natural(reg->argument_bits());
                 out.args.push_back(expr(input.args[0],nesting+1,&type));
                 expect(out.args.back().type,type,out.args.back().span);
             }
-            out.type=reg->read?type:Type::unit();
+            out.type=reg->read?Type::natural(reg->bits):Type::unit();
             return out;
         }
         if (input.kind==ExprKind::Tcp || input.kind==ExprKind::TcpClient) {
