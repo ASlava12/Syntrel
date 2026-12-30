@@ -368,7 +368,23 @@ Type substitute(const Type& pattern,const auto& arguments,std::size_t depth,std:
             to.resize(from.size());
             for (auto i=from.size();i>0;--i) pending.push_back({&from[i-1],&to[i-1],level+1});
         };
-        schedule(t.type_arguments,target->type_arguments);
+        // An unresolved Array dimension is a generic slot in HIR only.
+        // Its specialization key uses the canonical shape Array[Unit, N].
+        // Consume it here so no length argument reaches the runtime ABI.
+        bool dimension=false;
+        if (t.is_array() && t.type_arguments.size()==1 && t.type_arguments[0].kind==TypeKind::GenericParam) {
+            const auto index=t.type_arguments[0].bits;
+            if (index>=arguments.size()) fail("E_HIR","unbound Array dimension",span);
+            if (const auto* key=substitution_value(arguments[index]); key && !measured) {
+                if (key->is_array() || key->kind==TypeKind::Unit) {
+                    // Unit is the representative used for unused templates.
+                    target->extent=key->extent;
+                    target->nominal.clear();
+                    dimension=true;
+                }
+            }
+        }
+        if (!dimension) schedule(t.type_arguments,target->type_arguments);
         schedule(t.elements,target->elements);
     }
     return result;
@@ -466,6 +482,7 @@ Signature template_signature(const Definition& def,Limits limits) {
         if (p.name.empty() || p.name=="_") fail("E_NAME","invalid generic parameter name",p.span);
         if (!inserted) fail("E_NAME","duplicate generic parameter '"+p.name+"'",p.span,{{"previous parameter",at->second}});
         sig.type_parameters.push_back(p.name);
+        if (p.array_length) ++sig.length_parameters;
         std::vector<Type> constraints;
         std::map<std::string,Span> seen_constraints;
         for (const auto& constraint:p.constraints) {
@@ -575,6 +592,15 @@ bool infer_type(const Type& pattern,const Type& actual,std::vector<InferenceSlot
         }
         if (evidence && evidence->current) evidence->origins[pattern.bits]=&evidence->current->span;
         slot=actual; return true;
+    }
+    if (pattern.is_array() && pattern.type_arguments.size()==1 &&
+        pattern.type_arguments[0].kind==TypeKind::GenericParam) {
+        if (!actual.is_array() || actual.elements.size()!=1 || pattern.elements.size()!=1) return false;
+        if (actual.type_arguments.empty()) {
+            if (!infer_type<partial_context>(pattern.type_arguments[0],Type::array(Type::unit(),actual.extent),
+                                            inferred,evidence)) return false;
+        } else if (!partial_context) return false;
+        return infer_type<partial_context>(pattern.elements[0],actual.elements[0],inferred,evidence);
     }
     if (pattern.kind!=actual.kind || pattern.bits!=actual.bits || pattern.extent!=actual.extent || pattern.overflow!=actual.overflow ||
         pattern.fields!=actual.fields || pattern.nominal!=actual.nominal || pattern.mutable_fields!=actual.mutable_fields ||
@@ -693,6 +719,7 @@ Signature owner_contract(const BoundMethod& method,const Span& span) {
     result.owner_parameters=0;
     result.owner_target.reset();
     result.type_parameters.clear();
+    result.length_parameters=0;
     result.constraints.clear();
     return result;
 }
@@ -1886,6 +1913,8 @@ class TypeResolver {
                 measure_type(*self_,depth,nodes,span);
                 return *self_;
             }
+            if (params.contains("<length:"+raw.nominal+">"))
+                fail("E_TYPE","Array length '"+raw.nominal+"' cannot be used as a type",span);
             if (auto p=params.find(raw.nominal);p!=params.end()) {
                 if (!raw.type_arguments.empty()) fail("E_TYPE","generic parameter '"+raw.nominal+"' is not a type constructor",span);
                 type_budget(depth,nodes,span);
@@ -1929,8 +1958,12 @@ class TypeResolver {
         for (std::size_t i=0;i<raw.invariants.size();++i) type_budget(depth,nodes,span);
         Type out{raw.kind,raw.bits,raw.overflow,{},raw.fields,raw.nominal,raw.mutable_fields,raw.variant_fields,{},raw.range,raw.invariants,raw.extent,raw.callable_modes,raw.callable_effects};
         if (raw.is_array() && !raw.nominal.empty()) {
-            out.extent=named_extent(raw,span);
-            out.nominal.clear();
+            if (auto slot=params.find("<length:"+raw.nominal+">");slot!=params.end()) {
+                out.type_arguments.push_back(Type::generic_parameter(slot->second));
+            } else {
+                out.extent=named_extent(raw,span);
+                out.nominal.clear();
+            }
         }
         for (const auto& child:raw.elements) out.elements.push_back(type(child,span,depth+1,expansion,params));
         for (const auto& arg:raw.type_arguments) out.type_arguments.push_back(type(arg,span,depth+1,expansion,params));
@@ -2271,7 +2304,8 @@ class TypeResolver {
             if (self_ && generic.name=="Self") fail("E_NAME","generic parameter cannot shadow Self in a method",generic.span);
             auto [prior,added]=origins.emplace(generic.name,generic.span);
             if (!added) fail("E_NAME","duplicate generic parameter '"+generic.name+"'",generic.span,{{"previous parameter",prior->second}});
-            params.emplace(generic.name,static_cast<unsigned>(params.size()));
+            const auto key=generic.array_length?"<length:"+generic.name+">":generic.name;
+            params.emplace(key,static_cast<unsigned>(params.size()));
         }
         for (auto& generic:f.generic_parameters)
             for (auto& constraint:generic.constraints) constraint=normalize_ref(constraint,params);
@@ -3122,6 +3156,14 @@ public:
         for (const auto& s:source.body) measure(s);
         auto result=source;
         result.name=name;
+        for (std::size_t i=0;i<source.generic_parameters.size();++i) {
+            const auto& param=source.generic_parameters[i];
+            if (!param.array_length) continue;
+            const auto& key=arguments_.at(i);
+            if (!key.is_array() || key.sequence_element()!=Type::unit())
+                fail("E_INFER","expected an inferred Array length for '"+param.name+"'",request_);
+            result.length_values.emplace(param.name,key.extent);
+        }
         result.generic_parameters.clear();
         result.owner_parameters=0;
         result.owner_target.reset();
@@ -4880,6 +4922,7 @@ class Resolver {
     std::size_t speculative_{};
     std::size_t requested_nodes_{};
     ArgumentMemo* argument_memo_{};
+    std::map<std::string,std::uint32_t> length_values_;
     ArgumentFacts* shared_facts(const TypeArguments& args) {
         if (!argument_memo_ || args.empty()) return nullptr;
         auto owner=args.storage();
@@ -4924,6 +4967,7 @@ public:
           dependencies_(parent?parent->dependencies_:output_.dependencies),
           name_lookups_(parent?parent->name_lookups_:output_.name_lookups) {
         argument_memo_=parent?parent->argument_memo_:memo;
+        length_values_=parent?parent->length_values_:def.length_values;
         output_.effect_span=def.effect_span;
         output_.entry_attribute=def.entry_attribute;
         output_.implicit_script=def.implicit_script;
@@ -6206,6 +6250,8 @@ private:
         const auto supplied=input.specialization.size();
         if (!supplied) return !inferred.empty();
         const auto arity=inferred.size()-sig.owner_parameters;
+        if (sig.length_parameters && supplied>arity-sig.length_parameters)
+            fail("E_INFER","Array lengths are inferred from arguments or the expected result",input.span);
         const bool exact=sig.constructor || sig.variant || sig.fallible_constructor;
         if (supplied>arity || (exact && supplied!=arity))
             fail("E_INFER","'"+input.name+"' expects "+(exact?"":"at most ")+std::to_string(arity)+" generic arguments",input.span);
@@ -6311,7 +6357,8 @@ private:
         infer_interface_arguments(sig,inferred,span);
         for (std::size_t i=0;i<inferred.size();++i)
             if (!inferred[i]) fail("E_INFER","cannot infer generic parameter '"+sig.type_parameters[i]+
-                "' of function reference '"+input.name+"'; provide an expected type or ::[...]",span);
+                "' of function reference '"+input.name+"'"+
+                (i>=inferred.size()-sig.length_parameters?"; provide an expected type":"; provide an expected type or ::[...]"),span);
         auto types=finish_arguments(input,inferred);
         const auto& arguments=types.values();
         check_call_interfaces(declaration,types,span);
@@ -8134,7 +8181,8 @@ private:
                 if (inferred[i]) continue;
                 if (sig.constructor && (sig.variant || constructed.kind==TypeKind::Struct))
                     missing_constructor_type(sig,inferred,input,sig.fallible_constructor);
-                fail("E_INFER","cannot infer generic parameter '"+sig.type_parameters[i]+"' of "+call_label()+"; provide an expected type or ::[...]",s);
+                fail("E_INFER","cannot infer generic parameter '"+sig.type_parameters[i]+"' of "+call_label()+
+                    (i>=inferred.size()-sig.length_parameters?"; provide an expected type":"; provide an expected type or ::[...]"),s);
             }
             auto types=finish_arguments(input,inferred);
             const auto& arguments=types.values();
@@ -9446,6 +9494,11 @@ private:
             return function_reference(reference,expected,sig,alias->target,nesting);
         }
         if (input.kind==ExprKind::Name && input.args.empty() && !bindings_.contains(input.name)) {
+            if (auto length=length_values_.find(input.name);length!=length_values_.end()) {
+                if (!input.specialization.empty()) fail("E_TYPE","cannot specialize an Array length",s);
+                auto type=Type::natural(64);
+                return {ExprKind::Literal,type,{},{},{},Value::integer(type,llvm::APInt(64,length->second)),s};
+            }
             auto name=visible_name(input.name,s);
             if (auto value=constant_value(name,input)) return std::move(*value);
             if (constant_calls_ && !signatures_.contains(name)) constant_calls_->request(name,s);

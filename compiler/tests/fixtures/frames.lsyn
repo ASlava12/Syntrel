@@ -330,3 +330,20 @@ function table_ranges():
     val pages = array.fill(1 as UInt[64], 4)
     val plan = frames.place_runs(gaps, pages).value_or(array.fill(0 as UInt[64], 4))
     assert plan[0] == 8192 and plan[1] == 12288 and plan[2] == 16384 and plan[3] == 0
+    val pair = Array::[UInt[64], 2](4096, 8192)
+    assert frames.free_ranges(0, 12288, pair) != None
+    val odd = array.fill(0 as UInt[64], 3)
+    assert frames.free_ranges(0, 12288, odd) == None
+    assert frames.free_ranges(0, 12288, array.fill(0 as UInt[64], 130)) == None
+    val small = Array::[UInt[64], 4](0, 4096, 8192, 16384)
+    val requests = Array::[UInt[64], 2](2, 1)
+    assert frames.plan_runs(small, requests) == Some(Array::[UInt[64], 2](8192, 0))
+    assert frames.plan_runs(odd, requests) == None
+    var full = array.fill(0 as UInt[64], 128)
+    full[126] = 4096
+    full[127] = 8192
+    assert frames.free_ranges(0, 12288, full) == frames.free_ranges(0, 12288, pair)
+    val six = array.fill(1 as UInt[64], 6)
+    val pool = Array::[UInt[64], 2](0, 24576)
+    val expected = Array::[UInt[64], 6](0, 4096, 8192, 12288, 16384, 20480)
+    assert frames.plan_runs(pool, six) == Some(expected)

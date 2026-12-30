@@ -212,6 +212,7 @@ struct GenericParameter {
     std::string name;
     Span span;
     std::vector<InterfaceRef> constraints{};
+    bool array_length{};
     friend bool operator==(const GenericParameter&, const GenericParameter&) = default;
 };
 struct ContractClause {
@@ -270,6 +271,7 @@ struct Definition {
     bool explicitly_public{}; // retain the author’s marker for reader suggestions
     std::vector<CellAlias> cell_aliases{};
     bool infer_header_limits{}; // generated decoder awaiting resolved field types
+    std::map<std::string,std::uint32_t> length_values{}; // specialized compile-time constants
     friend bool operator==(const Definition&, const Definition&) = default;
 };
 
@@ -424,6 +426,7 @@ struct Signature {
     bool immediate_callback{}; // std.result.run invokes its nullary argument exactly once
     std::optional<BoolCopy> bool_copy{}; // single assignment to an inout Bool
     ParameterMode mode(std::size_t position) const {return modes.empty()?ParameterMode::Value:modes.at(position);}
+    std::size_t length_parameters{}; // trailing inferred Array dimensions
     friend bool operator==(const Signature&, const Signature&) = default;
 };
 // Ordered for reproducible dependency inventories and diagnostics.

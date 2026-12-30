@@ -1,0 +1,23 @@
+# The caller supplies only the array. N is known during compilation.
+function reversed[T, comptime N](values: Array[T, N]) -> Array[T, N]:
+    var result = values
+    var i: UInt[64] = 0
+    while i < N:
+        result[i] = values[N - 1 - i]
+        i += 1
+    return result
+
+# Arrays of different element types must have the same length.
+function selected_sum[comptime N](values: Array[UInt[64], N], selected: Array[Bool, N]) -> UInt[64]:
+    var sum: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < N:
+        if selected[i]:
+            sum += values[i]
+        i += 1
+    return sum
+
+function demo() -> UInt[64]:
+    val values = Array::[UInt[64], 3](10, 20, 30)
+    val mask = Array::[Bool, 3](true, true, false)
+    return selected_sum(reversed(values), mask)

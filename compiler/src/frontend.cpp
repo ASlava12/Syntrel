@@ -1837,7 +1837,7 @@ class Parser {
         auto marker=require("function");
         auto id=name();
         if (id.text=="Array" || id.text=="Shared") fail("E_NAME","cannot redeclare core type constructor",id);
-        auto generics=generic_parameters(true);
+        auto generics=generic_parameters(true,!declaration);
         require("(");
         std::vector<hir::Parameter> params;
         std::map<std::size_t,Expr> defaults;
@@ -1906,15 +1906,22 @@ class Parser {
         }
         return out;
     }
-    std::vector<hir::GenericParameter> generic_parameters(bool allow_constraints=false) {
+    std::vector<hir::GenericParameter> generic_parameters(bool allow_constraints=false,bool allow_lengths=false) {
         std::vector<hir::GenericParameter> result;
         if (!take("[")) return result;
         do {
-            if (at("comptime")) fail("E_UNSUPPORTED","constant generic parameters are not implemented yet",peek());
+            const bool length=allow_lengths && take("comptime");
+            if (at("comptime")) fail("E_UNSUPPORTED","inferred lengths require a function definition",peek());
+            if (!length && !result.empty() && result.back().array_length)
+                fail("E_TYPE","declare type parameters before inferred lengths",peek());
             auto token=name();
             if (builtin_types.contains(token.text)) fail("E_NAME","generic parameter cannot shadow a built-in type",token);
             hir::GenericParameter parameter{std::string(token.text),span(token)};
-            if (take(":")) {
+            parameter.array_length=length;
+            if (length) {
+                if (take(":") && type()!=Type::natural(64))
+                    fail("E_TYPE","an inferred Array length has type UInt[64]",token);
+            } else if (take(":")) {
                 if (!allow_constraints) fail("E_UNSUPPORTED","constraints on generic data types are not implemented yet",peek());
                 do { parameter.constraints.push_back(interface_ref()); } while (take("&"));
             }

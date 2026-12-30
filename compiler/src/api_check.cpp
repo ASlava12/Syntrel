@@ -165,7 +165,8 @@ void ApiComparison::compare_items(const PublicApi& before,const PublicApi& after
         }
         const auto& a=old.signature;
         const auto& b=next.signature;
-        if (a.type_parameters.size()!=b.type_parameters.size() || a.owner_parameters!=b.owner_parameters)
+        if (a.type_parameters.size()!=b.type_parameters.size() || a.owner_parameters!=b.owner_parameters ||
+            a.length_parameters!=b.length_parameters)
             issue(true,"changed generic arity");
         if (a.constraints!=b.constraints || old.parents!=next.parents || a.owner_target!=b.owner_target)
             issue(false,"changed generic constraints, owner or parent interfaces");

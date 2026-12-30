@@ -210,8 +210,8 @@ class QueryKeyWriter {
         fields(name,site,args);
     }
     void write(const hir::GenericParameter& param) {
-        const auto& [name,site,constraints]=param;
-        fields(name,site,constraints);
+        const auto& [name,site,constraints,length]=param;
+        fields(name,site,constraints,length);
     }
     void write(const hir::ContractClause& clause) {
         const auto& [expr,site]=clause;
@@ -270,12 +270,14 @@ class QueryKeyWriter {
     void encode(const hir::Definition& def,ArgumentEncodings* encodings) {
         encodings_=encodings;
         const auto& [name,params,result,body,site,generics,receiver,owners,target,pre,post,effects,effect_site,
-                     entry,script,cell,domain,imported,extent,policy,derive,numbered,resource_close,defaults,explicitly_public,aliases,infer_header_limits]=def;
+                     entry,script,cell,domain,imported,extent,policy,derive,numbered,resource_close,defaults,explicitly_public,aliases,infer_header_limits,length_values]=def;
         if (extent && !extent->file.empty() && extent->begin<=extent->end) extent_=&*extent;
         number(bool(extent_));
         if (extent_) write(extent_->file);
         fields(name,params,result,body,site,generics,receiver,owners,target,pre,post,effects,effect_site,
                entry,script,cell,domain,imported,extent,policy,derive,resource_close,explicitly_public,infer_header_limits);
+        number(length_values.size());
+        for (const auto& [key,length]:length_values) fields(key,length);
         number(aliases.size());
         for (const auto& alias:aliases)
             fields(alias.name,alias.target,alias.spelling,alias.prefix,alias.span,alias.parameters);
@@ -286,12 +288,12 @@ class QueryKeyWriter {
     }
     void encode(const hir::Signature& sig,bool ignore_names) {
         const auto& [params,result,names,constructor,variant,owner,types,missing,constraints,receiver,owners,target,
-                     pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate,copy]=sig;
+                     pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate,copy,lengths]=sig;
         fields(params,result);
         if (ignore_names) number(0);
         else write(names);
         fields(constructor,variant,owner,types,missing,constraints,receiver,owners,target,
-               pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate,copy.has_value());
+               pre,post,fallible,modes,effects,domain,resource_marker,constant,field_reader,immediate,copy.has_value(),lengths);
         if (copy) fields(copy->destination,copy->source);
     }
 public:
