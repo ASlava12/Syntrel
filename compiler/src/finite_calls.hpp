@@ -19,13 +19,14 @@ inline FiniteCalls finite_calls(const auto& code) {
         Path path{};
         auto operator<=>(const Key&) const = default;
     };
-    // Visit only inline products. Arrays and sum payloads are opaque,
-    // and a callable's signature is not part of its stored value.
+    // Sum elements are payload tuples. The tag precedes the field index
+    // even when different variants share the same physical storage.
+    // Arrays remain opaque. Stop at a callable, before its signature.
     auto fields=[](const Type& type,auto visit) {
         Path path;
         auto walk=[&](auto& self,const Type& t)->void {
             if (t.is_callable()) visit(path);
-            else if (t.is_product()) {
+            else if (t.is_product() || t.is_sum()) {
                 for (std::size_t i=0;i<t.elements.size();++i) {
                     path.push_back(i);
                     self(self,t.elements[i]);
@@ -70,6 +71,18 @@ inline FiniteCalls finite_calls(const auto& code) {
                 } else if (inst.op==Op::CallIndirect) {
                     indirect.emplace_back(Key{f->name,inst.operands.front()},&inst);
                 }
+                if (inst.op==Op::MakeVariant) {
+                    // Only the active payload supplies values. An absent
+                    // variant (e.g. None) is not an unknown producer.
+                    const auto tag=*inst.index;
+                    fields(inst.result.type.elements.at(tag),[&](const Path& path) {
+                        auto arg=inst.operands.at(path.front());
+                        Key dest{f->name,inst.result.id,{tag}};
+                        dest.path.insert(dest.path.end(),path.begin(),path.end());
+                        flow[{f->name,arg,Path(path.begin()+1,path.end())}].users.push_back(dest);
+                    });
+                    continue;
+                }
                 fields(inst.result.type,[&](const Path& path) {
                     Key dest{f->name,inst.result.id,path};
                     if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
@@ -82,8 +95,10 @@ inline FiniteCalls finite_calls(const auto& code) {
                         flow[{inst.callee,result,path}].users.push_back(dest);
                     else if (inst.op==Op::CallIndirect)
                         flow[{f->name,inst.operands.front()}].factory_results.push_back(dest);
-                    else if (inst.op==Op::Project) {
-                        Path source{*inst.index};
+                    else if (inst.op==Op::Project || inst.op==Op::VariantProject) {
+                        Path source;
+                        if (inst.op==Op::VariantProject) source.push_back(*inst.variant);
+                        source.push_back(*inst.index);
                         source.insert(source.end(),path.begin(),path.end());
                         flow[{f->name,inst.operands.front(),source}].users.push_back(dest);
                     } else if (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::ReplaceField) {

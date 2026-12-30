@@ -363,6 +363,49 @@ function ref_dynamic(n: UInt[64]) -> UInt[64]:
     path.write_text(mixed)
     unsupported("boot", b"unknown indirect call target in apply")
 
+    # Tag and payload field are independent parts of a callback path.
+    dispatch = (build_elf.SRC / "dispatch.lsyn").read_text()
+    result = dispatch[:dispatch.index("enum Dispatch")] + """function choose(x: UInt[64]) -> Result[(UInt[64]) -> UInt[64] effects [], (UInt[64]) -> UInt[64] effects []]:
+    if x == 0:
+        return Ok(dec)
+    return Err(inc)
+
+function boot(x: UInt[64]) -> UInt[64]:
+    match choose(x & 1):
+        case Ok(f):
+            return f(x >> 12) + 1
+        case Err(g):
+            return g(x >> 12) + 1
+"""
+
+    def check_variants(source, args):
+        path.write_text(source)
+        functions = graph("boot")
+        budget = automatic("boot", functions)
+        sites = sorted((offset, tuple(functions[i][0] for i in site))
+                       for _, offset, _, calls in functions[0][1].values() for site in calls)
+        assert [names for _, names in sites] == [("choose",), ("dec",), ("inc",)], sites
+        for mode in ("run", "jit"):
+            for arg in args:
+                out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "boot", str(arg)], timeout=10)
+                assert int(out) == 83
+
+    check_variants(dispatch, (0x53000, 0x51001, 0x53002, 0x53003))
+    check_variants(result, (0x53000, 0x51001))
+    indirect_dispatch = dispatch.replace("    match choose(x & 3):", """    val factory: (UInt[64]) -> Option[Dispatch] effects [] = choose
+    match factory(x & 3):""")
+    check_variants(indirect_dispatch, (0x53000, 0x51001))
+    # An opaque fallback leaves the primary field known. An opaque
+    # alternative for the same tag and field must poison its entire set.
+    opaque = dispatch.replace("        return Some(Dispatch.Ready(dec, inc))", """        val g: (UInt[64]) -> UInt[64] effects [] = inc
+        val items = array.fill(g, 2)
+        return Some(Dispatch.Ready(dec, items[0]))""")
+    check_variants(opaque, (0x53000, 0x51001))
+    path.write_text(opaque.replace("        return Some(Dispatch.Ready(dec, items[0]))", """        if x == 0:
+            return Some(Dispatch.Ready(dec, inc))
+        return Some(Dispatch.Ready(items[0], inc))""").replace("if x == 0:", "if x < 2:", 1))
+    unsupported("boot", b"unknown indirect call target in boot")
+
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.
     path.write_text("""function inc(x: Int) -> Int:

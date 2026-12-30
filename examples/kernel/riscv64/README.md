@@ -2919,3 +2919,36 @@ syntrel emit-object "$src" boot handlers.o riscv64-virt --stack-guard --report
 Оба запуска возвращают 83. В этой сборке верхняя граница составляет
 38 шагов при глубине 4. Для объекта RV64 требуется 1008 байт стека
 с учётом защитных кадров.
+
+### Обработчики в вариантах (ADR 1158)
+
+В [dispatch.lsyn](dispatch.lsyn) функция `choose` возвращает
+`Option[Dispatch]`. Младшие два бита аргумента определяют вариант.
+В `Ready` вызывается первый обработчик, а запасной пропускается.
+В `Retry` вызывается единственный обработчик этого варианта.
+
+```sh
+src=examples/kernel/riscv64/dispatch.lsyn
+syntrel step-bound "$src" boot
+syntrel step-graph "$src" boot
+syntrel run --steps 40 "$src" boot 339968
+syntrel jit --steps 40 "$src" boot 331777
+syntrel run --steps 40 "$src" boot 339970
+syntrel jit --steps 40 "$src" boot 339971
+syntrel emit-object "$src" boot dispatch.o riscv64-virt --stack-guard --report
+```
+
+В этой сборке все четыре запуска возвращают 83. Минимальный бюджет
+совпадает у интерпретатора и JIT.
+
+| Аргумент | Вариант | Вызов | Шаги |
+|---|---|---|---:|
+| 339968 | `Some(Ready)` | `dec` | 34 |
+| 331777 | `Some(Retry)` | `inc` | 31 |
+| 339970 | `Some(Disabled)` | нет | 29 |
+| 339971 | `None` | нет | 24 |
+
+Верхняя граница равна 40 шагам при глубине 2. Расчёт складывает
+самый длинный путь в `choose` и самый дорогой путь в `boot`, хотя
+они соответствуют разным вариантам. Для объекта RV64 с защитой стека
+требуется 848 байт с учётом защитных кадров.

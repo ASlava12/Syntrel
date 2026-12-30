@@ -424,10 +424,13 @@ function boot(x: UInt[64]) -> UInt[64]:
     return apply(choose(x), x >> 12) + 1
 """
     callback.write_text(factory)
-    for source in (callback, src / "callbacks.lsyn", src / "handlers.lsyn"):
+    for source in (callback, src / "callbacks.lsyn", src / "handlers.lsyn", src / "dispatch.lsyn"):
         frame, reserve = emit(source, "boot", page)
         assert frame >= 256 and reserve >= 3 * frame
-        for argument, status in [(0x53000, 0), (0x51001, 0), (0, 2)]:
+        cases = [(0x53000, 0), (0x51001, 0), (0, 2)]
+        if source.name == "dispatch.lsyn":
+            cases.extend([(0x53002, 0), (0x53003, 0)])  # Disabled and None
+        for argument, status in cases:
             assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {argument}"))
             link()
             execute(status, b"")

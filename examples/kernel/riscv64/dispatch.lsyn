@@ -1,0 +1,35 @@
+function inc(x: UInt[64]) -> UInt[64]:
+    return x + 1
+
+function dec(x: UInt[64]) -> UInt[64]:
+    var data = array.fill(x, 32)
+    data[x & 31] = x - 1
+    return data[x & 31]
+
+enum Dispatch:
+    Ready(handler: (UInt[64]) -> UInt[64] effects [], fallback: (UInt[64]) -> UInt[64] effects [])
+    Retry(handler: (UInt[64]) -> UInt[64] effects [])
+    Disabled
+
+function choose(x: UInt[64]) -> Option[Dispatch]:
+    if x == 0:
+        return Some(Dispatch.Ready(dec, inc))
+    if x == 1:
+        return Some(Dispatch.Retry(inc))
+    if x == 2:
+        return Some(Dispatch.Disabled)
+    return None
+
+function boot(x: UInt[64]) -> UInt[64]:
+    val n = x >> 12
+    match choose(x & 3):
+        case Some(action):
+            match action:
+                case Dispatch.Ready(f, _):
+                    return f(n) + 1
+                case Dispatch.Retry(g):
+                    return g(n) + 1
+                case Dispatch.Disabled:
+                    return n
+        case None:
+            return n
