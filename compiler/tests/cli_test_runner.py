@@ -133,6 +133,25 @@ function later():
     assert "E_LIMIT" in failed.stderr and "E_ASSERT" in failed.stderr and "example failure" in failed.stderr, failed
     assert "PASS cases.lsyn later" in failed.stdout and "1 passed, 2 failed" in failed.stdout, failed
 
+    # Each file has its own compiler and test budgets. Completion order must
+    # not affect discovery, diagnostics, deduplication or aggregate status.
+    roots = ["cases.lsyn", "suite.lsyn", "loops.lsyn", "helpers.lsyn", "./suite.lsyn"]
+    for engine in ([], ["--jit"], ["--both"], ["--aot"]):
+        base = [cli, "test", *engine, "--trace", "--steps", "100"]
+        def report(*options):
+            result = subprocess.run([*base, *options, *roots], cwd=root, capture_output=True, timeout=30)
+            assert result.returncode == 1, result
+            assert b"3 passed, 3 failed, 1 invalid files" in result.stdout, result
+            assert b"ERROR loops.lsyn" in result.stderr and b"FAIL cases.lsyn bad" in result.stderr, result
+            return result.stdout, result.stderr
+        serial = report()
+        assert report("--jobs", "3") == serial
+        assert report("--jobs", "1") == serial
+    for options in (["--jobs"], ["--jobs", "0"], ["--jobs", "65"], ["--jobs", "-2"],
+                    ["--jobs", "2x"], ["--jobs", "1", "--jobs", "2"]):
+        result = subprocess.run([cli, "test", *options], cwd=root, capture_output=True, timeout=10)
+        assert result.returncode != 0 and b"E_ARGUMENT" in result.stderr and b"--jobs" in result.stderr, result
+
     # Each deadline includes process startup. Leave headroom for the two
     # finite tests under parallel builds, and identify the exact timeout.
     timeout = subprocess.run([cli, "test", "--aot", "--wall-ms", "1500", "--steps", "1000000000000",

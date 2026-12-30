@@ -35,6 +35,8 @@
 #include <llvm/Config/llvm-config.h>
 #include <algorithm>
 #include <charconv>
+#include <atomic>
+#include <thread>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -50,10 +52,10 @@
 
 namespace {
 using namespace lang;
-void location(const Span& s,std::string_view path,std::string_view source,std::string_view label) {
+void location(const Span& s,std::string_view path,std::string_view source,std::string_view label,std::ostream& out=std::cerr) {
     if (s.file.empty()) return;
     if (s.file!=path || s.begin>source.size()) {
-        std::cerr<<"  "<<label<<": "<<s.file<<":"<<s.begin<<"\n";
+        out<<"  "<<label<<": "<<s.file<<":"<<s.begin<<"\n";
         return;
     }
     auto pos=static_cast<std::size_t>(s.begin);
@@ -61,7 +63,7 @@ void location(const Span& s,std::string_view path,std::string_view source,std::s
     for (std::size_t i=0;i<pos;++i) if (source[i]=='\n') { ++line; first=i+1; }
     auto end=source.find_first_of("\r\n",first);
     if (end==std::string_view::npos) end=source.size();
-    std::cerr<<"  "<<label<<": "<<s.file<<":"<<line<<":"<<(pos-first+1)<<"\n";
+    out<<"  "<<label<<": "<<s.file<<":"<<line<<":"<<(pos-first+1)<<"\n";
     // Locations remain byte offsets for editor and AOT compatibility.
     // Render the underline in terminal columns, even for malformed input.
     auto shown_first=pos>first+80?pos-80:first;
@@ -87,19 +89,19 @@ void location(const Span& s,std::string_view path,std::string_view source,std::s
         else if (offset<s.end) marked+=width;
         offset+=n;
     }
-    std::cerr<<"   | "<<snippet<<(offset<end?"...":"")<<"\n   | "<<std::string(indent,' ')
+    out<<"   | "<<snippet<<(offset<end?"...":"")<<"\n   | "<<std::string(indent,' ')
              <<std::string(std::max<std::size_t>(1,marked),'^')<<"\n";
 }
 // Keep the portable diagnostic message stable for embedders. Only the CLI
 // appends details that depend on values available in this execution engine.
-void show_error_heading(const Diagnostic& error) {
-    std::cerr<<"error["<<error.code<<"]: "<<error.what();
+void show_error_heading(const Diagnostic& error,std::ostream& out=std::cerr) {
+    out<<"error["<<error.code<<"]: "<<error.what();
     for (const auto& note:error.related)
-        if (note.kind==RelatedSpan::Kind::RuntimeDetail) std::cerr<<note.label;
-    std::cerr<<'\n';
+        if (note.kind==RelatedSpan::Kind::RuntimeDetail) out<<note.label;
+    out<<'\n';
 }
 template<class Show>
-void show_related(const Diagnostic& error,bool trace,Show show) {
+void show_related(const Diagnostic& error,bool trace,Show show,std::ostream& out=std::cerr) {
     using Kind=RelatedSpan::Kind;
     const auto& notes=error.related;
     for (std::size_t i=0;i<notes.size();) {
@@ -115,7 +117,7 @@ void show_related(const Diagnostic& error,bool trace,Show show) {
         if (note.kind==Kind::PatternCoverage) {
             const auto limit=std::min(end,i+3);
             for (;i<limit;++i) show(notes[i].span,notes[i].label);
-            if (i<end) std::cerr<<"  ... "<<end-i<<" more covering pattern"<<(end-i==1?"":"s")
+            if (i<end) out<<"  ... "<<end-i<<" more covering pattern"<<(end-i==1?"":"s")
                                 <<" (use --trace for details)\n";
             i=end;
             continue;
@@ -135,20 +137,20 @@ void show_related(const Diagnostic& error,bool trace,Show show) {
             i=next;
         }
         if (i<last || collapsed)
-            std::cerr<<"  ... more "<<(calls?"calls":"dependencies")<<" (use --trace for details)\n";
+            out<<"  ... more "<<(calls?"calls":"dependencies")<<" (use --trace for details)\n";
         if (!calls) show(notes[last].span,notes[last].label);
         i=end;
     }
 }
-void show_project_diagnostic(const Diagnostic& error,const SourceProject& project,bool trace) {
-    show_error_heading(error);
+void show_project_diagnostic(const Diagnostic& error,const SourceProject& project,bool trace,std::ostream& out=std::cerr) {
+    show_error_heading(error,out);
     auto show=[&](const Span& span,std::string_view label) {
         auto file=project.sources().find(span.file);
-        if (file!=project.sources().end()) location(span,file->first,file->second,label);
-        else location(span,{}, {},label);
+        if (file!=project.sources().end()) location(span,file->first,file->second,label,out);
+        else location(span,{}, {},label,out);
     };
     show(error.span,"here");
-    show_related(error,trace,show);
+    show_related(error,trace,show,out);
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project,std::optional<std::size_t> budget,
                     std::optional<std::size_t> elements,bool reserve,std::optional<std::size_t> blob_limit,bool reserve_blobs,
@@ -2282,9 +2284,12 @@ std::vector<std::string> test_sources(std::span<char*> inputs,const PackageGraph
     return paths;
 }
 
-int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimits limits,TestMode mode) {
-    std::size_t passed=0,failed=0,invalid=0;
-    for (const auto& path:test_sources(files,packages)) {
+int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimits limits,TestMode mode,
+              std::size_t jobs) {
+    struct Counts { std::size_t passed=0,failed=0,invalid=0; };
+    const auto paths=test_sources(files,packages);
+    auto run_file=[&](const std::string& path,Counts& counts,std::ostream& out,std::ostream& errors) {
+        auto& [passed,failed,invalid]=counts;
         SourceProject project;
         try {
             const auto frontend_limits=frontend::local_input;
@@ -2313,22 +2318,60 @@ int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimit
                             throw Diagnostic("E_TEST","test requires I/O; tests run without external access",fn.span);
                         if (auto failure=native(index++);!failure.empty()) {
                             ++failed;
-                            std::cerr<<"FAIL "<<path<<" "<<name<<'\n'<<failure;
+                            errors<<"FAIL "<<path<<" "<<name<<'\n'<<failure;
                             continue;
                         }
                     } else run_test(project,module,name,limits,mode);
                     ++passed;
-                    std::cout<<"PASS "<<path<<" "<<name<<'\n';
+                    out<<"PASS "<<path<<" "<<name<<'\n';
                 } catch (const Diagnostic& d) {
                     ++failed;
-                    std::cerr<<"FAIL "<<path<<" "<<name<<'\n';
-                    show_project_diagnostic(d,project,limits.trace_calls);
+                    errors<<"FAIL "<<path<<" "<<name<<'\n';
+                    show_project_diagnostic(d,project,limits.trace_calls,errors);
                 }
             }
         } catch (const Diagnostic& d) {
             ++invalid;
-            std::cerr<<"ERROR "<<path<<'\n';
-            show_project_diagnostic(d,project,limits.trace_calls);
+            errors<<"ERROR "<<path<<'\n';
+            show_project_diagnostic(d,project,limits.trace_calls,errors);
+        }
+    };
+    Counts total;
+    auto& [passed,failed,invalid]=total;
+    jobs=std::min(jobs,paths.size());
+    if (jobs<=1) {
+        for (const auto& path:paths) run_file(path,total,std::cout,std::cerr);
+    } else {
+        // Each root owns its frontend, execution state and output. Only the
+        // immutable package graph is shared. Publish in discovery order.
+        struct Result {
+            Counts counts;
+            std::ostringstream out,errors;
+            std::exception_ptr exception;
+        };
+        std::vector<Result> results(paths.size());
+        std::atomic<std::size_t> next{};
+        auto worker=[&] {
+            for (;;) {
+                const auto index=next.fetch_add(1,std::memory_order_relaxed);
+                if (index>=paths.size()) break;
+                auto& result=results[index];
+                try { run_file(paths[index],result.counts,result.out,result.errors); }
+                catch (...) { result.exception=std::current_exception(); }
+            }
+        };
+        {
+            std::vector<std::jthread> workers;
+            for (std::size_t i=1;i<jobs;++i) workers.emplace_back(worker);
+            worker();
+        }
+        for (const auto& result:results) {
+            if (result.exception) std::rethrow_exception(result.exception);
+            passed+=result.counts.passed;
+            failed+=result.counts.failed;
+            invalid+=result.counts.invalid;
+            std::cout<<result.out.view();
+            std::cerr<<result.errors.view();
         }
     }
     std::cout<<passed<<" passed, "<<failed<<" failed, "<<invalid<<" invalid files\n";
@@ -2809,7 +2852,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  Source commands accept --package <manifest> [--locked] immediately after the command (except check-api)\n"
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
-             <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
+             <<"  syntrel test [--jobs N] [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
              <<"  syntrel check [--data-cost [--list-work-bytes N] [--list-elements N] [--blob-bytes N]] [--trace] [file|directory]\n"
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
@@ -3098,6 +3141,7 @@ int main(int argc,char** argv) {
         std::optional<NativeOptimization> optimization;
         bool session=false;
         auto test_mode=TestMode::Interpret;
+        std::size_t test_jobs=0;
         std::optional<std::size_t> cache_budget;
         if (emit_process || command=="prove" || command=="test" || command=="check" || command=="start" || command=="start-jit" || command=="run" || command=="jit" || command=="build") {
             // Consume only driver options before the source. Everything
@@ -3147,6 +3191,12 @@ int main(int argc,char** argv) {
                     if (test_mode!=TestMode::Interpret)
                         throw Diagnostic("E_ARGUMENT","select at most one of --jit, --both and --aot");
                     test_mode=option=="--jit"?TestMode::Jit:option=="--both"?TestMode::Both:TestMode::Aot;
+                } else if (command=="test" && option=="--jobs") {
+                    if (test_jobs || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --jobs N");
+                    std::string_view text=argv[++first];
+                    const auto [end,error]=std::from_chars(text.data(),text.data()+text.size(),test_jobs);
+                    if (error!=std::errc{} || end!=text.data()+text.size() || !test_jobs || test_jobs>64)
+                        throw Diagnostic("E_ARGUMENT","--jobs must be an integer from 1 to 64");
                 } else if (command=="test" && option=="--wall-ms") {
                     if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
                     execution.wall_ms=wall_limit(argv[++first]);
@@ -3205,7 +3255,7 @@ int main(int argc,char** argv) {
         if (command=="test" && execution.wall_ms && test_mode!=TestMode::Aot)
             throw Diagnostic("E_ARGUMENT","test --wall-ms requires --aot");
         if (command=="test")
-            return run_tests({argv+2,static_cast<std::size_t>(argc-2)},packages?&*packages:nullptr,execution,test_mode);
+            return run_tests({argv+2,static_cast<std::size_t>(argc-2)},packages?&*packages:nullptr,execution,test_mode,test_jobs?test_jobs:1);
         bool specialize=false;
         if (command=="build-bundle" || command=="build-component") {
             int first=2;
