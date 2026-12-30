@@ -3247,6 +3247,82 @@ function replaced(n: Int) -> Int:
     check(!limited.at(&m.function("both")-m.get().functions.data()),
         "exhausted replay budget does not justify a cached effect");
 
+    auto variants=compile(R"LANG(type Handler = (Int) -> Int effects [identity, io]
+distinct type Action = Handler
+struct Pair:
+    left: Action
+    right: Action
+enum Choice:
+    Skip
+    Single(f: Handler)
+    Double(f: Handler, g: Handler)
+function fresh(n: Int) -> Int:
+    return Shared(n).get()
+function write(n: Int) -> Int:
+    ignore stdout.write_line("call")
+    return n
+function selected(n: Int) -> Int:
+    val choice: Option[Choice] = Some(Choice.Double(write, fresh))
+    match choice:
+        case Some(c):
+            match c:
+                case Choice.Skip:
+                    return n
+                case Choice.Single(f):
+                    return f(n)
+                case Choice.Double(_, g):
+                    return g(n)
+        case None:
+            return n
+function failed(n: Int) -> Int:
+    val r: Result[Handler, Handler] = Err(write)
+    match r:
+        case Ok(_):
+            return n
+        case Err(f):
+            return f(n)
+function created(n: Int) -> Int:
+    match Action.try_create(write):
+        case Ok(action):
+            match Pair.try_create(Action(fresh), action):
+                case Ok(pair):
+                    val g = pair.right as Handler
+                    return g(n)
+                case Err(_):
+                    return n
+        case Err(_):
+            return n
+function read(n: Int) -> Int:
+    val rows = Array((write, fresh), (write, fresh))
+    match rows.get(n):
+        case Some(pair):
+            return pair[1](n)
+        case None:
+            return n
+function joined(n: Int) -> Int:
+    var item = Choice.Single(fresh)
+    var i = n
+    while i > 0:
+        item = Choice.Double(fresh, write)
+        i -= 1
+    match item:
+        case Choice.Skip:
+            return n
+        case Choice.Single(f):
+            return f(n)
+        case Choice.Double(_, g):
+            return g(n)
+)LANG");
+    auto bounds=detail::grounded_effects(variants.get(),2048);
+    auto lower=[&](std::string_view name) {
+        return bounds.at(&variants.function(name)-variants.get().functions.data());
+    };
+    check(lower("selected")==effect_identity,"nested Some selects the active variant and field");
+    check(lower("joined")==(effect_identity|effect_io),"loop carries both active variant paths");
+    check(lower("failed")==effect_io,"Err carries its own callback");
+    check(lower("created")==effect_io,"try_create follows Ok through product and distinct wrappers");
+    check(lower("read")==effect_identity,"get preserves the projected path under Some");
+
     std::string source=R"LANG(struct Box[T]:
     value: T
 function leaf(n: Int) -> Int:

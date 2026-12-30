@@ -1753,7 +1753,20 @@ function other() -> Int:
 
     // The unused sibling still creates an identity after leaf becomes
     // pure. It must not justify retaining the selected field's old bit.
-    auto boxed=frontend::parse(R"LANG(struct Box[T]:
+    auto check_projection=[&](auto boxed) {
+        CompilerSession fields;
+        auto first=fields.compile(boxed);
+        check(first.module.function("a").inferred_effects==effect_identity,"initial nested callback bound");
+        boxed.functions.front().body=edited.functions.front().body;
+        auto kept=fields.compile(boxed);
+        check(kept.report.hits==3 && kept.report.misses==1 && kept.module.get()==hir::compile(boxed).get(),
+            "only leaf is retyped when the projected callback keeps its permission");
+        boxed.functions.front().body=frontend::parse("function leaf(n: Int) -> Int:\n    return n\n","pure.lsyn").functions.front().body;
+        auto dropped=fields.compile(boxed);
+        check(!dropped.module.function("a").inferred_effects && !dropped.module.function("b").inferred_effects &&
+            dropped.module.get()==hir::compile(boxed).get(),"sibling callback cannot support a stale permission");
+    };
+    check_projection(frontend::parse(R"LANG(struct Box[T]:
     value: T
 function leaf(n: Int) -> Int:
     return Shared(n).get()
@@ -1768,18 +1781,30 @@ function a(n: Int) -> Int:
 function b(n: Int) -> Int:
     val handlers = (other, a)
     return handlers[1](n)
-)LANG","fields.lsyn");
-    CompilerSession fields;
-    auto first=fields.compile(boxed);
-    check(first.module.function("a").inferred_effects==effect_identity,"initial nested callback bound");
-    boxed.functions.front().body=edited.functions.front().body;
-    auto kept=fields.compile(boxed);
-    check(kept.report.hits==3 && kept.report.misses==1 && kept.module.get()==hir::compile(boxed).get(),
-        "only leaf is retyped when the projected callback keeps its permission");
-    boxed.functions.front().body=frontend::parse("function leaf(n: Int) -> Int:\n    return n\n","pure.lsyn").functions.front().body;
-    auto dropped=fields.compile(boxed);
-    check(!dropped.module.function("a").inferred_effects && !dropped.module.function("b").inferred_effects &&
-        dropped.module.get()==hir::compile(boxed).get(),"sibling callback cannot support a stale permission");
+)LANG","fields.lsyn"));
+    check_projection(frontend::parse(R"LANG(enum Route[L, R]:
+    Empty
+    Ready(f: L, g: R)
+function leaf(n: Int) -> Int:
+    return Shared(n).get()
+function other(n: Int) -> Int:
+    return Shared(n).get()
+function a(n: Int) -> Int:
+    if n == 0:
+        return leaf(n)
+    val rows = Array((other, b), (other, b))
+    match rows.get(0):
+        case Some(pair):
+            return pair[1](n - 1)
+        case None:
+            return n
+function b(n: Int) -> Int:
+    match Route.Ready(other, a):
+        case Route.Ready(_, f):
+            return f(n)
+        case Route.Empty:
+            return n
+)LANG","variants.lsyn"));
 }
 
 void callable_queries() {

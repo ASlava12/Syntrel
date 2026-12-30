@@ -49,6 +49,7 @@ public:
         case Op::ArrayFill: case Op::Array: case Op::List:
         case Op::Project: case Op::Tuple: case Op::Product: case Op::ReplaceField:
         case Op::WrapDistinct: case Op::UnwrapDistinct:
+        case Op::VariantProject: case Op::MakeVariant: case Op::TryConstruct: case Op::GetIndex:
             if (inst.result.type.contains_callable())
                 producers.emplace(inst.result.id,&inst);
             break;
@@ -56,19 +57,43 @@ public:
         }
     }
 
-    void visit(auto call,auto tick) {
+    void visit(const Function& function,auto call,auto tick) {
+        if (pending.empty()) return;
+        // Pattern tests forward the subject to successor block parameters.
+        // Preserve the projection across joins and loop backedges.
+        std::unordered_map<Reg,std::vector<Reg>> incoming;
+        for (const auto& block:function.blocks) for (const auto& edge:block.exit.edges) {
+            const auto& params=function.blocks[edge.target].parameters;
+            for (std::size_t i=0;i<params.size();++i)
+                if (params[i].type.contains_callable())
+                    incoming[params[i].id].push_back(edge.arguments.at(i));
+        }
         // Intern projection stacks: a table can fan out without copying
         // its field path, and two reads of one register may select
         // different siblings. Zero denotes the empty stack.
         using Field=std::pair<std::size_t,std::uint32_t>;
         std::map<Field,std::size_t> paths;
         std::vector<Field> fields;
+        auto push=[&](std::size_t path,std::uint32_t slot) {
+            Field field{path,slot};
+            auto [it,inserted]=paths.emplace(field,fields.size()+1);
+            if (inserted) fields.push_back(field);
+            return it->second;
+        };
         std::set<std::pair<Reg,std::size_t>> visited;
         while (!pending.empty()) {
             auto [reg,site,path]=pending.back();
             pending.pop_back();
             auto entry=producers.find(reg);
-            if (entry==producers.end()) continue;
+            if (entry==producers.end()) {
+                auto args=incoming.find(reg);
+                if (args==incoming.end() || !visited.emplace(reg,path).second) continue;
+                for (auto operand:args->second) {
+                    if (!tick(*site)) return;
+                    pending.push_back({operand,site,path});
+                }
+                continue;
+            }
             const auto& inst=*entry->second;
             if (!path) producers.erase(entry);
             else if (!visited.emplace(reg,path).second) continue;
@@ -84,14 +109,35 @@ public:
                 // A constant index still calls through the common element
                 // contract, which must cover every explicit operand.
                 for (auto operand:inst.operands) if (!follow(operand,path)) return;
-            } else if (inst.op==Op::Project || inst.op==Op::UnwrapDistinct) {
-                Field field{path,inst.op==Op::Project?inst.index.value():0};
-                auto [it,inserted]=paths.emplace(field,fields.size()+1);
-                if (inserted) fields.push_back(field);
-                if (!follow(inst.operands.at(0),it->second)) return;
+            } else if (inst.op==Op::Project || inst.op==Op::UnwrapDistinct || inst.op==Op::VariantProject) {
+                auto next=push(path,inst.op==Op::UnwrapDistinct?0:inst.index.value());
+                if (inst.op==Op::VariantProject) next=push(next,inst.variant.value());
+                if (!follow(inst.operands.at(0),next)) return;
             } else if (path) {
+                if (inst.op==Op::MakeVariant || inst.op==Op::TryConstruct || inst.op==Op::GetIndex) {
+                    // A payload field is meaningful only under its own tag.
+                    // get and try_create synthesize Some(value) and Ok(value).
+                    auto [payload,tag]=fields[path-1];
+                    const auto active=inst.op==Op::MakeVariant?inst.index.value():
+                                      inst.op==Op::GetIndex?1u:0u;
+                    if (!payload || tag!=active) continue;
+                    auto [tail,index]=fields[payload-1];
+                    if (inst.op==Op::MakeVariant) {
+                        if (!follow(inst.operands.at(index),tail)) return;
+                        continue;
+                    }
+                    if (index!=0) continue;
+                    if (inst.op==Op::GetIndex) {
+                        if (!follow(inst.operands.at(0),tail)) return;
+                        continue;
+                    }
+                    // The successful value is itself a product or distinct type.
+                    if (!tail) continue;
+                    path=tail;
+                }
                 auto [rest,slot]=fields[path-1];
-                if (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::WrapDistinct) {
+                if (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::WrapDistinct ||
+                    inst.op==Op::TryConstruct) {
                     if (!follow(inst.operands.at(slot),rest)) return;
                 } else if (inst.op==Op::ReplaceField) {
                     const bool updated=slot==inst.index.value();
@@ -149,7 +195,7 @@ std::vector<EffectMask> detail::grounded_effects(const Module& module,std::size_
         }
         // An incomplete lower bound is safe: the session rechecks any
         // permission without a witness. Never expand paths indefinitely.
-        if (remaining) invoked.visit([&](const auto& name,const Span&){call(name);},[&](const Span&) {
+        if (remaining) invoked.visit(functions[i],[&](const auto& name,const Span&){call(name);},[&](const Span&) {
             if (!remaining) return false;
             --remaining;
             return true;
@@ -251,7 +297,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
                 }
             }
         }
-        if (refining) invoked.visit([&](const auto& name,const Span& site) {
+        if (refining) invoked.visit(f,[&](const auto& name,const Span& site) {
             auto target=find(name,site);
             if (!functions[target].effect_upper) nodes[target].callers.push_back({i,&site});
         },[&](const Span& site){tick(site);return true;});

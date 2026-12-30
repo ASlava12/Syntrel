@@ -32,15 +32,28 @@ def check_rows(cli, rows, repeats, count, stderr=""):
     return rows[-1]
 
 
-def cycle_sources(count, fields):
+def cycle_sources(count, fields, variants):
     handlers = count - 1
     bodies = ["struct Box[T]:\n    value: T\n"] if fields else []
+    if variants:
+        bodies.append("enum Route[T]:\n    Empty\n    Ready(handler: T)\n")
     for i in range(handlers):
         name = f"handler{(i + 1) % handlers}"
         bodies.append(f"function handler{i}(n: Int) -> Int:\n")
         if not i:
             bodies.append("    if n == 0:\n        return leaf(n)\n")
-        if fields:
+        if variants:
+            bodies.append(f"    val item = Route.Ready({name})\n"
+                          "    match Array(item, item).get(0):\n"
+                          "        case Some(route):\n"
+                          "            match route:\n"
+                          "                case Route.Ready(f):\n"
+                          "                    return f(n - 1)\n"
+                          "                case Route.Empty:\n"
+                          "                    return n\n"
+                          "        case None:\n"
+                          "            return n\n")
+        elif fields:
             bodies.append(f"    val pair = Box((n, {name}))\n"
                           "    val rows = Array(pair, pair)\n"
                           "    val next = rows[0].value[1]\n"
@@ -51,13 +64,13 @@ def cycle_sources(count, fields):
             "".join(bodies) for n in (1, 2)]
 
 
-def measure_cold_cycle(cli, source, repeats, count, *, fields=False):
-    source.write_text(cycle_sources(count, fields)[0])
+def measure_cold_cycle(cli, source, repeats, count, *, fields=False, variants=False):
+    source.write_text(cycle_sources(count, fields, variants)[0])
     return measure(cli, source, repeats, count, cold=True)
 
 
-def measure_cycle(cli, source, repeats, count, *, fields=False):
-    versions = cycle_sources(count, fields)
+def measure_cycle(cli, source, repeats, count, *, fields=False, variants=False):
+    versions = cycle_sources(count, fields, variants)
     source.write_text(versions[0])
     rows = []
     start = time.monotonic()
@@ -96,7 +109,10 @@ def main():
                       help="edit a leaf called by a recursive ring of handlers")
     mode.add_argument("--cold-cycle", action="store_true",
                       help="check the recursive ring repeatedly with the session cache disabled")
-    parser.add_argument("--fields", action="store_true",
+    shape = parser.add_mutually_exclusive_group()
+    shape.add_argument("--variants", action="store_true",
+                       help="unwrap each recursive callback through Option and a generic enum")
+    shape.add_argument("--fields", action="store_true",
                         help="read each recursive callback from a tuple in a generic struct")
     parser.add_argument("--handlers", type=int, default=100)
     parser.add_argument("--repeats", type=int, default=100)
@@ -106,9 +122,9 @@ def main():
         parser.error("handlers, repeats and rounds must be positive")
     run = measure
     if args.cycle_edits or args.cold_cycle:
-        run = partial(measure_cycle if args.cycle_edits else measure_cold_cycle, fields=args.fields)
-    elif args.fields:
-        parser.error("--fields requires --cycle-edits or --cold-cycle")
+        run = partial(measure_cycle if args.cycle_edits else measure_cold_cycle, fields=args.fields, variants=args.variants)
+    elif args.fields or args.variants:
+        parser.error("--fields or --variants requires --cycle-edits or --cold-cycle")
     commands = {"current": args.cli}
     if args.baseline:
         commands = {"baseline": args.baseline, **commands}
@@ -135,6 +151,8 @@ def main():
         report["cold_cycle"] = True
     if args.fields:
         report["fields"] = True
+    if args.variants:
+        report["variants"] = True
     for key, times in samples.items():
         _, reused, checked, cache_bytes = observations[key]
         report[key] = dict(reused=reused, checked=checked, cache_bytes=cache_bytes,
