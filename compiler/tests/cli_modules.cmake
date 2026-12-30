@@ -230,6 +230,15 @@ execute_process(COMMAND "${CLI}" check "${root}" RESULT_VARIABLE status ERROR_VA
 if(NOT status STREQUAL "1" OR NOT error MATCHES "E_VISIBILITY.*entries" OR error MATCHES "Entry")
     fail("private projection exposed a type or passed checking: ${error}")
 endif()
+file(WRITE "${root}" [=[import math.numbers
+function forbidden() -> numbers.Counter:
+    val create = x => numbers.Counter(entries = x)
+    return create([])
+]=])
+execute_process(COMMAND "${CLI}" check "${root}" RESULT_VARIABLE status ERROR_VARIABLE error)
+if(NOT status STREQUAL "1" OR NOT error MATCHES "E_VISIBILITY.*entries" OR error MATCHES "Entry")
+    fail("private constructor input exposed a type or passed checking: ${error}")
+endif()
 foreach(code "val x = numbers.create(1).entries"
              "var c = numbers.create(1)\nc.entries = []"
              "val x = numbers.Counter([], 2)"

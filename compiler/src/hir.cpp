@@ -6171,6 +6171,7 @@ private:
         CaptureSlots slots;
     };
     FutureCaptures* future_captures_{};
+    const Type* local_lambda_result_{};
     Expression resolve_lambda(const Expr& input,std::size_t nesting,const Type* expected,
                               std::optional<Expression> immediate={},LambdaUse use=LambdaUse::Ordinary,
                               std::optional<GenericAlias> forwarded={}) {
@@ -6184,7 +6185,7 @@ private:
         const bool contextual=!direct && expected;
         if (contextual && !expected->is_callable())
             fail("E_INFER","lambda needs an expected function type",span);
-        const auto* hint=contextual?&expected->callable_result():expected;
+        const auto* hint=contextual?&expected->callable_result():standalone?local_lambda_result_:expected;
         const bool infer_result=!hint || use==LambdaUse::PropagatedStage || (contextual && symbolic(*hint));
         if (!standalone && input.lambda_parameters.size()!=(contextual?expected->parameter_count():immediate?1:0))
             fail("E_ARGUMENT","lambda parameter count does not match expected type",span);
@@ -6354,7 +6355,7 @@ private:
                 if (const auto& type=input.lambda_parameters[i].annotation) callable.elements[i]=*type;
             if (infer_result) callable.elements.back()=std::move(result);
         }
-        if (infer_result) check_type(callable,limits_,span);
+        if (infer_result || standalone) check_type(callable,limits_,span);
         return {captures.empty()?ExprKind::FunctionRef:ExprKind::ClosureCreate,std::move(callable),std::move(captures),{},std::move(name),{},span};
     }
     Expression task_call(const Expr& job,std::size_t nesting) {
@@ -10800,8 +10801,9 @@ private:
         if (stmt.kind!=StmtKind::Val || stmt.annotation || stmt.pattern || stmt.name.empty() ||
             stmt.name=="_" || stmt.expressions.size()!=1) return false;
         const auto& init=stmt.expressions.front();
-        return init.kind==ExprKind::Lambda && std::any_of(init.lambda_parameters.begin(),init.lambda_parameters.end(),
-            [](const auto& p){return !p.annotation;});
+        return init.kind==ExprKind::Lambda && ((init.args.size()==1 && init.args.front().kind==ExprKind::Call) ||
+            std::any_of(init.lambda_parameters.begin(),init.lambda_parameters.end(),
+                [](const auto& p){return !p.annotation;}));
     }
     struct LambdaArgument {
         std::size_t position;
@@ -10823,6 +10825,29 @@ private:
             return &type.elements.front();
         return product_element(value,type,slot);
     }
+    // A constructor exposes only the inputs of this exact nominal type.
+    // Use normal argument ordering, default and access checks before a
+    // field can contribute evidence. Never evaluate an initializer here.
+    std::vector<const Type*> returned_fields(const Expr& call,const Type& result) {
+        if (!result.is_sum() && result.kind!=TypeKind::Struct && !result.is_distinct()) return {};
+        auto found=callable(visible_callee(call),&result,call.span);
+        if (found==signatures_.end() || !found->second.constructor || found->second.fallible_constructor)
+            return {};
+        const auto& sig=hint_signature(found->first,found->second,call.span);
+        if (sig.result.kind!=result.kind || sig.result.nominal!=result.nominal ||
+            (sig.variant && *sig.variant>=result.elements.size())) return {};
+        const auto& args=call.owner_specialization.empty()?call.specialization:call.owner_specialization;
+        if (!args.empty() && args.values()!=result.type_arguments) return {};
+        std::vector<std::size_t> positions;
+        if (!hint_positions(call,sig,positions)) return {};
+        const auto& fields=sig.variant?result.elements[*sig.variant].elements:result.elements;
+        std::vector<const Type*> types;
+        for (auto pos:positions) {
+            if (pos>=fields.size()) return {};
+            types.push_back(&fields[pos]);
+        }
+        return types;
+    }
     // Index only unchanged parameters in literal aggregates. Paths share
     // prefixes and belong to the declaration, including calls via aliases.
     struct ReturnedParameters {
@@ -10833,21 +10858,29 @@ private:
         std::vector<Step> steps;
         std::map<std::size_t,std::vector<std::size_t>> leaves;
 
-        void index(const Expr& lambda) {
+        bool constructor{};
+        template<class Visible>
+        void index(const Expr& lambda,Visible visible) {
             if (lambda.args.size()!=1) return;
             std::map<std::string_view,std::size_t> names;
             for (std::size_t i=0;i<lambda.lambda_parameters.size();++i) {
                 const auto& param=lambda.lambda_parameters[i];
-                if (!param.annotation && param.name!="_") names.emplace(param.name,i);
+                if (param.name!="_") names.emplace(param.name,i);
             }
             steps.push_back({&lambda.args.front(),0,0});
             for (std::size_t i=0;i<steps.size();++i) {
                 const auto& value=*steps[i].value;
                 if (value.kind==ExprKind::Name) {
-                    if (auto it=names.find(value.name);it!=names.end())
-                        leaves[it->second].push_back(i);
+                    if (auto it=names.find(value.name);it!=names.end() &&
+                        !lambda.lambda_parameters[it->second].annotation) leaves[it->second].push_back(i);
                 } else if (value.kind==ExprKind::Tuple || value.kind==ExprKind::Record ||
-                           value.kind==ExprKind::List || value.kind==ExprKind::Array) {
+                           value.kind==ExprKind::List || value.kind==ExprKind::Array ||
+                           value.kind==ExprKind::Call) {
+                    if (value.kind==ExprKind::Call) {
+                        auto root=value.name.substr(0,value.name.find('.'));
+                        if (names.contains(root) || !visible(value,root)) continue;
+                        constructor=true;
+                    }
                     for (std::size_t j=0;j<value.args.size();++j)
                         steps.push_back({&value.args[j],i,j});
                 }
@@ -10856,13 +10889,24 @@ private:
         // A whole call visits each shared prefix once. Borrow from the
         // result only during this traversal, before its substitution expires.
         template<class Accept>
-        void project_all(const Type& result,Accept accept) const {
+        bool project_all(Resolver& resolver,const Type& result,Accept accept) const {
+            bool matched=false;
+            std::vector<const Type*> fields;
             std::vector<const Type*> types(steps.size());
             types.front()=&result;
             for (std::size_t i=1;i<steps.size();++i) {
                 const auto& step=steps[i];
-                if (auto* parent=types[step.parent])
-                    types[i]=aggregate_element(*steps[step.parent].value,*parent,step.slot);
+                if (auto* parent=types[step.parent]) {
+                    const auto& value=*steps[step.parent].value;
+                    if (value.kind==ExprKind::Call) {
+                        // Siblings are contiguous and in source order.
+                        if (!step.slot) fields=resolver.returned_fields(value,*parent);
+                        if (step.slot<fields.size()) {
+                            matched=true;
+                            types[i]=fields[step.slot];
+                        }
+                    } else types[i]=aggregate_element(value,*parent,step.slot);
+                }
             }
             for (const auto& [slot,positions]:leaves) {
                 auto* first=types[positions.front()];
@@ -10870,9 +10914,10 @@ private:
                     return types[index] && *types[index]==*first;
                 })) accept(slot,*first);
             }
+            return matched;
         }
         // A nested consumer needs only the requested argument.
-        const Type* project(std::size_t slot,const Type* result) const {
+        const Type* project(Resolver& resolver,std::size_t slot,const Type* result) const {
             if (!result) return nullptr;
             const Type* agreed=nullptr;
             std::vector<std::size_t> path;
@@ -10882,7 +10927,12 @@ private:
                 while (!path.empty()) {
                     const auto& step=steps[path.back()];
                     path.pop_back();
-                    type=aggregate_element(*steps[step.parent].value,*type,step.slot);
+                    const auto& value=*steps[step.parent].value;
+                    if (value.kind==ExprKind::Call) {
+                        auto fields=resolver.returned_fields(value,*type);
+                        if (step.slot>=fields.size()) return nullptr;
+                        type=fields[step.slot];
+                    } else type=aggregate_element(value,*type,step.slot);
                     if (!type) return nullptr;
                 }
                 if (agreed && *agreed!=*type) return nullptr;
@@ -10924,6 +10974,7 @@ private:
         std::vector<std::pair<std::size_t,const Expr*>> producers;
         std::vector<CallbackSite> passed,forwarded;
         ReturnedParameters returned;
+        std::optional<Type> result_hint;
         struct Context {
             const Type* type;
             const Expr* root;
@@ -10954,6 +11005,10 @@ private:
         };
         std::map<const Expr*,Assignment> assignments;
         LambdaCalls calls;
+        const Type* local_result(const Stmt* decl) const {
+            auto it=calls.find(decl);
+            return it!=calls.end() && it->second.result_hint?&*it->second.result_hint:nullptr;
+        }
         // A val can have many uses. Keep their paths separate from AST
         // parent edges. Plain aliases share one set of consumers.
         struct ResultUses {
@@ -11197,7 +11252,7 @@ private:
                 if (!callee.uses) continue;
                 const auto& params=callee.lambda->lambda_parameters;
                 if (params.size()!=e->args.size()) continue;
-                if (!callee.uses->returned.leaves.empty()) {
+                if (!callee.uses->returned.leaves.empty() || callee.uses->returned.constructor) {
                     auto& node=producers.at(e);
                     node.returned=&callee.uses->returned;
                     callee.uses->forwarded.push_back({&node,std::nullopt,callee.depth});
@@ -11589,7 +11644,13 @@ private:
                     Origin origin;
                     if (needs_lambda_inputs(stmt)) {
                         origin={&stmt.expressions.front(),&calls[&stmt],path.size()+1};
-                        origin.uses->returned.index(*origin.lambda);
+                        origin.uses->returned.index(*origin.lambda,[&](const Expr& call,const std::string& root) {
+                            if (lookup(root).depth || resolver.bindings_.contains(root) ||
+                                resolver.signatures_.contains(constant_key(root))) return false;
+                            auto it=resolver.signatures_.find(resolver.visible_callee(call));
+                            // A short variant can be ambiguous until its owner is known.
+                            return it==resolver.signatures_.end() || it->second.constructor;
+                        });
                     } else if (stmt.kind==StmtKind::Val && !stmt.annotation && stmt.expressions.size()==1 &&
                              stmt.expressions.front().kind==ExprKind::Name)
                         origin=lookup(stmt.expressions.front().name).origin;
@@ -11914,7 +11975,7 @@ private:
             if (!node.expression) return nullptr;
             const auto& value=*node.expression;
             if (!callback && node.returns(slot))
-                return node.returned->project(slot,node.expected?node.expected:context);
+                return node.returned->project(*this,slot,node.expected?node.expected:context);
             if (value.kind==ExprKind::Call) {
                 owner=generic_call_hint(node,site.depth,slot,hints,0,context,callback);
                 return owner && (callback || !symbolic(*owner))?&*owner:nullptr;
@@ -11985,7 +12046,7 @@ private:
         }
         return inferred;
     }
-    void infer_lambda_inputs(Expr& lambda,const LambdaUses& uses,std::vector<const Stmt*>& waiting) {
+    void infer_lambda_inputs(Expr& lambda,LambdaUses& uses,std::vector<const Stmt*>& waiting) {
         std::map<const Stmt*,std::optional<Type>> items;
         // A numeric literal can take a later concrete width. A local has
         // already acquired its type, even if initialized by the same literal.
@@ -12034,8 +12095,14 @@ private:
             if (hints[i].type && !hints[i].flexible) annotation=*hints[i].type;
             if (!annotation) ++missing;
         }
+        LambdaIndex::Peers result;
+        uses.result_hint.reset();
         auto apply=[&](const Type& target) {
             if (!target.is_callable() || target.parameter_count()!=hints.size()) return;
+            if (uses.returned.constructor && !symbolic(target.callable_result()) &&
+                !pending_result(target.callable_result()) &&
+                uses.returned.project_all(*this,target.callable_result(),[](std::size_t,const Type&){}))
+                result.add(target.callable_result());
             for (std::size_t i=0;i<hints.size();++i) {
                 auto& annotation=lambda.lambda_parameters[i].annotation;
                 const auto& type=target.elements[i];
@@ -12047,15 +12114,16 @@ private:
         };
         SourceHints sources;
         for (const auto& [type,root,depth]:uses.contextual) {
-            if (!missing) break;
+            if (!missing && !uses.returned.constructor) break;
             if (auto* target=type?type:assignment_hint(root,depth,sources)) apply(*target);
         }
         for (const auto& site:uses.passed) {
-            if (!missing) break;
+            if (!missing && !uses.returned.constructor) break;
             if (auto target=callback_hint(site,sources))
                 apply(*target);
         }
-        if (missing && (!lambda_index_->peers.empty() || !lambda_index_->peer_items.empty())) {
+        if ((missing || (uses.returned.constructor && !result.type)) &&
+            (!lambda_index_->peers.empty() || !lambda_index_->peer_items.empty())) {
             for (const auto& use:uses.contextual) {
                 if (auto* type=lambda_index_->peer(use.root)) apply(*type);
                 if (!missing) break;
@@ -12066,27 +12134,29 @@ private:
             }
         }
         ResultHints results;
-        if (missing && (!uses.passed.empty() || !uses.forwarded.empty()) && !lambda_index_->results.empty()) {
+        if ((missing || uses.returned.constructor) && (!uses.passed.empty() || !uses.forwarded.empty()) && !lambda_index_->results.empty()) {
             results=result_hints(uses,sources);
             for (const auto& site:uses.passed) {
-                if (!missing || results.empty()) break;
+                if ((!missing && !uses.returned.constructor) || results.empty()) break;
                 if (auto target=callback_hint(site,sources,false,&results)) apply(*target);
             }
         }
         // A result constraint can complete a partial constructor (Ok,
         // None, etc.) before numeric arguments acquire their default widths.
-        if (missing && !uses.forwarded.empty()) {
+        if ((missing || uses.returned.constructor) && !uses.forwarded.empty()) {
             std::vector<LambdaIndex::Peers> by_parameter(hints.size());
             for (bool peer:{false,true}) {
-                if (!missing) break;
+                if (peer && !missing && (!uses.returned.constructor || result.type)) break;
+                const bool need_result=!peer || !result.type;
                 for (const auto& site:uses.forwarded) {
                     auto type=callback_hint(site,sources,peer,peer?nullptr:&results,false);
                     if (!type) continue;
-                    uses.returned.project_all(*type,[&](std::size_t slot,const Type& input) {
+                    bool matched=uses.returned.project_all(*this,*type,[&](std::size_t slot,const Type& input) {
                         auto& agreed=by_parameter[slot];
                         if (!agreed.conflict && !lambda.lambda_parameters[slot].annotation)
                             agreed.add(input);
                     });
+                    if (matched && need_result) result.add(std::move(*type));
                 }
                 for (std::size_t i=0;i<hints.size();++i) {
                     auto& agreed=by_parameter[i];
@@ -12099,6 +12169,7 @@ private:
                 }
             }
         }
+        if (!result.conflict) uses.result_hint=std::move(result.type);
         // Only fill remaining holes. A generic producer or collection
         // can accept context from another call, so do not commit its
         // default element widths ahead of established constraints.
@@ -12228,6 +12299,7 @@ private:
                 }
                 if (known) {
                     llvm::SaveAndRestore<FutureCaptures*> scope(future_captures_,&future);
+                    llvm::SaveAndRestore<const Type*> result_scope(local_lambda_result_,index.local_result(decl));
                     index.prepared.emplace(decl,expr(lambda,nesting+1,nullptr));
                     if (!future.slots.empty()) index.pending_captures.emplace(decl,std::move(future.slots));
                     index.initializers.clear();
@@ -12277,6 +12349,8 @@ private:
                 inferred=std::make_unique<Stmt>(stmt);
                 compose_inputs(inferred->expressions.front(),std::span(body).subspan(&stmt-body.data()),nesting);
             }
+            llvm::SaveAndRestore<const Type*> result_scope(local_lambda_result_,
+                inferred?lambda_index_->local_result(&stmt):nullptr);
             auto [typed, next_falls] = statement(inferred?*inferred:stmt, nesting);
             if (lambda_index_ && declares_in_block(stmt) && (typed.local || typed.pattern))
                 lambda_index_->remember(stmt,typed);

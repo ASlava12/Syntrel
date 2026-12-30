@@ -428,6 +428,22 @@ foreach(mode run jit)
     run(0 "Array[Option[Bool], 2](Option[Bool].Some(value = true), Option[Bool].None)\n" "^$" "${CLI}" "${mode}" "${src}" fixed)
 endforeach()
 
+# Carry the result through the constructor body and the payload argument.
+file(APPEND "${src}" [=[
+function inferred_ok() -> Result[Option[Bool], Int]:
+    val build = x => Ok(x)
+    val alias = build
+    val result = None |> alias
+    return result
+function inferred_nested() -> Option[Option[Int]]:
+    val wrap = x => Some(x)
+    return wrap(None)
+]=])
+foreach(mode run jit)
+    run(0 "Result[Option[Bool], Int].Ok(value = Option[Bool].None)\n" "^$" "${CLI}" "${mode}" "${src}" inferred_ok)
+    run(0 "Option[Option[Int]].Some(value = Option[Int].None)\n" "^$" "${CLI}" "${mode}" "${src}" inferred_nested)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:
