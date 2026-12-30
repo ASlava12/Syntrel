@@ -3334,7 +3334,20 @@ class Generator {
                     // ELF common storage coalesces independently emitted roots.
                     // The index is an i6, zero-extended before address arithmetic.
                     auto* words=llvm::ArrayType::get(i64(),64);
-                    constexpr auto symbol="__syntrel_atomic_words_v1";
+                    std::string symbol="__syntrel_atomic_words_v1";
+                    const auto& target=types.at(inst.operands.at(0));
+                    auto* slot=args.at(0);
+                    if (target.kind==TypeKind::Struct) {
+                        // Encode the complete nominal identity, without a
+                        // hash, source path or compilation-order dependency.
+                        constexpr char digits[]="0123456789abcdef";
+                        symbol+="_";
+                        for (unsigned char c:target.type_arguments.at(0).nominal) {
+                            symbol+=digits[c>>4];
+                            symbol+=digits[c&15];
+                        }
+                        slot=b_.CreateExtractValue(slot,{0});
+                    }
                     auto* bank=module_.getNamedGlobal(symbol);
                     if (!bank) {
                         bank=new llvm::GlobalVariable(module_,words,false,llvm::GlobalValue::CommonLinkage,
@@ -3342,7 +3355,7 @@ class Generator {
                         bank->setAlignment(llvm::Align(64));
                         bank->setVisibility(llvm::GlobalValue::HiddenVisibility);
                     }
-                    auto* addr=b_.CreateInBoundsGEP(words,bank,{b_.getInt64(0),b_.CreateZExt(args.at(0),i64())});
+                    auto* addr=b_.CreateInBoundsGEP(words,bank,{b_.getInt64(0),b_.CreateZExt(slot,i64())});
                     constexpr auto order=llvm::AtomicOrdering::SequentiallyConsistent;
                     const llvm::Align align(8);
                     if (inst.op==Op::AtomicLoad) {

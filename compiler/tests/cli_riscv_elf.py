@@ -844,8 +844,8 @@ ready_now:
                 return false
             if marker.compare_exchange(ticket + 1, 0) != ticket or marker.load() != ticket:
                 return false
-            return true""").replace("    return atomic.word(8).compare_exchange", """    atomic.word(63).store(ticket + 1)
-    return atomic.word(8).compare_exchange"""))
+            return true""").replace("    return atomic.named::[Serving]().compare_exchange", """    atomic.word(63).store(ticket + 1)
+    return atomic.named::[Serving]().compare_exchange"""))
     for fn in ("wait_turn", "pass_turn"):
         subprocess.run([sys.argv[1], "emit-object", probe, fn, out / (fn + ".o"),
                         "riscv64-none", "--stack-guard", "--export", fn], check=True)
@@ -855,21 +855,49 @@ ready_now:
     assert int(bank[0], 16) % 64 == 0 and int(bank[1], 16) == 512 and bank[2].lower() == b"b", bank
     assert not subprocess.check_output(["llvm-nm", "-u", kernel])
     smp_boot(8, [(i if i < 8 else None, b"E", i + 1) for i in range(25)])
-    # Restore the original two-image scenario for the IPI bounds test.
-    smp_images(2, identity, identity)
-
-    # Out-of-bank hart IDs must return false without touching any device,
-    # even if the caller's online count is too large.
+    # Keep the name Serving in two different modules. Mutating mailbox
+    # state must not release or corrupt the ticket lock. Recompile only
+    # the publisher under another filename, keeping its module identity.
     invalid = out / "invalid_ipi.lsyn"
-    invalid.write_text("""from std import riscv_virt
+    mailbox = (src / "ipi.lsyn").read_text()
+    assert mailbox.count("function publish_job(") == 1
+    invalid.write_text(mailbox.replace("function publish_job(", "function publish_checked(") + """
+struct Serving:
+    tag: Bool
 
-function notify(hart: UInt[64], online: UInt[64]) -> Bool:
+function publish_job(hart: UInt[64], online: UInt[64], pid: UInt[64], total: UInt[64], sender: UInt[64]) -> Bool:
     effects [io]
     if riscv_virt.signal_hart(4095) or riscv_virt.signal_hart(18446744073709551615):
         return false
-    return riscv_virt.signal_hart(hart)
+    val isolated = atomic.named::[Serving]()
+    if isolated.exchange(pid) != pid - 1:
+        return false
+    if publish_checked(online, online, pid, total, sender):
+        return false
+    if publish_checked(hart, online, 0, total, sender):
+        return false
+    if publish_checked(hart, online, total + 1, total, sender):
+        return false
+    if not publish_checked(hart, online, pid, total, sender):
+        return false
+    if publish_checked(hart, online, pid, total, sender):
+        return false
+    if publish_checked(hart, online, pid - 1, total, sender):
+        return false
+    return isolated.load() == pid
 """)
-    subprocess.run([sys.argv[1], "emit-object", invalid, "notify", out / "notify.o",
-                    "riscv64-virt", "--stack-guard", "--export", "notify"], check=True)
-    build_elf.embed(out, smp=True)
-    smp_boot(2, [(0, b"E", 1), (1, b"E", 2)])
+    subprocess.run([sys.argv[1], "emit-object", invalid, "publish_job", out / "publish_job.o",
+                    "riscv64-virt", "--stack-guard", "--export", "publish_job"], check=True)
+    smp_images(8, *([identity] * 25))
+    names = subprocess.check_output(["llvm-nm", "-S", kernel]).splitlines()
+    prefix = b"__syntrel_atomic_words_v1_"
+    banks = {bytes.fromhex(line.split()[-1][len(prefix):].decode()).decode(): int(line.split()[0], 16)
+             for line in names if line.split()[-1].startswith(prefix)}
+    assert set(banks) == {"kernel::tickets::NextTicket", "kernel::tickets::Serving",
+                          "kernel::mailbox::Published", "kernel::mailbox::Serving"}, banks
+    # Relinking can move the anonymous bank as well.
+    addresses = sorted(int(line.split()[0], 16) for line in names
+                       if line.split()[-1].startswith(b"__syntrel_atomic_words_v1"))
+    assert len(addresses) == 5 and all(address % 64 == 0 for address in addresses)
+    assert all(b - a >= 512 for a, b in zip(addresses, addresses[1:]))
+    smp_boot(8, [(i if i < 8 else None, b"E", i + 1) for i in range(25)])

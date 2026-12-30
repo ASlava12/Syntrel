@@ -325,6 +325,12 @@ function size(data: Bytes) -> UInt[64]:
             (board.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
             ("from std import atomic\nfunction f() -> UInt[64]:\n"
              "    return atomic.word(64).load()\n", b"E_LITERAL"),
+            ("from std import atomic\nfunction f() -> UInt[64]:\n"
+             "    return atomic.named::[UInt[64]]().load()\n", b"E_TYPE"),
+            ("from std import atomic\nenum Counter:\n    Tag\nfunction f() -> UInt[64]:\n"
+             "    return atomic.named::[Counter](64).load()\n", b"E_LITERAL"),
+            ("from std import atomic\nstruct Counter[T]:\n    n: T\nfunction f() -> UInt[64]:\n"
+             "    return atomic.named::[Counter[Bool]]().load()\n", b"E_TYPE"),
             (tickets.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
             ("from std import atomic\nfunction f() -> UInt[64]:\n"
              "    requires atomic.word(0).load() == 0\n    return 0\n", b"E_EFFECT"),

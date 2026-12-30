@@ -9202,9 +9202,12 @@ private:
         if (!input.steps.empty()) fail("E_HIR","unexpected operator sequence",s);
         if (auto op=atomic_op(input.kind)) {
             arity(atomic_arity(*op));
-            for (const auto& arg:input.args) {
-                const auto type=Type::natural(out.args.empty()?6:64);
-                out.args.push_back(expr(arg,nesting+1,&type));
+            out.args.push_back(expr(input.args[0],nesting+1));
+            if (!atomic_target(out.args.front().type))
+                fail("E_TYPE","atomic bank tag must be a non-generic struct or enum declared in a module",s);
+            const auto type=Type::natural(64);
+            for (std::size_t n=1;n<input.args.size();++n) {
+                out.args.push_back(expr(input.args[n],nesting+1,&type));
                 expect(out.args.back().type,type,out.args.back().span);
             }
             out.type=*op==Op::AtomicStore?Type::unit():Type::natural(64);

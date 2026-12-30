@@ -20,9 +20,7 @@ initialized: .dword 0
 .section .bss,"aw",@nobits
 .balign 64
 arrived: .zero 8
-.ifdef SMP_ELF
-published: .zero HARTS * 8
-.else
+.ifndef SMP_ELF
 issued: .zero 8
 done: .zero HARTS * 8
 .balign 64
@@ -75,15 +73,13 @@ wait_init:
     add s1, s1, s0
     sd s1, 0(s2)
     li s4, 0                 # last job taken by this hart
-    .ifdef SMP_ELF
-    la s7, published
-    .else
+    .ifndef SMP_ELF
     la s5, issued
     la s6, report_args
     la s7, done
-    .endif
     slli t0, s0, 3
     add s7, s7, t0
+    .endif
 
     # Every active hart has prepared its own stack before the first call.
     la t0, arrived

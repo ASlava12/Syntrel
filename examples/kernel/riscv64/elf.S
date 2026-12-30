@@ -469,15 +469,29 @@ publish_image:
     .ifdef SMP_ELF
     # Publish only after validation, mapping and the ready-mask update.
     # The target hart executes fence.i after acquiring this fresh PID.
-    la t0, published
-    slli t1, s0, 3
-    add t0, t0, t1
-    ld t1, 0(s7)
-    ld t2, 0(t0)
-    bleu t1, t2, invalid_job
-    fence rw, w
-    sd t1, 0(t0)
-    call notify_peer
+    addi sp, sp, -64
+    sd s0, 0(sp)
+    li t0, HARTS
+    sd t0, 8(sp)
+    ld t0, 0(s7)
+    sd t0, 16(sp)
+    li t0, IMAGE_COUNT
+    sd t0, 24(sp)
+    csrr t0, mhartid
+    sd t0, 32(sp)
+    mv a0, sp
+    li a1, 40
+    addi a2, sp, 40
+    li a3, 1
+    li a4, 65536
+    li a5, 32
+    addi a6, sp, 48
+    la a7, stack_bottom
+    call syntrel_entry_stack_as_publish_job
+    bnez a0, error
+    lbu t0, 40(sp)
+    beqz t0, invalid_job
+    addi sp, sp, 64
     .endif
     j dispatch_next
 

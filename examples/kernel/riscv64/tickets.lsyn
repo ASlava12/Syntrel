@@ -1,14 +1,21 @@
+module kernel.tickets
 from std import atomic
 
-# Two distinct cache lines in the kernel's shared word bank.
+enum NextTicket:
+    Counter
+
+enum Serving:
+    Counter
+
+# Independent banks, both at their default index.
 function take_ticket() -> UInt[64]:
     effects [io]
-    return atomic.word(0).fetch_add(1)
+    return atomic.named::[NextTicket]().fetch_add(1)
 
 # Bound each turn check so the caller can renew its execution budget.
 function wait_turn(ticket: UInt[64]) -> Bool:
     effects [io]
-    val serving = atomic.word(8)
+    val serving = atomic.named::[Serving]()
     var remaining: UInt[8] = 64
     while remaining > 0:
         if serving.load() == ticket:
@@ -22,4 +29,4 @@ function pass_turn(ticket: UInt[64]) -> Bool:
     effects [io]
     if ticket == 18446744073709551615:
         return false
-    return atomic.word(8).compare_exchange(ticket, ticket + 1) == ticket
+    return atomic.named::[Serving]().compare_exchange(ticket, ticket + 1) == ticket

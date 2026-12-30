@@ -1,3 +1,5 @@
+module kernel.mailbox
+from std import atomic
 from std import riscv_virt
 
 # Only signal harts participating in this kernel's dispatch queue.
@@ -10,3 +12,40 @@ function notify(hart: UInt[64], online: UInt[64]) -> Bool:
 function acknowledge() -> Unit:
     effects [io]
     riscv_virt.clear_ipi()
+
+enum Published:
+    Pid
+
+# The dispatcher has already installed the image and its page tables.
+# Reject a stale generation without changing the mailbox or sending an IPI.
+function publish_job(hart: UInt[64], online: UInt[64], pid: UInt[64], total: UInt[64], sender: UInt[64]) -> Bool:
+    effects [io]
+    if hart >= online or sender >= online or online > 8 or pid == 0 or pid > total:
+        return false
+    match hart.try_as::[UInt[6]]():
+        case Ok(slot):
+            val cell = atomic.named::[Published](slot)
+            val previous = cell.load()
+            if pid <= previous or cell.compare_exchange(previous, pid) != previous:
+                return false
+            return hart == sender or notify(hart, online)
+        case Err(_):
+            return false
+
+# Clear before checking so a concurrent publication is either observed or
+# leaves MSIP set. A zero result means wait. A false flag is a protocol error.
+function receive_job(hart: UInt[64], online: UInt[64], last: UInt[64], total: UInt[64]) -> (UInt[64], Bool):
+    effects [io]
+    if hart >= online or online > 8 or last > total:
+        return (0, false)
+    acknowledge()
+    match hart.try_as::[UInt[6]]():
+        case Ok(slot):
+            val pid = atomic.named::[Published](slot).load()
+            if pid < last or pid > total:
+                return (0, false)
+            if pid == last:
+                return (0, true)
+            return (pid, true)
+        case Err(_):
+            return (0, false)

@@ -1444,7 +1444,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
     case Op::AtomicLoad: case Op::AtomicStore: case Op::AtomicAdd:
     case Op::AtomicSwap: case Op::AtomicCas:
         arity(atomic_arity(inst.op));
-        expect(args[0],Type::natural(6),s);
+        if (!atomic_target(args[0])) fail("invalid atomic word target",s);
         for (std::size_t n=1;n<args.size();++n) expect(args[n],Type::natural(64),s);
         expect(inst.result.type,inst.op==Op::AtomicStore?Type::unit():Type::natural(64),s);
         break;

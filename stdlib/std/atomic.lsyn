@@ -8,24 +8,32 @@ public struct Word:
 public function word(slot: UInt[6]) -> Word:
     return Word(slot)
 
+# The module-qualified name of Tag selects an independent bank. The tag
+# has no runtime representation. Only a six-bit slot travels with the handle.
+public struct Named[Tag]:
+    module slot: UInt[6]
+
+public function named[Tag](slot: UInt[6] = 0) -> Named[Tag]:
+    return Named::[Tag](slot)
+
 # The compiler recognizes these private bridges only in this module.
-function read_word(slot: UInt[6]) -> UInt[64]:
+function read_word[W](borrow slot: W) -> UInt[64]:
     effects [io]
     return atomic_load(slot)
 
-function write_word(slot: UInt[6], value: UInt[64]) -> Unit:
+function write_word[W](borrow slot: W, value: UInt[64]) -> Unit:
     effects [io]
     return atomic_store(slot, value)
 
-function add_word(slot: UInt[6], amount: UInt[64]) -> UInt[64]:
+function add_word[W](borrow slot: W, amount: UInt[64]) -> UInt[64]:
     effects [io]
     return atomic_add(slot, amount)
 
-function swap_word(slot: UInt[6], value: UInt[64]) -> UInt[64]:
+function swap_word[W](borrow slot: W, value: UInt[64]) -> UInt[64]:
     effects [io]
     return atomic_swap(slot, value)
 
-function cas_word(slot: UInt[6], expected: UInt[64], value: UInt[64]) -> UInt[64]:
+function cas_word[W](borrow slot: W, expected: UInt[64], value: UInt[64]) -> UInt[64]:
     effects [io]
     return atomic_cas(slot, expected, value)
 
@@ -52,3 +60,25 @@ extend Word:
     function compare_exchange(borrow self: Self, expected: UInt[64], value: UInt[64]) -> UInt[64]:
         effects [io]
         return cas_word(self.slot, expected, value)
+
+extend[Tag] Named[Tag]:
+    function load(borrow self: Self) -> UInt[64]:
+        effects [io]
+        return read_word(self)
+
+    function store(borrow self: Self, value: UInt[64]) -> Unit:
+        effects [io]
+        return write_word(self, value)
+
+    # Explicit modular counter operation, wrapping at 2^64.
+    function fetch_add(borrow self: Self, amount: UInt[64]) -> UInt[64]:
+        effects [io]
+        return add_word(self, amount)
+
+    function exchange(borrow self: Self, value: UInt[64]) -> UInt[64]:
+        effects [io]
+        return swap_word(self, value)
+
+    function compare_exchange(borrow self: Self, expected: UInt[64], value: UInt[64]) -> UInt[64]:
+        effects [io]
+        return cas_word(self, expected, value)
