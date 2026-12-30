@@ -187,10 +187,21 @@ function boot(data: Array[UInt[64], 80], i: UInt[64]) -> UInt[64]:
     frame = emit(unpack, "boot", page)
     assert frame <= 1024, frame
 
-    def packed(index, size, status, depth=16):
+    def packed(index, size, status, depth=16, site=0):
         body = template.replace("    mv a0, sp\n    li a1, 8\n",
                                 f"    la a0, words\n    li a1, {size}\n")
         body = body.replace("    li a5, 16", f"    li a5, {depth}")
+        # Unaligned diagnostic output with sentinel bytes on both sides.
+        # Check the nested reader's site separately from the caller's.
+        body = body.replace("    addi a6, sp, 16", """    li t0, -1
+    sd t0, 16(sp)
+    addi a6, sp, 17""", 1)
+        expected = 0xffffff00000000ff | (site << 8)
+        body = body.replace("    call syntrel_entry_stack\n", f"""    call syntrel_entry_stack
+    ld t0, 16(sp)
+    li t1, {expected:#x}
+    bne t0, t1, fail
+""", 1)
         if status:
             body = body.replace("    bnez a0, error", f"    li t0, {status}\n    bne a0, t0, fail\n    j error")
         injected.write_text(body + f"""
@@ -212,8 +223,8 @@ words:
     packed(39, 648, 0)
     packed(39, 647, 4)
     packed(39, 649, 4)
-    packed(80, 648, 22)
-    packed(39, 648, 3, depth=1)
+    packed(80, 648, 22, site=1)
+    packed(39, 648, 3, depth=1, site=9)
 
     # Split the same bytes across two inputs, starting at the threshold.
     # The second array must neither alias the first nor include the index.

@@ -1067,12 +1067,14 @@ class Generator {
     // Split at each dynamically checked operation. Failures return normally
     // through the checked internal ABI (never trap or poison the IR).
     void guard_code_dynamic(llvm::Value* condition, llvm::Value* steps_site_ptr, llvm::Value* location,
-                    llvm::Value* failure, Type return_type,llvm::Value* child_trace=nullptr,unsigned join_site=0) {
+                    llvm::Value* failure, Type return_type,llvm::Value* child_trace=nullptr,unsigned join_site=0,
+                    llvm::Value* exhausted_steps=nullptr) {
         auto* f=b_.GetInsertBlock()->getParent();
         auto* ok=llvm::BasicBlock::Create(context_,"checked",f);
         auto* bad=llvm::BasicBlock::Create(context_,"failure",f);
         b_.CreateCondBr(condition,ok,bad);
         b_.SetInsertPoint(bad);
+        if (exhausted_steps) b_.CreateAlignedStore(b_.getInt64(0),exhausted_steps,llvm::Align(8));
         b_.CreateAlignedStore(location,steps_site_ptr,llvm::Align(1));
         if (child_trace)
             runtime("syntrel_trace_join",b_.getVoidTy(),{ptr(),ptr(),i32()},
@@ -1379,8 +1381,9 @@ class Generator {
             // numbers can share a guard. Report the first unpaid operation.
             auto* at=b_.CreateAdd(site_number(location),b_.CreateTrunc(left,i32()));
             if (iteration_caller_) at=b_.CreateSelect(b_.CreateIsNotNull(iteration_caller_),iteration_caller_,at);
-            b_.CreateAlignedStore(b_.CreateSelect(enough,left,b_.getInt64(0)),steps,llvm::Align(8));
-            guard_code_dynamic(enough,error_site,at,status(SYNTREL_STEP_LIMIT),return_type);
+            // Drain the partial budget only on failure. The success path
+            // writes the new balance once, including for unlimited calls.
+            guard_code_dynamic(enough,error_site,at,status(SYNTREL_STEP_LIMIT),return_type,nullptr,0,steps);
         }
         // A cached JIT body can be called both with and without a budget.
         // Preserve the sentinel across instructions and checked task joins.
@@ -1566,6 +1569,7 @@ class Generator {
         auto* native=llvm::Function::Create(signature,partition_?llvm::GlobalValue::ExternalLinkage:
             llvm::GlobalValue::InternalLinkage,"lang.fn."+name,module_);
         if (partition_) native->setVisibility(llvm::GlobalValue::HiddenVisibility);
+        if (bare_stack_) native->addParamAttr(1,llvm::Attribute::getWithAlignment(context_,llvm::Align(4)));
         functions_.emplace(f.name,native);
         return native;
     }
@@ -4792,7 +4796,14 @@ class Generator {
         }
         check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(SYNTREL_BAD_ARGUMENT));
         wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),SYNTREL_DEPTH_LIMIT);
+        // A packed caller may supply an unaligned diagnostic address. Use one
+        // aligned word for all internal calls and publish it at the boundary.
+        if (bare_stack_) {
+            params[1]=entry_alloca(i32(),"local.site");
+            b_.CreateStore(status(0),params[1]);
+        }
         auto* returned=b_.CreateCall(target_function(root_.name),params);
+        if (bare_stack_) b_.CreateAlignedStore(b_.CreateLoad(i32(),params[1]),error_site,llvm::Align(1));
         auto* code=b_.CreateExtractValue(returned,{0});
         auto* success=llvm::BasicBlock::Create(context_,"success",wrapper);
         auto* failure=llvm::BasicBlock::Create(context_,"failure",wrapper);
