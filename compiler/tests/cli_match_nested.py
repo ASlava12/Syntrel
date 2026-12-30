@@ -60,6 +60,35 @@ with tempfile.TemporaryDirectory() as work:
     assert "main.lsyn:7:14" in msg, msg
     check("Result[Text, Bytes]", ['Ok("a")', 'Err(b"a")', 'Ok("b")', 'Err(b"c")', "Ok(_) | Err(_)"])
 
+    # All four (flag, error) combinations. A rest and an explicit
+    # wildcard must agree, including when a sibling narrows the domain.
+    subject = "record(done: Bool, status: Result[Int, Bool])"
+    flags = ("false", "true")
+    errors = list(itertools.product(flags, repeat=2))
+    for mask in range(16):
+        prior = [f"record(status = Err({err}), done = {flag})"
+                 for i, (flag, err) in enumerate(errors) if mask & (1 << i)]
+        for flag in (*flags, "_"):
+            safe = all(mask & (1 << i) for i, (f, _) in enumerate(errors) if flag in ("_", f))
+            for rest in ("*_", "status = _"):
+                arms = prior + [f"record(done = {flag}, {rest})"]
+                if flag != "_":
+                    arms.append("record(status = Ok(_) | Err(_), *_)")
+                msg = check(subject, arms, None if safe else "E_MUST_USE")
+                if not safe and rest == "*_":
+                    assert "field 'status'" in msg, msg
+    check(subject, ["record(status = Err(_), *_) if false", "record(*_)"], "E_MUST_USE")
+    check(subject, ["record(*_) if false", "record(status = Ok(_) | Err(_), *_)"])
+    check(subject, ["record(status = Err(_), done = true)",
+                    "record(done = true, *_) | record(done = false, *_)"], "E_MUST_USE")
+    check(subject, ["record(status = Err(_), *_)",
+                    "record(done = true, *_) | record(done = false, *_)"])
+    nested = "Option[record(first: Option[Result[Int, Bool]], second: Result[Int, Bool])]"
+    prior = ["Some(record(first = Some(Err(_)), second = Ok(_) | Err(_)))"]
+    msg = check(nested, prior + ["Some(record(*_))", "None"], "E_MUST_USE")
+    assert "field 'second'" in msg, msg
+    check(nested, prior + ["Some(record(second = Err(_), *_))", "Some(record(*_))", "None"])
+
     # Differential check against the finite domain. Verify each citation
     # independently, including mixed variants and guarded/alternative rows.
     subject = "Option[Result[(UInt[2], UInt[2]), UInt[2]]]"

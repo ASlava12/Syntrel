@@ -1265,6 +1265,19 @@ function main():
     rejects("E_MUST_USE",[&]{hir::compile(pending);});
     plain.structures.front().resource=false;
     check(session.compile(plain).module.get()==original.module.get(),"restored safe skipped fields");
+
+    // Changing only the earlier pattern must invalidate the proof for *_.
+    auto covered=[](std::string value) {
+        return frontend::parse("struct Receipt:\n    status: Result[Int, Bool]\n    count: Int\n"
+            "function read(item: Receipt) -> Int:\n    return match item:\n"
+            "        case Receipt(status = Err("+value+"), *_):\n            -1\n"
+            "        case Receipt(count = n, *_):\n            n\n","receipt.lsyn");
+    };
+    auto complete=session.compile(covered("_"));
+    check(session.compile(covered("_")).report.misses==0,"warm covered rest");
+    rejects("E_MUST_USE",[&]{session.compile(covered("true"));});
+    rejects("E_MUST_USE",[&]{hir::compile(covered("true"));});
+    check(session.compile(covered("_")).module.get()==complete.module.get(),"restore covered rest");
 }
 
 void copy_policy_queries() {

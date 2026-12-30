@@ -4305,12 +4305,13 @@ public:
             fail("E_MUST_USE","loop pattern may discard a Result on mismatch."+
                  result_detail(rows,type,view,root,root)+" Handle the result before filtering with a loop pattern",span_);
     }
+    template<class ReportField>
     void check_discards(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
-                        TypedPattern& root) {
+                        TypedPattern& root,const MatchPattern& source,ReportField report_field) {
         if (!type.contains_result()) return;
         if (view && type.is_array() && !view->extents.empty() &&
             std::all_of(view->extents.begin(),view->extents.end(),[](auto n){return n==0;})) return;
-        auto visit=[&](auto&& self,TypedPattern& node) -> void {
+        auto visit=[&](auto&& self,TypedPattern& node,const MatchPattern& syntax) -> void {
             stack_.check();
             tick();
             if (node.kind==PatternKind::Wildcard && node.type.contains_result()) {
@@ -4330,17 +4331,35 @@ public:
                 // A different choice must not make an excluded error look
                 // reachable. Probe only the branch containing the wildcard.
                 auto choices=std::move(node);
-                for (auto& choice:choices.children) {
-                    node=std::move(choice);
-                    self(self,node);
-                    choice=std::move(node);
+                for (std::size_t i=0;i<choices.children.size();++i) {
+                    node=std::move(choices.children[i]);
+                    self(self,node,syntax.children.at(i));
+                    choices.children[i]=std::move(node);
                 }
                 node=std::move(choices);
             } else {
-                for (auto& child:node.children) self(self,child);
+                for (std::size_t i=0;i<node.children.size();++i)
+                    self(self,node.children[i],syntax.children.at(i));
+                if (!syntax.rest) return;
+                // Probe one omitted field at a time exactly like an explicit
+                // wildcard. Keep sibling constraints, but never project the
+                // omitted field in the lowered program.
+                const auto& fields=node.variant?node.type.elements.at(*node.variant).elements:node.type.elements;
+                std::vector<bool> used(fields.size());
+                for (auto i:node.indices) used.at(i)=true;
+                for (std::size_t i=0;i<fields.size();++i) {
+                    if (used[i] || !fields[i].contains_result()) continue;
+                    const auto& at=syntax.rest_span?*syntax.rest_span:syntax.span;
+                    node.indices.push_back(static_cast<std::uint32_t>(i));
+                    node.children.push_back({PatternKind::Wildcard,fields[i],{},{},{},{},{},{},at});
+                    if (result_path(rows,type,view,root,node.children.back(),true))
+                        report_field(node,i,at);
+                    node.children.pop_back();
+                    node.indices.pop_back();
+                }
             }
         };
-        visit(visit,root);
+        visit(visit,root,source);
     }
     void require_reachable(const PatternMatrix& rows,const TypedPattern& pattern,const Type& type,
                            const ViewBounds* view,bool alternative=false) {
@@ -9781,11 +9800,6 @@ private:
             out.indices.push_back(static_cast<std::uint32_t>(index));
             out.children.push_back(typed_pattern(input.children[i],(*fields)[index],captures,nesting+1));
         }
-        if (input.rest) {
-            for (std::size_t i=0;i<used.size();++i)
-                if (!used[i] && (*fields)[i].contains_result())
-                    skipped_result_field(expected,names,i,input.rest_span.value_or(s));
-        }
         if (!input.rest && std::any_of(used.begin(),used.end(),[](const auto& value){return !value;})) {
             if (!names) fail("E_PATTERN","closed pattern must cover every field",s);
             auto message="closed pattern must cover every field in "+owner();
@@ -10080,7 +10094,11 @@ private:
                 arm.body.front().expressions.front().literal &&
                 arm.body.front().expressions.front().literal->bits.isZero();
             if (!rejects_input && (!selected.guard || selected.guard->kind!=ExprKind::Literal || !selected.guard->literal->bits.isZero()))
-                coverage.check_discards(rows,type,view,selected.pattern);
+                coverage.check_discards(rows,type,view,selected.pattern,arm.pattern,
+                    [&](const TypedPattern& node,std::size_t index,const Span& at) {
+                        const auto& fields=node.variant?node.type.variant_fields.at(*node.variant):node.type.fields;
+                        skipped_result_field(node.type,&fields,index,at);
+                    });
             bool value_mode=nested || input.match_mode!=MatchMode::Statement;
             std::vector<Stmt> prefix=arm.body;
             std::optional<Stmt> tail;

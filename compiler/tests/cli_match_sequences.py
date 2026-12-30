@@ -297,8 +297,37 @@ function exact_one(items: List[Result[Int, Bool]]) -> Int:
             ignore pending
             return 0
 
+struct Receipt:
+    status: Result[Int, Bool]
+    count: Int
+
+function read_receipt(item: Receipt) -> Int:
+    return match item:
+        case Receipt(status = Err(_), *_):
+            -1
+        case Receipt(count = n, *_):
+            n
+
+enum Job:
+    Ready(status: Result[Int, Bool], count: Int)
+    Waiting
+
+function read_job(item: Job) -> Int:
+    return match item:
+        case Job.Ready(Err(_), *_):
+            -1
+        case Job.Ready(count = n, *_):
+            n
+        case Job.Waiting:
+            0
+
 @test
 function alternatives():
+    assert read_receipt(Receipt(Ok(1), 9)) == 9
+    assert read_receipt(Receipt(Err(false), 9)) == -1
+    assert read_job(Job.Ready(Ok(1), 7)) == 7
+    assert read_job(Job.Ready(Err(true), 7)) == -1
+    assert read_job(Job.Waiting) == 0
     assert exact_pair(Array(Ok(3), Ok(7))) == 10
     assert exact_pair(Array(Err(false), Ok(7))) == 7
     assert exact_pair(Array(Ok(3), Err(true))) == 3
