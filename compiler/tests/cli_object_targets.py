@@ -144,6 +144,20 @@ with tempfile.TemporaryDirectory() as d:
         assert not run("emit-object", source, "add", obj, triple)
         assert data == obj.read_bytes()
 
+    # A shift by a small literal must not change the packed ABI or pull
+    # a heap-backed Int into a fixed-width computation on any target.
+    shifts = Path(__file__).parent / "fixtures/fixed_shifts.lsyn"
+    for name in sorted(targets):
+        for function in ("frame", "chain", "compound"):
+            rows = run("emit-object", shifts, function, obj, name, "--report").splitlines()
+            assert "entry\tsyntrel_entry" in rows, (name, function, rows)
+            assert not any(row.startswith(("runtime\t", "undefined\t")) for row in rows), (name, function, rows)
+    for function in ("count", "wider"):
+        report = run("emit-object", shifts, function, obj, "linux-x64", "--report")
+        assert "runtime\tbigint" in report, (function, report)
+    for mode in ("--both", "--aot"):
+        assert "1 passed" in run("test", mode, shifts)
+
     fixture = Path(d) / "sample.lsyn"
     fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")
     for name in packed | extra | arm32 | mips:
@@ -169,7 +183,7 @@ with tempfile.TemporaryDirectory() as d:
         if name in aix:
             inspect_entry(obj.read_bytes(), "syntrel_entry_lists")
         assert {line for line in rows if line.startswith("runtime\t")} == {
-            "runtime\tbigint", "runtime\tblob", "runtime\tlist"}
+            "runtime\tblob", "runtime\tlist"}
     fixture.write_text("@entry\nfunction main() -> ExitStatus:\n    return ExitStatus(0)\n")
     assert "entry\tsyntrel_entry\n" in run("emit-entry", fixture, obj, "ios-arm64", "--report")
     for name in sorted(packed | extra):

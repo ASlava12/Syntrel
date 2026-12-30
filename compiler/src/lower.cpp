@@ -786,6 +786,19 @@ private:
         output_.blocks.at(state_.block).instructions.back().literal=rhs.literal;
         return result;
     }
+    Slot binary_rhs(ExprKind kind,const Type& left,const Expression& rhs) {
+        // Shift counts are independent of the shifted type. After inference,
+        // lower an exact nonnegative Int literal directly in the same UInt64
+        // representation used by the native count conversion. Never mask it
+        // to the operand width or bypass evaluation of a dynamic count.
+        if ((kind==ExprKind::Shl || kind==ExprKind::Shr) && left.is_fixed_integer() &&
+            rhs.kind==ExprKind::Literal && rhs.type.is_big_integer()) {
+            const auto& bits=rhs.literal->bits;
+            if (!bits.isNegative() && bits.isIntN(64))
+                return literal(Value::integer(Type::natural(64),bits.zextOrTrunc(64)),rhs.span);
+        }
+        return expr(rhs);
+    }
     Slot compound_value(ExprKind kind,const Type& type,Slot lhs,Slot rhs,const Span& at) {
         if (kind==ExprKind::Power) return power(lhs,rhs,at);
         return operation(opcode(kind),type,{lhs,rhs},at);
@@ -959,6 +972,9 @@ private:
         stack_.check();
         switch (e.kind) {
         case ExprKind::Literal: return literal(*e.literal, e.span);
+        case ExprKind::Shl: case ExprKind::Shr:
+            return operation(opcode(e.kind),e.type,
+                             {expr(e.args[0]),binary_rhs(e.kind,e.type,e.args[1])},e.span);
         case ExprKind::Power: {
             auto base=expr(e.args[0]);
             auto exponent=expr(e.args[1]);
@@ -1019,7 +1035,8 @@ private:
                     if (step.kind!=ExprKind::Pos) result=operation(opcode(step.kind),e.type,{result},step.span);
                 } else if (literal_arithmetic(step.kind,e.type,e.args[i+1]))
                     result=arithmetic_constant(step.kind,result,e.args[i+1],step.span);
-                else result=operation(opcode(step.kind),e.type,{result,expr(e.args[i+1])},step.span);
+                else result=operation(opcode(step.kind),e.type,
+                                      {result,binary_rhs(step.kind,e.type,e.args[i+1])},step.span);
             }
             return result;
         }
@@ -1936,7 +1953,7 @@ private:
         if (compound && literal_arithmetic(*compound,prepared.type,rhs))
             value=arithmetic_constant(*compound,*prepared.leaf,rhs,s.span);
         else {
-            value=expr(rhs);
+            value=compound?binary_rhs(*compound,prepared.type,rhs):expr(rhs);
             if (compound) value=compound_value(*compound,prepared.type,*prepared.leaf,value,s.span);
         }
         std::vector<Update> updates{{std::move(prepared),value}};

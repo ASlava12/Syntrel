@@ -258,3 +258,9 @@ assert normalized(None) == None
         src.write_text(f"function answer() -> UInt[8]:\n    val x: UInt[8] = 4\n    val y = x + ({expression})\n    return y\n")
         for mode in ("run", "jit"):
             assert ":3:20" in run(mode, src, "answer", error=code).stderr
+
+    for expression, code in [("x << 8", "E_OVERFLOW"), ("x >> -1", "E_SHIFT"),
+                             ("x << 1 << 8", "E_OVERFLOW"), ("x << 1 >> -1", "E_SHIFT")]:
+        src.write_text(f"function answer() -> UInt[8]:\n    val x: UInt[8] = 4\n    return {expression}\n")
+        for mode in ("run", "jit"):
+            assert ":3:" in run(mode, src, "answer", error=code).stderr
