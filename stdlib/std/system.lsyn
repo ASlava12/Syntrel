@@ -1,0 +1,20 @@
+module std.system
+
+public enum Error:
+    Unavailable
+
+function exchange(data: Bytes, operation: UInt[64], token: UInt[64]) -> (UInt[64], UInt[64], Bytes):
+    effects [io]
+    return tcp_exchange(data, operation, token)
+
+## Wall-clock time since the Unix epoch. Use net.monotonic_ns for intervals.
+public function unix_ms() -> Result[UInt[64], Error]:
+    val (status, milliseconds, _) = exchange(b"", 40, 0)
+    if status != 0:
+        return Err(Error.Unavailable)
+    return Ok(milliseconds)
+
+## False for redirected files, pipes and unavailable standard input.
+public function stdin_is_terminal() -> Bool:
+    val (status, terminal, _) = exchange(b"", 41, 0)
+    return status == 0 and terminal == 1

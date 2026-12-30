@@ -1,0 +1,11 @@
+from std import system
+
+@entry
+function main() -> Result[ExitStatus]:
+    val now = system.unix_ms()?
+    if system.stdin_is_terminal():
+        stdout.write_line("terminal")?
+    else:
+        stdout.write_line("redirected")?
+    stdout.write_line(f"{now}")?
+    return Ok(ExitStatus(0))

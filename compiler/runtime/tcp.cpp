@@ -910,7 +910,7 @@ static int take_local_listener() {
 #endif
 #endif
 
-// Only std.net generates these operations. Each execution owns its registry.
+// Only std.net and std.system generate these operations.
 Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,WriteSource source,std::string_view tail,ReadBudget budget,Commit* commit) {
     if (tasks::start) {
         // A task owns a fresh registry. Only client creation, client I/O,
@@ -924,6 +924,21 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         return {0,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(ticks).count())};
     }
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+    if (op==40) {
+        auto now=std::chrono::system_clock::now().time_since_epoch();
+        auto millis=std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
+        if (millis<0) return {2};
+        return {0,static_cast<uint64_t>(millis)};
+    }
+    if (op==41) {
+#ifdef _WIN32
+        DWORD mode{};
+        bool terminal=GetConsoleMode(GetStdHandle(STD_INPUT_HANDLE),&mode)!=0;
+#else
+        bool terminal=::isatty(STDIN_FILENO)==1;
+#endif
+        return {0,terminal?1u:0u};
+    }
     // Bounded retry delay, outside scoped tasks and without a busy loop.
     if (op==39) {
         if (token>60000) return {2};

@@ -300,7 +300,7 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                 call.name.clear();
             }
         }
-        if (contents && file=="<std.net>") {
+        if (contents && (file=="<std.net>" || file=="<std.system>")) {
             for (auto& def:unit.program.functions) if (def.name=="client_exchange" || def.name=="exchange" || def.name=="exchange_pair" || def.name=="exchange_blocks" || def.name=="exchange_range") {
                 auto& call=def.body.at(0).expressions.at(0);
                 if (call.kind!=hir::ExprKind::Call || call.name!="tcp_exchange")
