@@ -9890,7 +9890,23 @@ private:
             }
             if (numeric::domain_included(out.args[0].type,out.type)) break;
             {
-                const auto& source=out.args[0];
+                auto& source=out.args[0];
+                // Only the final AND bounds the value consumed by this cast.
+                // Keep a pure literal on the right so it is defined in the
+                // same MIR block as the AND even if the other operand branches.
+                auto mask=[&](const Expression& e) {
+                    return e.kind==ExprKind::Literal && e.literal &&
+                           numeric::mask_fits(*e.literal,out.type);
+                };
+                if (source.kind==ExprKind::BitAnd) {
+                    if (mask(source.args[1])) break;
+                    if (mask(source.args[0])) {
+                        std::swap(source.args[0],source.args[1]);
+                        break;
+                    }
+                }
+                if (source.kind==ExprKind::Chain && source.steps.back().kind==ExprKind::BitAnd &&
+                    mask(source.args.back())) break;
                 std::optional<Value> known;
                 if (source.kind==ExprKind::Literal) known=source.literal;
                 else if (source.kind==ExprKind::Pos && source.args[0].kind==ExprKind::Literal)

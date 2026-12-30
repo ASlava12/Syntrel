@@ -85,6 +85,10 @@ bool domain_included(Type source,Type target) {
     if (source.is_signed()) return target.is_signed() && target.bits>=source.bits;
     return target.is_signed()?target.bits>source.bits:target.bits>=source.bits;
 }
+bool mask_fits(const Value& mask,const Type& target) {
+    return mask.type.is_fixed_integer() && target.is_fixed_integer() &&
+           !(mask.type.is_signed() && mask.bits.isNegative()) && representable(mask,target);
+}
 bool representable(const Value& source,Type target) {
     if (!source.well_formed() || !target.well_formed()) return false;
     if (target.is_float()) {

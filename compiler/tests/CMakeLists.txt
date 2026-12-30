@@ -849,6 +849,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_recipes COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_recipes.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_recipes PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_masked_cast COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_masked_cast.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_masked_cast PROPERTIES TIMEOUT 90)
     add_test(NAME cli_integer_bytes COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_integer_bytes.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_integer_bytes PROPERTIES TIMEOUT 120)

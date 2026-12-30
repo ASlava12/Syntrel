@@ -849,7 +849,11 @@ std::string Value::format(const DisplayOverride& display) const {
 namespace {
 // The module owns all bindings throughout verification. Tables describe
 // visibility only, including the block-local copy after a transfer.
-using Types = std::unordered_map<Reg, const Type*>;
+struct Definition {
+    const Type* type;
+    const Instruction* instruction; // null for parameters
+};
+using Types = std::unordered_map<Reg, Definition>;
 using Functions = std::unordered_map<std::string, const Function*>;
 [[noreturn]] void fail(std::string message, const Span& span) {
     throw Diagnostic("E_MIR", std::move(message), span);
@@ -885,14 +889,30 @@ void expect(const Type& actual, const Type& expected, const Span& span) {
 }
 const Type& lookup(const Types& global, const Types& scope, Reg id, const Span& span) {
     auto found = scope.find(id);
-    if (found != scope.end()) return *found->second;
+    if (found != scope.end()) return *found->second.type;
     auto parameter = global.find(id);
-    if (parameter != global.end()) return *parameter->second;
+    if (parameter != global.end()) return *parameter->second.type;
     fail("register %" + std::to_string(id) + " is not available in this block at this point", span);
 }
-void define(Types& scope, std::unordered_set<Reg>& ids, const Binding& binding, const Span& span) {
+void define(Types& scope, std::unordered_set<Reg>& ids, const Binding& binding, const Span& span,
+            const Instruction* instruction=nullptr) {
     if (!ids.insert(binding.id).second) fail("duplicate register %" + std::to_string(binding.id), span);
-    scope.emplace(binding.id, &binding.type);
+    scope.emplace(binding.id,Definition{&binding.type,instruction});
+}
+// Only earlier, verified definitions in this block can justify a narrowing.
+// Do not trust a source-level annotation or infer facts across incoming edges.
+bool masked_conversion(const Types& scope,Reg source,const Type& target) {
+    auto definition=[&](Reg reg) -> const Instruction* {
+        auto it=scope.find(reg);
+        return it==scope.end()?nullptr:it->second.instruction;
+    };
+    const auto* op=definition(source);
+    if (!op || op->op!=Op::BitAnd) return false;
+    for (auto operand:op->operands) {
+        const auto* mask=definition(operand);
+        if (mask && mask->op==Op::Constant && numeric::mask_fits(*mask->literal,target)) return true;
+    }
+    return false;
 }
 void instruction(const Instruction& inst, const Types& global, const Types& scope, const Functions& functions,VerifyLimits limits,
                  const std::unordered_set<Reg>& terminal_owned_inputs) {
@@ -1171,8 +1191,9 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::ConvertExact:
         arity(1);
-        if (!numeric::domain_included(args[0],inst.result.type))
-            fail("exact conversion is not proven by the source type",s);
+        if (!numeric::domain_included(args[0],inst.result.type) &&
+            !masked_conversion(scope,inst.operands[0],inst.result.type))
+            fail("exact conversion is not proven by the source type or mask",s);
         break;
     case Op::CodePoint:
         arity(1);expect(args[0],Type::character(),s);expect(inst.result.type,Type::natural(32),s);break;
@@ -1636,7 +1657,7 @@ void schedule_releases(Block& block,Types& scope) {
     auto last=[&](Reg r) {
         auto it=scope.find(r);
         if (it==scope.end()) return;
-        const auto& t=*it->second;
+        const auto& t=*it->second.type;
         if (next<block.instructions.size() && owns(t) && !t.contains_reader())
             block.releases.emplace_back(next,r);
         scope.erase(it);
@@ -1794,7 +1815,7 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
                         remaining_globals->erase(reg);
                     }
                 }
-                define(scope, ids, inst.result, inst.span);
+                define(scope, ids, inst.result, inst.span,&inst);
             }
             terminator(block.exit, f, remaining_globals?*remaining_globals:global, scope);
             schedule_releases(block,scope);

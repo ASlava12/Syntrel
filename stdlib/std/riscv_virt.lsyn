@@ -38,15 +38,12 @@ public function put_hex(value: UInt[64]) -> Bool:
     var shift: UInt[8] = 64
     while shift > 0:
         shift -= 4
-        match ((value >> shift) & 15).try_as::[UInt[8]]():
-            case Ok(digit):
-                var ascii: UInt[8] = digit + 48
-                if digit >= 10:
-                    ascii = digit + 87
-                if not put_byte(ascii):
-                    return false
-            case Err(_):
-                return false
+        val digit = ((value >> shift) & 15) as UInt[8]
+        var ascii: UInt[8] = digit + 48
+        if digit >= 10:
+            ascii = digit + 87
+        if not put_byte(ascii):
+            return false
     return true
 
 # Terminal M-mode trap record: T mcause mepc mtval followed by LF.
@@ -140,11 +137,7 @@ public function user_fill[Storage](inout buffer: ring.Queue[UInt[8], Storage]) -
             break
         var remaining = count
         while remaining > 0:
-            match (batch & 255).try_as::[UInt[8]]():
-                case Ok(value):
-                    ignore buffer.push(value)
-                case Err(_):
-                    return buffer.length() - before
+            ignore buffer.push((batch & 255) as UInt[8])
             batch >>= 8
             remaining -= 1
         if count < limit:

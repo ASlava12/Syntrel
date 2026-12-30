@@ -158,6 +158,24 @@ void conversion() {
     check(interpret(m,"f",{number(source,255)})==number(target,255),"unsigned widen");
     reject("E_MIR",[&]{VerifiedModule::verify({{operation(target,Op::ConvertExact,{},source)}});});
     reject("E_MIR",[&]{VerifiedModule::verify({{operation(Type::integer(8),Op::Add,Type::integer(8,OverflowPolicy::Wrapping))}});});
+    // Build MIR directly, without the source check. A nearby AND on a
+    // different register must not justify a narrowing conversion.
+    auto masked=[&](Op op,int mask,Reg converted,Type to) {
+        auto from=Type::integer(16);
+        Function f{"masked",{{0,from}},to,{{{},{
+            {{1,from},Op::Constant,{},number(from,mask),{},site},
+            {{2,from},op,{0,1},{},{},site},
+            {{3,to},Op::ConvertExact,{converted},{},{},site}},
+            {ExitKind::Return,3,{},site}}},site};
+        return VerifiedModule::verify({{f}});
+    };
+    auto narrow=masked(Op::BitAnd,255,2,source);
+    check(interpret(narrow,"masked",{number(Type::integer(16),-2)})==number(source,254),"masked signed input");
+    reject("E_MIR",[&]{masked(Op::BitAnd,256,2,source);});
+    reject("E_MIR",[&]{masked(Op::BitAnd,-1,2,Type::integer(8));});
+    reject("E_MIR",[&]{masked(Op::BitAnd,128,2,Type::integer(8));});
+    reject("E_MIR",[&]{masked(Op::BitOr,255,2,source);});
+    reject("E_MIR",[&]{masked(Op::BitAnd,255,0,source);});
     auto invalid=Type{TypeKind::Bool,1,OverflowPolicy::Saturating};
     reject("E_MIR",[&]{VerifiedModule::verify({{operation(invalid,Op::Equal)}});});
 }
