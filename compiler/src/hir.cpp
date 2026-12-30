@@ -10943,9 +10943,81 @@ private:
                 }
             }
         }
+        // A peer can fill a hole, but cannot override explicit context or
+        // a type supplied by the callback's own arguments.
+        struct Peers {
+            std::optional<Type> type;
+            bool conflict{};
+            void add(Type value) {
+                if (symbolic(value) || pending_result(value)) return;
+                if (!type) type=std::move(value);
+                else if (*type!=value) conflict=true;
+            }
+        };
+        Resolver& resolver;
+        explicit LambdaIndex(Resolver& owner):resolver(owner) {}
+        std::map<const Stmt*,Peers> groups;
+        std::map<const Expr*,const Peers*> peers;
+        const Type* peer(const Expr* root) const {
+            auto it=peers.find(root);
+            if (it==peers.end() || it->second->conflict || !it->second->type) return nullptr;
+            return &*it->second->type;
+        }
+        // Only independent evidence. Never resolve a callback body, execute
+        // a guard or ask another arm for its own inferred type.
+        std::optional<Type> evidence(const Expr& value,std::size_t depth=0,bool closed=false) const {
+            if (depth>=resolver.limits_.nesting || (closed && (value.kind==ExprKind::Name || value.kind==ExprKind::Call))) return {};
+            if (value.kind==ExprKind::Name) {
+                auto binding=lookup(value.name);
+                if (binding.depth) {
+                    auto* decl=binding.declaration;
+                    if (!decl || binding.capture || (decl->kind!=StmtKind::Val && decl->kind!=StmtKind::Var))
+                        return {};
+                    if (decl->annotation) return *decl->annotation;
+                    // A later initializer can be read structurally, but its
+                    // names belong to the declaration's own lexical scope.
+                    if (decl->expressions.size()==1)
+                        return evidence(decl->expressions.front(),depth+1,true);
+                    return {};
+                }
+            }
+            if (auto* type=resolver.lambda_local_type(value)) return *type;
+            if (value.kind==ExprKind::Call) {
+                auto root=value.name.substr(0,value.name.find('.'));
+                if (lookup(root).depth || resolver.bindings_.contains(root) || !value.owner_specialization.empty()) return {};
+                auto name=resolver.visible_callee(value);
+                auto it=resolver.signatures_.find(name);
+                if (it==resolver.signatures_.end()) return {};
+                const auto& sig=it->second;
+                if (sig.receiver || sig.variant || sig.constant || !sig.type_parameters.empty()) return {};
+                resolver.consult(name,sig,false);
+                return sig.result;
+            }
+            if (!aggregate(value.kind)) return {};
+            if (value.target) return *value.target;
+            if (value.kind==ExprKind::List || value.kind==ExprKind::Array) {
+                if (value.args.empty() || value.args.size()>UINT32_MAX) return {};
+                auto item=evidence(value.args.front(),depth+1,closed);
+                if (!item) return {};
+                for (std::size_t i=1;i<value.args.size();++i)
+                    if (evidence(value.args[i],depth+1,closed)!=item) return {};
+                return value.kind==ExprKind::List?Type::list(std::move(*item)):
+                    Type::array(std::move(*item),static_cast<std::uint32_t>(value.args.size()));
+            }
+            std::vector<Type> fields;
+            for (const auto& arg:value.args) {
+                auto field=evidence(arg,depth+1,closed);
+                if (!field) return {};
+                fields.push_back(std::move(*field));
+            }
+            if (value.kind==ExprKind::Tuple) return Type::tuple(std::move(fields));
+            if (value.labels.size()!=fields.size()) return {};
+            return Type::record(value.labels,std::move(fields));
+        }
         struct Context {
             const Type* type{};
             std::optional<Assignment> write;
+            Peers* peers{};
         };
         const Type boolean=Type::boolean();
         Context expected(const Stmt& stmt,const Type* result,const Context* tail) const {
@@ -10964,7 +11036,7 @@ private:
                 return {nullptr,Assignment{&stmt,lookup(stmt.name)}};
             return {};
         }
-        void block(const std::vector<Stmt>& body,const Type* result,const Context* tail=nullptr) {
+        void block(std::span<const Stmt> body,const Type* result,const Context* tail=nullptr) {
             auto base=path.size();
             for (const auto& stmt:body) {
                 for (const auto& step:stmt.target_path) if (step.index) expression(*step.index);
@@ -10973,6 +11045,20 @@ private:
                 // can shadow it. Never apply the result to the match subject.
                 auto* last=&stmt==&body.back()?tail:nullptr;
                 auto context=expected(stmt,result,last);
+                if (stmt.kind==StmtKind::Match && !stmt.annotation &&
+                    (stmt.match_mode==MatchMode::Val || stmt.match_mode==MatchMode::Var))
+                    context.peers=&groups[&stmt];
+                if (context.peers && stmt.kind==StmtKind::Evaluate && stmt.expressions.size()==1) {
+                    const auto& root=stmt.expressions.front();
+                    auto* stage=&hint_stage(root);
+                    peers.emplace(stage,context.peers);
+                    if (auto type=evidence(root)) context.peers->add(std::move(*type));
+                    if (root.kind==ExprKind::Name) {
+                        auto local=lookup(root.name);
+                        if (auto it=calls.find(local.declaration);it!=calls.end())
+                            it->second.contextual.push_back({nullptr,stage,local.depth});
+                    }
+                }
                 if (stmt.kind!=StmtKind::Match && (context.type || context.write) &&
                     stmt.expressions.size()==1 && !calls.empty()) {
                     const auto& root=stmt.expressions.front();
@@ -11258,7 +11344,7 @@ private:
         }
         return type;
     }
-    std::optional<Type> callback_hint(const CallbackSite& site,SourceHints& hints) {
+    std::optional<Type> callback_hint(const CallbackSite& site,SourceHints& hints,bool peer=false) {
         // Walk the argument path once, then solve it outside in. At each
         // step generic_call_hint skips the child on that path. Its sibling
         // queries run bottom up only, so they cannot re-enter this walk.
@@ -11273,7 +11359,9 @@ private:
         // latest substitution alive until the next call consumes it.
         std::optional<Type> owner;
         const auto* root=path.empty()?site.source:path.back()->parent;
-        const Type* context=root->expected?nullptr:assignment_hint(root->expression,site.depth,hints);
+        const Type* context=peer?lambda_index_->peer(root->expression):
+            root->expected?nullptr:assignment_hint(root->expression,site.depth,hints);
+        if (peer && !context) return {};
         auto project=[&](const HintNode& node,std::size_t slot,bool callback) -> const Type* {
             if (!node.expression) return nullptr;
             const auto& value=*node.expression;
@@ -11366,9 +11454,34 @@ private:
             if (auto target=callback_hint(site,sources))
                 apply(*target);
         }
+        if (missing && !lambda_index_->peers.empty()) {
+            for (const auto& use:uses.contextual) {
+                if (auto* type=lambda_index_->peer(use.root)) apply(*type);
+                if (!missing) break;
+            }
+            for (const auto& site:uses.passed) {
+                if (!missing) break;
+                if (auto target=callback_hint(site,sources,true)) apply(*target);
+            }
+        }
         for (std::size_t i=0;i<hints.size();++i)
             if (hints[i].flexible && !lambda.lambda_parameters[i].annotation)
                 lambda.lambda_parameters[i].annotation=*hints[i].type;
+    }
+    static bool needs_peer_index(const Stmt& stmt) {
+        if (stmt.kind!=StmtKind::Match || stmt.annotation ||
+            (stmt.match_mode!=MatchMode::Val && stmt.match_mode!=MatchMode::Var)) return false;
+        std::vector<const Stmt*> pending{&stmt};
+        while (!pending.empty()) {
+            auto* next=pending.back();
+            pending.pop_back();
+            for (const auto& arm:next->cases) {
+                if (std::any_of(arm.body.begin(),arm.body.end(),needs_lambda_inputs)) return true;
+                if (!arm.body.empty() && arm.body.back().kind==StmtKind::Match &&
+                    arm.body.back().match_mode==MatchMode::Statement) pending.push_back(&arm.body.back());
+            }
+        }
+        return false;
     }
     std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting,bool split_tail=false,
                                                       const Type* tail_type=nullptr) {
@@ -11380,15 +11493,19 @@ private:
             if (split_tail && &stmt==&body.back()) break;
             auto prior_break=loop_has_break_;
             std::unique_ptr<Stmt> inferred;
-            if (needs_lambda_inputs(stmt)) {
+            const bool local=needs_lambda_inputs(stmt);
+            if (local || (needs_peer_index(stmt) && (!lambda_index_ || !lambda_index_->groups.contains(&stmt)))) {
                 // An arm-local lambda can see a shadowing case binding.
                 // Its tail receives the already resolved outer destination.
                 if ((!index && tail_type) || !lambda_index_ || !lambda_index_->calls.contains(&stmt)) {
-                    index=std::make_unique<LambdaIndex>();
+                    index=std::make_unique<LambdaIndex>(*this);
                     LambdaIndex::Context tail{tail_type,{}};
-                    index->block(body,&return_type(),tail_type?&tail:nullptr);
+                    // Earlier statements already have checked types in bindings_.
+                    index->block(std::span(body).subspan(&stmt-body.data()),&return_type(),tail_type?&tail:nullptr);
                     lambda_index_=index.get();
                 }
+            }
+            if (local) {
                 inferred=std::make_unique<Stmt>(stmt);
                 infer_lambda_inputs(inferred->expressions.front(),lambda_index_->calls.at(&stmt));
             }

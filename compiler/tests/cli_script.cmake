@@ -120,6 +120,16 @@ function matched(flag: Bool) -> (List[Int], Int):
     return (data[0], calls)
 assert matched(true) == ([], 1)
 assert matched(false) == ([2], 1)
+function positives(flag: Bool) -> List[Int]:
+    val positive = x => x > 0
+    val items = match flag:
+        case true:
+            list.filter([], positive)
+        case false:
+            [42]
+    return items
+assert positives(true) == []
+assert positives(false) == [42]
 function keep_function[T](f: (T) -> T effects []) -> (T) -> T effects []:
     return f
 function next_value() -> (Int) -> Int effects []:
