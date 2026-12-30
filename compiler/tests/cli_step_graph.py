@@ -650,7 +650,7 @@ function boot(x: UInt[64]) -> UInt[64]:
     assert dispatch_targets(shared, "returned") == complete
     via_pointer = masked.replace("    return choose_slot(x)", """    val fn: (UInt[64]) -> UInt[64] effects [] = choose_slot
     return fn(x)""")
-    assert dispatch_targets(via_pointer, "returned") == complete
+    assert dispatch_targets(via_pointer, "returned") == limited
     recursive_result = masked.replace("    return choose_slot(x)", """    if x > 0:
         return select_slot(x - 1)
     return x & 5""")
@@ -664,6 +664,39 @@ function boot(x: UInt[64]) -> UInt[64]:
             for arg in args:
                 out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "returned", str(arg)], timeout=10)
                 assert int(out) == 83, (arg, out)
+
+    # Resolve all possible selectors before narrowing the next call.
+    # In chained, the first lookup excludes raw_slot only after a pass.
+    assert dispatch_targets(masked, "indirect") == limited
+    assert dispatch_targets(masked, "chained") == limited
+    selectors = graph("chained")
+    choices = [{selectors[i][0] for i in site} for _, _, _, sites in selectors[0][1].values()
+               for site in sites if len(site) > 1]
+    assert choices == [{"even_slot", "odd_slot"}] * 2, choices
+    unrestricted = masked.replace("        select = odd_slot", "        select = raw_slot")
+    assert dispatch_targets(unrestricted, "indirect") == complete
+    # In the chain, raw_slot can now select itself and ultimately audit.
+    assert dispatch_targets(unrestricted, "chained") == complete
+    unknown = masked.replace("        select = odd_slot", "        select = (v) => x")
+    assert dispatch_targets(unknown, "indirect") == complete
+    captured = masked.replace("        select = odd_slot", "        select = (v) => (v & 4) | (x & 1)")
+    assert dispatch_targets(captured, "indirect") == limited
+    opaque = masked.replace("        select = odd_slot", """        val other: (UInt[64]) -> UInt[64] effects [] = raw_slot
+        val items = [other]
+        select = items[0]""")
+    path.write_text(opaque)
+    unsupported("indirect", b"unknown indirect call target")
+    for source, entry, args in [(masked, "indirect", (0x53000, 0x53004, 0x51008, 0x5100c)),
+                                (masked, "chained", (0x53004, 0x51008, 0x5100c)),
+                                (unrestricted, "indirect", (0x5200a,)),
+                                (unrestricted, "chained", (0x5200a,)),
+                                (captured, "indirect", (0x53008, 0x51009))]:
+        path.write_text(source)
+        budget = automatic(entry, graph(entry))
+        for mode in ("run", "jit"):
+            for arg in args:
+                out = subprocess.check_output([cli, mode, "--steps", str(budget), path, entry, str(arg)], timeout=10)
+                assert int(out) == 83, (entry, arg, out)
 
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.

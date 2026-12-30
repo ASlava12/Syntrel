@@ -64,7 +64,7 @@ inline std::unordered_map<Reg,Congruence> strides(const Function& f, const auto*
                 const auto value=inst.literal->bits.getZExtValue();
                 literals.emplace(id,value);
                 merge(id,{value,0});
-            } else if (inst.op==Op::Call && inputs && inputs->contains(id)) {
+            } else if (is_call(inst.op) && inputs && inputs->contains(id)) {
                 merge(id,inputs->at(id).stride);
             } else if (inst.op==Op::Add && inst.result.type.overflow==OverflowPolicy::Checked) {
                 const auto& args=inst.operands;
@@ -252,8 +252,8 @@ inline std::unordered_set<Reg> proven_array_indices(
                 }
                 continue;
             }
-            if (inst.op==Op::Call && inputs && inputs->contains(id)) {
-                // Supplied domains for direct results are valid only on
+            if (is_call(inst.op) && inputs && inputs->contains(id)) {
+                // Supplied domains for call results are valid only on
                 // the continuation where the call succeeded.
                 upper.emplace(id,inputs->at(id).high);
                 continue;

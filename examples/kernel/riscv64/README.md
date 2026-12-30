@@ -3085,3 +3085,33 @@ syntrel emit-object "$src" returned returned.o riscv64-virt --stack-guard --repo
 Для проверки замените второе выражение в `choose_slot` на `x & 7`.
 В графе вызовов внутри `dispatch` появится `audit`. Тест QEMU
 проверяет этот путь на входе `0x5200a`.
+
+### Индекс из косвенного вызова (ADR 1164)
+
+В [masked_table.lsyn](masked_table.lsyn) функция `indirect` выбирает
+между `even_slot` и `odd_slot`. Первая возвращает 0 или 4, вторая —
+1 или 5. Ни одна из них не возвращает индекс 2 с обработчиком `audit`.
+
+Функция `chained` использует полученный индекс для выбора ещё одной
+функции из таблицы `selectors`. В ячейке 2 лежит `raw_slot`, которая
+может вернуть любое число от 0 до 7. Первый выбор исключает эту ячейку,
+поэтому при втором выборе снова доступны только `even_slot` и `odd_slot`.
+
+```sh
+src=examples/kernel/riscv64/masked_table.lsyn
+for entry in indirect chained; do
+    syntrel step-graph "$src" "$entry"
+    syntrel step-bound "$src" "$entry"
+    syntrel emit-object "$src" "$entry" "$entry.o" riscv64-virt --stack-guard --report
+done
+syntrel run --steps 52 "$src" indirect 339972
+syntrel jit --steps 73 "$src" chained 331784
+```
+
+Оба запуска возвращают 83. Для `indirect` на том же исходном коде
+расчётная граница снизилась с 54 до 52 шагов, а запас стека с защитой —
+с 3472 до 2688 байт. Для `chained` в этой сборке получено 73 шага
+и 2880 байт. Глубина вызовов в обоих случаях равна 4.
+
+Если в ветке `if` присвоить `select = raw_slot`, индекс 2 снова
+станет возможным. Тест QEMU проверяет этот случай на входе `0x5200a`.

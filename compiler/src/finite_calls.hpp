@@ -7,6 +7,7 @@
 #include <vector>
 
 namespace lang::detail {
+using FiniteCalls=std::unordered_map<const Instruction*,std::vector<const Function*>>;
 using CallbackArrays=std::unordered_map<const Function*,std::unordered_map<Reg,const Type*>>;
 using CallbackIndices=std::unordered_map<const Function*,IndexDomains>;
 
@@ -14,7 +15,8 @@ using CallbackIndices=std::unordered_map<const Function*,IndexDomains>;
 // callee contributes the entire domain, never an empty set. This lets
 // both arguments and results propagate around cycles without assuming
 // that the first path into a function is its only input.
-inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& tables) {
+inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& tables,
+                                        const FiniteCalls& known) {
     if (tables.empty()) return {};
     struct Call { const Function* fn; const Instruction* site; };
     struct State {
@@ -41,13 +43,23 @@ inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& t
                 for (const auto& task:inst.task_callees) states[code.definitions.at(task)].external=true;
                 if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate)
                     states[code.definitions.at(inst.callee)].external=true;
-                if (inst.op!=Op::Call) continue;
-                auto* target=code.definitions.at(inst.callee);
-                state.calls.push_back({target,&inst});
-                states[target].callers.push_back({f,&inst});
+                auto link=[&](const Function* target) {
+                    state.calls.push_back({target,&inst});
+                    states[target].callers.push_back({f,&inst});
+                };
+                if (inst.op==Op::Call) link(code.definitions.at(inst.callee));
+                else if (inst.op==Op::CallIndirect && u64(inst.result.type)) {
+                    // Only a completed analysis can supply an exhaustive
+                    // set. Captures and indirect arguments remain unknown.
+                    if (auto it=known.find(&inst);it!=known.end())
+                        for (auto* target:it->second) {
+                            states[target].external=true;
+                            link(target);
+                        }
+                }
             }
     }
-    // Follow arguments upstream and direct UInt64 returns downstream.
+    // Follow arguments upstream and known UInt64 returns downstream.
     std::vector<const Function*> dependencies;
     for (auto* f:code.discovered) if (tables.contains(f)) dependencies.push_back(f);
     while (!dependencies.empty()) {
@@ -88,8 +100,12 @@ inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& t
                 if (!first) it->second=it->second.join(d);
             }
         }
-        for (auto [target,site]:state.calls)
-            if (u64(target->result)) inputs.emplace(site->result.id,states.at(target).result);
+        for (auto [target,site]:state.calls) {
+            if (!u64(target->result)) continue;
+            const auto& d=states.at(target).result;
+            auto [it,first]=inputs.emplace(site->result.id,d);
+            if (!first) it->second=it->second.join(d);
+        }
 
         IndexDomains previous;
         previous.swap(state.values);
@@ -124,8 +140,8 @@ inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& t
 // A call site pays for exactly one target. Follow callable values through
 // SSA joins, widening and parameters whose callers are all direct. An
 // unknown producer poisons the entire set, including across loop backedges.
-using FiniteCalls=std::unordered_map<const Instruction*,std::vector<const Function*>>;
-inline FiniteCalls finite_calls(const auto& code) {
+inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
+                                 const CallbackIndices& indices) {
     using Path=std::vector<std::size_t>;
     struct Key {
         std::string_view name;
@@ -187,20 +203,8 @@ inline FiniteCalls finite_calls(const auto& code) {
             work.emplace_back(Key{fn.name,p.id,path},nullptr);
         });
     };
-    CallbackArrays tables;
-    for (std::size_t i=0;i<code.discovered.size();++i) {
-        auto* f=code.discovered[i];
-        if (code.parents[i]==SIZE_MAX) external(*f);
-        auto remember=[&](const Binding& p) {
-            if (p.type.is_array() && p.type.contains_callable()) tables[f].emplace(p.id,&p.type);
-        };
-        for (const auto& p:f->parameters) remember(p);
-        for (const auto& b:f->blocks) {
-            for (const auto& p:b.parameters) remember(p);
-            for (const auto& inst:b.instructions) remember(inst.result);
-        }
-    }
-    const auto indices=callback_indices(code,tables);
+    for (std::size_t i=0;i<code.discovered.size();++i)
+        if (code.parents[i]==SIZE_MAX) external(*code.discovered[i]);
     for (auto* f:code.discovered) {
         const auto& reached=code.blocks.at(f->name);
         const auto arrays=tables.find(f);
@@ -338,6 +342,36 @@ inline FiniteCalls finite_calls(const auto& code) {
             for (auto [name,target]:node.targets) calls[site].push_back(target);
     }
     return calls;
+}
+
+inline FiniteCalls finite_calls(const auto& code) {
+    CallbackArrays tables;
+    for (std::size_t i=0;i<code.discovered.size();++i) {
+        auto* f=code.discovered[i];
+        auto remember=[&](const Binding& p) {
+            if (p.type.is_array() && p.type.contains_callable()) tables[f].emplace(p.id,&p.type);
+        };
+        for (const auto& p:f->parameters) remember(p);
+        for (const auto& b:f->blocks) {
+            for (const auto& p:b.parameters) remember(p);
+            for (const auto& inst:b.instructions) remember(inst.result);
+        }
+    }
+    // Start with unrestricted indirect results. Each round consumes
+    // only complete target sets from the preceding round. A chain of
+    // indexed selectors can expose another refinement at each step.
+    FiniteCalls known;
+    for (unsigned round=0;round<8;++round) {
+        auto indices=callback_indices(code,tables,known);
+        auto calls=resolve_calls(code,tables,indices);
+        if (tables.empty() || calls==known) return calls;
+        if (round==0 && std::none_of(calls.begin(),calls.end(),[](const auto& entry) {
+                const auto* site=entry.first;
+                return site->op==Op::CallIndirect && array_bounds::u64(site->result.type);
+            })) return calls;
+        known=std::move(calls);
+    }
+    return known;
 }
 
 // Promote only a fully verified set. The last target is exhaustive.

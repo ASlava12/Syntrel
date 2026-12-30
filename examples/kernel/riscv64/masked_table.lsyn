@@ -72,3 +72,30 @@ function select_slot(x: UInt[64]) -> UInt[64]:
 
 function returned(x: UInt[64]) -> UInt[64]:
     return route(select_slot(x), x >> 12)
+
+function even_slot(x: UInt[64]) -> UInt[64]:
+    return x & 4
+
+function odd_slot(x: UInt[64]) -> UInt[64]:
+    return (x & 4) | 1
+
+function indirect(x: UInt[64]) -> UInt[64]:
+    var select: (UInt[64]) -> UInt[64] effects [] = even_slot
+    if (x & 8) != 0:
+        select = odd_slot
+    return route(select(x), x >> 12)
+
+function chained(x: UInt[64]) -> UInt[64]:
+    var select: (UInt[64]) -> UInt[64] effects [] = even_slot
+    if (x & 8) != 0:
+        select = odd_slot
+    val initial: (UInt[64]) -> UInt[64] effects [] = even_slot
+    var selectors = array.fill(initial, 8)
+    selectors[1] = odd_slot
+    selectors[5] = odd_slot
+    selectors[2] = raw_slot
+    val next = selectors[select(x)]
+    return route(next(x), x >> 12)
+
+function raw_slot(x: UInt[64]) -> UInt[64]:
+    return x & 7
