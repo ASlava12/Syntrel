@@ -18,9 +18,9 @@ def read_graph(text):
             blocks, automatic, local, parents = {}, {}, {}, {}
             functions[index] = tail, blocks, automatic, local, parents
         elif kind in ("visits", "visits_per_entry"):
-            if index not in blocks or index in automatic or index in local or int(tail) < 0:
-                raise ValueError(line)
             destination = automatic if kind == "visits" else local
+            if index not in blocks or index in destination or int(tail) < 0:
+                raise ValueError(line)
             destination[index] = int(tail)
         elif kind == "visits_le":
             if index not in local or index in parents or index == int(tail):
@@ -50,10 +50,11 @@ def costs(functions, visits):
         # The entry consumes one level. Sibling calls reuse their depth.
         depths[fid] = 1 + max((depths[t] for _, _, _, targets in blocks.values()
                                for t in targets), default=0)
-        cuts = dict(visits.get(name, {}))
-        if cuts.keys() & automatic.keys():
-            raise ValueError(f"Redundant manual loop bound for {name}")
-        cuts.update(automatic)
+        cuts = dict(automatic)
+        for i, count in visits.get(name, {}).items():
+            if i not in blocks or count < 0 or (i in automatic and count >= automatic[i]):
+                raise ValueError(f"Invalid or redundant manual loop bound for {name}")
+            cuts[i] = count
         # Relative bounds need a finite anchor. Never promote a per-entry
         # count to a total or use a child to bound its parent.
         order = TopologicalSorter({i: [parent] for i, parent in parents.items()})
@@ -82,7 +83,7 @@ def loader_visits(functions, *, use_local=False, search_only=False):
                 loader[loader.index(b"function validate("):loader.index(b"function dispatch(")]]
     code = [line.partition(b"#")[0].rstrip() for part in reviewed for line in part.splitlines()]
     digest = sha256(b"\n".join(line for line in code if line)).hexdigest()
-    if digest != "0eedb6296dafb67995d1f72d6df62e7f111f25477ec850e93a83bca49a281b4a":
+    if digest != "6050dd5990caaa3cbb3896ad323f367bcc14f55218f331d8d9512f36c43e3bdb":
         raise ValueError(f"Review ADR 1128 loop invariants after source change ({digest})")
     # Count header visits, including the final failed condition.
     gaps = 5
@@ -90,7 +91,7 @@ def loader_visits(functions, *, use_local=False, search_only=False):
     # If two gaps admit the stack, the other also admits the final tables.
     prefixes = sum(gaps ** i for i in range(4)) + gaps ** 3
     name = "std::frames::plan_runs::[Array[Unit, 10], Array[Unit, 5]]"
-    blocks, local, parents = next((b, l, p) for n, b, _, l, p in functions.values() if n == name)
+    blocks, automatic, local, parents = next((b, a, l, p) for n, b, a, l, p in functions.values() if n == name)
     headers = {j for i, (_, _, edges, _) in blocks.items() for j in edges if j <= i}
 
     def header(marker):
@@ -102,6 +103,9 @@ def loader_visits(functions, *, use_local=False, search_only=False):
 
     search = header(b"while depth < N:")
     rollback = header(b"while true:")
+    generic = 1 + (gaps + 1) * sum(gaps ** i for i in range(5))
+    if automatic.get(search) != generic or automatic.get(rollback) != generic:
+        raise ValueError(f"Review generic DFS bounds for {name}: {automatic}")
     search_visits = prefixes * (gaps + 1) + 1
     if search_only:
         if parents.get(rollback) != search:
@@ -124,6 +128,15 @@ def check(cli):
     text = subprocess.check_output([cli, "step-graph", src / "loader.lsyn", "validate"],
                                    text=True, timeout=20)
     functions = read_graph(text)
+    # For arbitrary request sizes all five choices may be available at
+    # every level. Cross-check this unconditional bound before using the
+    # tighter constraints imposed by this particular loader.
+    generic, generic_depths = costs(functions, {})
+    report = subprocess.check_output([cli, "step-bound", src / "loader.lsyn", "validate"],
+                                     text=True, timeout=20)
+    if report != f"steps\t{generic[0]}\ncall_depth\t{generic_depths[0]}\n":
+        raise ValueError("Compiler and independent cost calculation disagree")
+    print(f"loader.validate without loader invariants {generic[0]}")
     visits = loader_visits(functions)
     totals, depths = costs(functions, visits)
     local_totals, _ = costs(functions, loader_visits(functions, use_local=True))

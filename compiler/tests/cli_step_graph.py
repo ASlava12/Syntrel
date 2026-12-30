@@ -59,10 +59,71 @@ function recurse(x: Int) -> Int:
     unsupported("wrapper", b"direct synchronous calls", b"return fn(x)")
     unsupported("trial", b"direct synchronous calls",
                 source=Path(__file__).parent / "fixtures/task_scalar_join.lsyn")
-    unsupported("validate", b"unknown loop visit bound", b"5 visits per entry", b"while true:",
-                b"while depth < N", b"std::frames::plan_runs", b"total visits bounded by the enclosing loop",
-                source=Path(__file__).resolve().parents[2] / "examples/kernel/riscv64/loader.lsyn")
+    original = path.read_text()
+    # Three choices (0, 2, 4) and one exhausted bucket at each level.
+    # Visiting every node takes 4*(1+3+9) iterations. The bound also
+    # includes the possible final failed header check.
+    search = """function search(push: Bool) -> Int:
+    var choices = array.fill(0 as UInt[64], 3)
+    var d: UInt[64] = 0
+    var ticks = 0
+    while d < 3:
+        ticks += 1
+        if choices[d] < 5:
+            if push and d < 2:
+                d += 1
+            else:
+                choices[d] += 2
+        else:
+            if d == 0:
+                return ticks
+            choices[d] = 0
+            d -= 1
+            choices[d] += 2
+    return ticks
+"""
+    for levels, stop, k in [(3, 5, 3), (3, 4, 2), (3, 1, 1), (5, 10, 5)]:
+        path.write_text(search.replace("choices[d] < 5", f"choices[d] < {stop}")
+                        .replace("64], 3)", f"64], {levels})")
+                        .replace("while d < 3", f"while d < {levels}")
+                        .replace("and d < 2", f"and d < {levels-1}"))
+        functions = graph("search")
+        full = (k + 1) * sum(k**i for i in range(levels))
+        assert list(functions[0][2].values()) == [full + 1], functions
+        budget = automatic("search", functions)
+        for mode, flag in product(("run", "jit"), ("false", "true")):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "search", flag],
+                                          timeout=10)
+            assert int(out) == (full if flag == "true" else k+1), out
 
+    # A shorter retry stride must govern the entire prefix count.
+    path.write_text(search.replace("choices[d] += 2", "choices[d] += 1", 1))
+    mixed = graph("search")
+    assert list(mixed[0][2].values()) == [1 + 6 * (1 + 5 + 25)], mixed
+    automatic("search", mixed)
+
+    for bad in [
+        search.replace("as UInt[64]", "as Wrapping[UInt[64]]"),
+        search.replace("as UInt[64]", "as Saturating[UInt[64]]"),
+        search.replace("d: UInt[64]", "d: Wrapping[UInt[64]]"),
+        search.replace("d: UInt[64]", "d: Saturating[UInt[64]]"),
+        search.replace("choices[d] += 2", "choices[d] = 0"),
+        search.replace("choices[d] += 2", "choices[0] += 2"),
+        search.replace("choices[d] += 2", "choices[d] += 0"),
+        search.replace("choices[d] < 5", "choices[0] < 5"),
+        search.replace("choices[d] < 5", "choices[d] < 5 or push"),
+        search.replace("d -= 1", "d -= 1\n            choices[d] = 0"),
+        search.replace("d -= 1", "d -= 1\n            d += 1"),
+        search.replace("d += 1", "d += 2"),
+        search.replace("d: UInt[64] = 0", "d: UInt[64] = 1"),
+        search.replace("d -= 1\n            choices[d] += 2",
+                       "d -= 1\n            choices[d] += 2\n            d -= 1"),
+        search.replace("3)", "64)").replace("d < 3", "d < 64"),
+    ]:
+        path.write_text(bad)
+        unsupported("search", b"unknown loop visit bound")
+
+    path.write_text(original)
     totals, depths = costs(graph("branch"), {})
     bound = automatic("branch", graph("branch"))
     assert bound == 9 and depths[0] == 2, depths

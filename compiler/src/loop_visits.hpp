@@ -1,6 +1,7 @@
 #pragma once
 #include "array_bounds.hpp"
 #include "iteration_site.hpp"
+#include "search_visits.hpp"
 #include "lang/numeric.hpp"
 #include <algorithm>
 #include <set>
@@ -909,6 +910,31 @@ inline LoopVisits loop_visits(const Function& f,
         }
         return zero;
     };
+    auto search=[&](BlockId h,const Instruction& test)->std::optional<U> {
+        if (test.op!=Op::Less || test.operands.size()!=2) return {};
+        const auto levels=literal(test.operands[1]);
+        if (!levels || !*levels) return {};
+        auto checked=[](const Type& t) {
+            return t.kind==TypeKind::Unsigned && t.overflow==OverflowPolicy::Checked && t.bits<=64;
+        };
+        const auto& params=f.blocks[h].parameters;
+        auto d=std::find_if(params.begin(),params.end(),
+                [&](const Binding& b){return b.id==test.operands[0];});
+        if (d==params.end() || !checked(d->type) || !inputs.contains(d->id)) return {};
+        bool seed=false;
+        for (auto arg:inputs.at(d->id)) if (owner[arg.from]!=h) {
+            if (literal(arg.value)!=0) return {};
+            seed=true;
+        }
+        if (!seed) return {};
+        std::size_t fuel=65536; // cap path-sensitive analysis across candidate arrays
+        for (std::size_t i=0;i<params.size() && fuel;++i) {
+            const auto& t=params[i].type;
+            if (t.kind==TypeKind::Array && t.extent==*levels && checked(t.elements.front()))
+                if (auto n=search_visits(f,h,owner,d-params.begin(),i,*levels,literal,fuel)) return n;
+        }
+        return {};
+    };
     while (!order.empty()) {
         const auto h=order.back();
         order.pop_back();
@@ -943,12 +969,20 @@ inline LoopVisits loop_visits(const Function& f,
         if (!loop) loop=compound(h,outer,component);
         const bool tail=!loop;
         if (tail) loop=mask_tail(h,outer);
+        if (!loop && !parent[h] && exit.kind==ExitKind::Branch && owner[exit.edges[1].target]!=h &&
+            defs.contains(*exit.value)) {
+            if (auto n=search(h,*defs.at(*exit.value))) result.total[h]=*n;
+        }
         if (loop) {
             const U visits=loop->starts+loop->bodies;
             const bool shared=parent[h] && shared_depth(h,*parent[h],*loop);
             if (parent[h] && !outer) {
                 result.per_entry[h]=visits;
-                if (shared) result.at_most[h]=*parent[h];
+                if (shared) {
+                    result.at_most[h]=*parent[h];
+                    if (result.total.contains(*parent[h]))
+                        result.total[h]=result.total.at(*parent[h]);
+                }
             } else {
                 result.total[h]=shared?std::min(visits,result.total.at(*parent[h])):visits;
                 // Nested loops may run even on the final unchanged mask.

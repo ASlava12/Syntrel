@@ -310,7 +310,8 @@ public function plan_runs[comptime G, comptime N](gaps: Array[UInt[64], G], page
     while depth < N:
         val index = choice[depth]
         val count = pages[depth]
-        if count == 0:
+        # An absent request has exactly one choice, at index zero.
+        if count == 0 and index == 0:
             depth += 1
         # After an exact fit fails, any solution in a later gap could
         # move this request back and put the displaced pages in its place.
