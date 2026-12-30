@@ -168,6 +168,17 @@ build_root:
     .endif
     ld a2, 64(sp)
     call map_pages
+    .ifdef ELF_TASKS
+    ld a2, 56(s2)
+    beqz a2, map_stack
+    li a0, RW_VA
+    ld a1, 48(s2)
+    ld t0, 40(s2)
+    sub a1, a1, t0
+    add a1, a1, a0
+    call map_pages
+map_stack:
+    .endif
     li a0, USER_BOTTOM
     li a1, USER_TOP
     ld a2, 72(sp)
@@ -294,6 +305,8 @@ install_access:
     slli t0, t0, 2
     la t1, programs
     add t1, t1, t0
+    ld a6, 40(t1)
+    ld a7, 48(t1)
     ld t4, 24(t1)
     ld t5, 32(t1)
     ld t0, 8(t1)
@@ -311,6 +324,22 @@ install_access:
     csrw pmpcfg2, zero           # virt reset profile has 16 PMP entries
     csrr a0, pmpcfg2
     bnez a0, protection_failed
+    .ifdef ELF_TASKS
+    beqz a7, no_rw
+    srli a6, a6, 2
+    srli a7, a7, 2
+    csrw pmpaddr8, a6
+    csrw pmpaddr9, a7
+    li a0, 0x0b00               # entry 9 TOR RW, never executable
+    csrw pmpcfg2, a0
+    csrr a1, pmpcfg2
+    bne a1, a0, protection_failed
+    csrr a0, pmpaddr8
+    bne a0, a6, protection_failed
+    csrr a0, pmpaddr9
+    bne a0, a7, protection_failed
+no_rw:
+    .endif
     csrw pmpcfg0, zero
     csrw pmpaddr0, t0
     csrw pmpaddr1, t1

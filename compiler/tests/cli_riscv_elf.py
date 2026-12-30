@@ -57,6 +57,8 @@ with tempfile.TemporaryDirectory() as work:
         second.write_bytes(b)
         build_elf.embed(out)
 
+    assert struct.unpack_from("<H", one, 56) == (3,)
+    assert struct.unpack_from("<QQ", one, 208) == (8, 16)
     boot((total, squares))
     replace(two, one)
     boot((squares, total))
@@ -84,13 +86,18 @@ with tempfile.TemporaryDirectory() as work:
         changed(one, 5, 2, "B"), changed(one, 16, 3, "H"), changed(one, 18, 62, "H"),
         changed(one, 24, 0x80110000), changed(one, 24, 0x80100001),
         changed(one, 32, 0xffffffffffffffff), changed(one, 48, 4, "I"),
-        changed(one, 54, 48, "H"), changed(one, 56, 3, "H"),
+        changed(one, 54, 48, "H"), changed(one, 56, 4, "H"),
         changed(one, 64, 2, "I"), changed(one, 68, 7, "I"),
         changed(one, 72, 0xfffffffffffff000), changed(one, 80, 0x801e0000),
         changed(one, 88, 0x80000000), changed(one, 96, 0xffffffffffffffff),
         changed(one, 104, 0), changed(one, 112, 1), changed(one, 124, 6, "I"),
         changed(one, 128, offset), changed(one, 128, 4097), changed(one, 136, 0x80100000),
-        changed(one, 168, 0),
+        changed(one, 168, 0), one[:231], one[:12295],
+        changed(one, 176, 2, "I"), changed(one, 180, 7, "I"), changed(one, 180, 4, "I"),
+        changed(one, 184, 8192), changed(one, 184, 12289), changed(one, 184, 0xfffffffffffff000),
+        changed(one, 192, 0x80110000), changed(one, 200, 0x80000000),
+        changed(one, 208, 17), changed(one, 216, 0), changed(one, 216, 16385),
+        changed(one, 216, 0xffffffffffffffff), changed(one, 224, 1),
     ]
     for index, bad in enumerate(invalid):
         if index % 2:
@@ -98,3 +105,76 @@ with tempfile.TemporaryDirectory() as work:
         else:
             replace(bad, two)
         boot(status=13)
+
+    # Build small alternate startup stubs around the same Syntrel objects.
+    def variant(name, source, obj="first.o"):
+        subprocess.run(["llvm-mc", "-triple=riscv64-unknown-none-elf", "-mattr=+m,+a,+c",
+                        "-filetype=obj", "-o", out / "variant.o"], input=source.encode(), check=True)
+        build_elf.link(out, "user.ld", ["variant.o", obj], name + ".elf")
+        return (out / (name + ".elf")).read_bytes()
+
+    start = (src / "user.S").read_text()
+    no_data = start.split('.section .data')[0].replace(
+        "    la t0, step_budget\n    ld a4, 0(t0)", "    li a4, 80000000")
+    legacy = variant("legacy", no_data.replace("la a2, result", "mv a2, sp").replace(
+        "    la t0, result\n    ld a1, 0(t0)", "    ld a1, 0(sp)"))
+    assert struct.unpack_from("<H", legacy, 56) == (2,)
+    replace(legacy, two)
+    boot((total, squares))
+
+    # An unmapped page just after RW must fault, as must instruction fetch
+    # inside RW. Both leave the other program running.
+    for instruction, cause in [("li t0, 0x80121000; sb zero, 0(t0)", 15),
+                               ("la t0, result; jr t0", 12)]:
+        fault = variant("faulting", start.replace("_user:", "_user:\n    " + instruction))
+        replace(fault, two)
+        boot((cause, squares), 9, (b"Q",))
+
+    # Dirty all program frames before loading so BSS and page padding cannot
+    # accidentally pass simply because QEMU started with empty RAM.
+    dirty = (src / "elf.S").read_text().replace("load_programs:", """load_programs:
+    la t0, program_pool
+    li t1, 98304
+    add t1, t1, t0
+    li t2, -1
+dirty_next:
+    sd t2, 0(t0)
+    addi t0, t0, 8
+    bltu t0, t1, dirty_next""")
+    (out / "dirty.S").write_text(dirty)
+    probe = """
+    la t0, result
+    li t1, 0x80123000
+check_byte:
+    lbu t2, 0(t0)
+    bnez t2, invalid
+    addi t0, t0, 1
+    bltu t0, t1, check_byte
+    addi s1, s0, 41
+    sb s1, -1(t1)
+"""
+    check = """
+    li t1, 0x80123000
+    lbu t2, -1(t1)
+    bne s1, t2, invalid
+    j done
+invalid:
+    unimp
+done:
+"""
+    def checked(source):
+        return source.replace("    li a7, 65536", probe + "    li a7, 65536").replace(
+            "    li a7, 1\n", check + "    li a7, 1\n") + "\n    .zero 8193\n"
+
+    mixed = variant("mixed", checked(start))
+    pure = variant("pure", checked(no_data + '\n.section .bss,"aw",@nobits\nresult:\n    .zero 8\n'), "second.o")
+    assert struct.unpack_from("<QQ", pure, 208) == (0, 8201)
+    assert struct.unpack_from("<QQ", mixed, 208) == (8, 8209)
+    first.write_bytes(mixed)
+    second.write_bytes(pure)
+    subprocess.run(["llvm-mc", "-I", src, "-triple=riscv64-unknown-none-elf",
+                    "-mattr=+m,+a,+c,+zicsr,+zifencei", "-filetype=obj",
+                    "dirty.S", "-o", "dirty.o"], cwd=out, check=True)
+    objects = [fn + ".o" for group in build_elf.KERNEL.values() for fn in group]
+    build_elf.link(out, "virt.ld", ["dirty.o", *objects], "kernel.elf")
+    boot((total, squares))

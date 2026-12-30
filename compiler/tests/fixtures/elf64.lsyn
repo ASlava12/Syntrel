@@ -27,3 +27,18 @@ function images():
     h[19] = 16385
     h[20] = 16385
     assert not valid(h, 65536)
+    h[19] = 8
+    h[20] = 8
+    var rw: Array[UInt[64], 7] = Array(0x600000001, 12288, 0x80120000, 0x80120000, 8, 8209, 4096)
+    assert elf64.rv64_image(h, rw, 8200, 0x80100000, 0x80110000, 0x80120000, 16384) != None
+    h[7] = 3
+    assert not valid(h, 12296)
+    assert elf64.rv64_image(h, rw, 12296, 0x80100000, 0x80110000, 0x80120000, 16384) != None
+    assert elf64.rv64_image(h, rw, 12295, 0x80100000, 0x80110000, 0x80120000, 16384) == None
+    rw[4] = 0
+    rw[5] = 16384
+    assert elf64.rv64_image(h, rw, 8200, 0x80100000, 0x80110000, 0x80120000, 16384) != None
+    rw[5] = 16385
+    assert elf64.rv64_image(h, rw, 8200, 0x80100000, 0x80110000, 0x80120000, 16384) == None
+    rw[5] = 0
+    assert elf64.rv64_image(h, rw, 8200, 0x80100000, 0x80110000, 0x80120000, 16384) == None

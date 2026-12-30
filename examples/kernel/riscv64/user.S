@@ -8,13 +8,25 @@ _user:
     addi sp, sp, -32
     mv a0, sp
     li a1, 0
-    mv a2, sp
+    la a2, result
     li a3, 8
-    li a4, 80000000
+    la t0, step_budget
+    ld a4, 0(t0)
     li a5, 16
     addi a6, sp, 16
     call syntrel_entry_stack_as_program
-    ld a1, 0(sp)
+    la t0, result
+    ld a1, 0(t0)
     li a7, 1
     ecall
     unimp
+
+.section .data,"aw"
+.balign 8
+step_budget:
+    .quad 80000000
+
+.section .bss,"aw",@nobits
+.balign 8
+result:
+    .zero 8

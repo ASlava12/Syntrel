@@ -8,20 +8,20 @@ function fits(size: UInt[64], offset: UInt[64], length: UInt[64], limit: UInt[64
     return length > 0 and length <= limit and length <= size - offset
 
 # Returns the entry PC, then (file offset, byte length) for RX and R.
-public function rv64_pair(h: Array[UInt[64], 22], size: UInt[64], code: UInt[64], data: UInt[64], limit: UInt[64]) -> Option[(UInt[64], UInt[64], UInt[64], UInt[64], UInt[64])]:
+function pair(count: UInt[64], h: Array[UInt[64], 22], size: UInt[64], code: UInt[64], data: UInt[64], limit: UInt[64]) -> Option[(UInt[64], UInt[64], UInt[64], UInt[64], UInt[64])]:
     if size < 176 or h[0] != 0x00010102464c457f or h[1] != 0:
         return None
     # ET_EXEC, EM_RISCV, EV_CURRENT, e_phoff = 64.
     if h[2] != 0x0000000100f30002 or h[4] != 64:
         return None
     # Soft float, optional RVC flag. Require exact header sizes and count.
-    if (h[6] & 0xfffffffffffffffe) != 0x0038004000000000 or (h[7] & 65535) != 2:
+    if (h[6] & 0xfffffffffffffffe) != 0x0038004000000000 or (h[7] & 65535) != count:
         return None
     if (code & 4095) != 0 or (data & 4095) != 0 or limit == 0 or (limit & 4095) != 0:
         return None
     if code >= data or limit > data - code or data > (~limit):
         return None
-    # PT_LOAD with PF_R|PF_X and PF_R. No writable segment or interpreter.
+    # PT_LOAD with PF_R|PF_X and PF_R. The first two segments are immutable.
     if h[8] != 0x500000001 or h[15] != 0x400000001:
         return None
     if h[10] != code or h[11] != code or h[17] != data or h[18] != data:
@@ -35,3 +35,30 @@ public function rv64_pair(h: Array[UInt[64], 22], size: UInt[64], code: UInt[64]
     if h[12] < 2 or h[3] - code > h[12] - 2:
         return None
     return Some((h[3], h[9], h[12], h[16], h[19]))
+
+public function rv64_pair(h: Array[UInt[64], 22], size: UInt[64], code: UInt[64], data: UInt[64], limit: UInt[64]) -> Option[(UInt[64], UInt[64], UInt[64], UInt[64], UInt[64])]:
+    return pair(2, h, size, code, data, limit)
+
+# Optional third PT_LOAD. Return its file offset, file size and memory
+# size after the pair fields. A zero memory size denotes an absent segment.
+public function rv64_image(h: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UInt[64], code: UInt[64], constants: UInt[64], writable: UInt[64], limit: UInt[64]) -> Option[(UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64])]:
+    val count = h[7] & 65535
+    if count != 2 and count != 3:
+        return None
+    val plan = pair(count, h, size, code, constants, limit)?
+    if count == 2:
+        return Some((plan[0], plan[1], plan[2], plan[3], plan[4], 0, 0, 0))
+    if size < 232 or rw[0] != 0x600000001 or rw[6] != 4096:
+        return None
+    if writable < constants + limit or writable > (~limit) or (writable & 4095) != 0:
+        return None
+    if rw[2] != writable or rw[3] != writable or (rw[1] & 4095) != 0:
+        return None
+    if rw[5] == 0 or rw[5] > limit or rw[4] > rw[5]:
+        return None
+    if rw[1] < h[16] + h[19]:
+        return None
+    # A pure BSS segment consumes no file bytes.
+    if rw[4] != 0 and not fits(size, rw[1], rw[4], limit):
+        return None
+    return Some((plan[0], plan[1], plan[2], plan[3], plan[4], rw[1], rw[4], rw[5]))
