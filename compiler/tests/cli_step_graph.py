@@ -29,6 +29,12 @@ function indirect(fn: (Int) -> Int effects [], x: Int) -> Int:
 function wrapper(x: Int) -> Int:
     return indirect(inc, x)
 
+function factory() -> (Int) -> Int effects []:
+    return inc
+
+function returned(x: Int) -> Int:
+    return indirect(factory(), x)
+
 function loop(x: Int) -> Int:
     var i = 0
     while i < x:
@@ -58,7 +64,8 @@ function recurse(x: Int) -> Int:
 
     unsupported("loop", b"unknown loop visit bound", b"while i < x")
     unsupported("recurse", b"recursive call to recurse")
-    unsupported("wrapper", b"direct synchronous calls", b"return fn(x)")
+    unsupported("indirect", b"unknown indirect call target", b"return fn(x)")
+    assert automatic("wrapper", graph("wrapper")) == 7
     unsupported("trial", b"direct synchronous calls",
                 source=Path(__file__).parent / "fixtures/task_scalar_join.lsyn")
     original = path.read_text()
@@ -99,11 +106,19 @@ function dynamic(n: UInt[64]) -> UInt[64]:
 
 function changed(n: UInt[64]) -> UInt[64]:
     return up(8) + up(n + 1)
+
+function ref_literal() -> UInt[64]:
+    val f: (UInt[64]) -> UInt[64] effects [] = up
+    return up(1) + f(17)
+
+function ref_dynamic(n: UInt[64]) -> UInt[64]:
+    val f: (UInt[64]) -> UInt[64] effects [] = up
+    return up(1) + f(n)
 """)
     for name, visits, args, expected_value in [
         ("both", 30, ["1"], 40), ("zero", 1, [], 0),
         ("mix", 2**32, ["17"], 24), ("known", 12, [], 15),
-        ("down", 2**32, ["0", "7"], 7),
+        ("down", 2**32, ["0", "7"], 7), ("ref_literal", 18, [], 18),
     ]:
         functions = graph(name)
         counts = [n for _, _, total, _, _ in functions.values() for n in total.values()]
@@ -113,7 +128,7 @@ function changed(n: UInt[64]) -> UInt[64]:
             out = subprocess.check_output([cli, mode, "--steps", str(budget), path, name, *args],
                                           timeout=10)
             assert int(out) == expected_value, out
-    for name in ("up", "dynamic", "changed"):
+    for name in ("up", "dynamic", "changed", "ref_dynamic"):
         unsupported(name, b"unknown loop visit bound")
 
     # The limit and the short-circuit boolean must travel on the same
@@ -279,8 +294,72 @@ function changed(n: UInt[64]) -> UInt[64]:
             pass
         else:
             raise AssertionError(f"unbounded {name} accepted")
-    p = subprocess.run([cli, "step-graph", path, "wrapper"], capture_output=True, timeout=10)
-    assert p.returncode and b"direct synchronous calls" in p.stderr and not p.stdout, p
+    unsupported("returned", b"unknown indirect call target")
+    p = subprocess.run([cli, "step-graph", path, "returned"], capture_output=True, timeout=10)
+    assert p.returncode and b"unknown indirect call target" in p.stderr and not p.stdout, p
+
+    # The most expensive callback is shallower. Charge the maximum once
+    # per invocation, preserving repeated calls and loop-carried choices.
+    path.write_text("""function inc(x: Int) -> Int:
+    return x + 1
+
+function heavy(x: Int) -> Int:
+    return x + 1 + 1 + 1 + 1 + 1
+
+function deep(x: Int) -> Int:
+    return inc(x)
+
+function twice(f: (Int) -> Int effects [], x: Int) -> Int:
+    return f(x) + f(x)
+
+function choose(b: Bool) -> Int:
+    var f: (Int) -> Int effects [] = deep
+    if b:
+        f = heavy
+    return twice(f, 2)
+
+function repeat(b: Bool) -> Int:
+    var f: (Int) -> Int effects [] = inc
+    var i = 0
+    var total = 0
+    while i < 4:
+        if b:
+            f = heavy
+        total += f(i)
+        i += 1
+    return total
+
+function rec(x: Int) -> Int:
+    if x == 0:
+        return 0
+    return rec(x - 1)
+
+function bad(b: Bool) -> Int:
+    var f: (Int) -> Int effects [] = inc
+    if b:
+        f = rec
+    return twice(f, 3)
+
+function mixed(b: Bool, g: (Int) -> Int effects []) -> Int:
+    var f: (Int) -> Int effects [] = inc
+    if b:
+        f = g
+    return twice(f, 3)
+""")
+    unsupported("bad", b"recursive call to rec")
+    unsupported("mixed", b"unknown indirect call target in twice")
+    for name, depth, expected in [("choose", 4, (14, 6)), ("repeat", 2, (26, 10))]:
+        functions = graph(name)
+        budget = automatic(name, functions)
+        assert costs(functions, {})[1][0] == depth
+        for mode in ("run", "jit"):
+            for flag, value in zip(("true", "false"), expected):
+                out = subprocess.check_output([cli, mode, "--steps", str(budget), path, name, flag], timeout=10)
+                assert int(out) == value
+            if name == "choose":
+                p = subprocess.run([cli, mode, "--steps", str(budget - 1), path, name, "true"],
+                                   capture_output=True, timeout=10)
+                assert p.returncode and b"execution step budget exhausted" in p.stderr, p
 
     path.write_text("""function split(flag: Bool) -> UInt[64]:
     var i: UInt[64] = 0

@@ -5149,11 +5149,80 @@ detail::PreparedNative detail::prepare_process(const VerifiedModule& input,const
     return prepare(native_graph(input,root),root,options,true,metadata);
 }
 
-// A step report is rooted at one entry. Join literal arguments across
-// every reachable direct call, including calls from different functions.
-// Never constrain the root, and let one dynamic argument erase the
-// ceiling for that parameter only. Indirect calls cannot be costed.
-static auto argument_ceilings(const NativeGraph& code) {
+// A call site pays for exactly one target. Follow callable values through
+// SSA joins, widening and parameters whose callers are all direct. An
+// unknown producer poisons the entire set, including across loop backedges.
+using StepCalls=std::unordered_map<const Instruction*,std::vector<const Function*>>;
+static StepCalls step_calls(const NativeGraph& code) {
+    using Key=std::pair<std::string_view,Reg>;
+    struct Flow {
+        std::vector<Key> users;
+        std::map<std::string_view,const Function*> targets;
+        bool unknown{};
+    };
+    std::map<Key,Flow> flow;
+    std::vector<std::pair<Key,const Function*>> work;
+    std::vector<std::pair<Key,const Instruction*>> indirect;
+    StepCalls calls;
+    auto external=[&](const Function& fn) {
+        for (const auto& p:fn.parameters) if (p.type.is_callable())
+            work.emplace_back(Key{fn.name,p.id},nullptr);
+    };
+    external(*code.discovered.front());
+    for (auto* f:code.discovered) {
+        const auto& reached=code.blocks.at(f->name);
+        for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
+            const auto& block=f->blocks[i];
+            for (const auto& inst:block.instructions) {
+                for (const auto& task:inst.task_callees) external(*code.definitions.at(task));
+                if (inst.op==Op::Call) {
+                    const auto* target=code.definitions.at(inst.callee);
+                    calls[&inst].push_back(target);
+                    for (std::size_t j=0;j<target->parameters.size();++j) {
+                        const auto& p=target->parameters[j];
+                        if (p.type.is_callable())
+                            flow[{f->name,inst.operands.at(j)}].users.emplace_back(target->name,p.id);
+                    }
+                } else if (inst.op==Op::CallIndirect) {
+                    indirect.emplace_back(Key{f->name,inst.operands.front()},&inst);
+                }
+                if (!inst.result.type.is_callable()) continue;
+                Key dest{f->name,inst.result.id};
+                if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
+                    const auto* target=code.definitions.at(inst.callee);
+                    external(*target);
+                    work.emplace_back(dest,target);
+                } else if (inst.op==Op::FunctionWiden)
+                    flow[{f->name,inst.operands.front()}].users.push_back(dest);
+                else work.emplace_back(dest,nullptr);
+            }
+            for (const auto& edge:block.exit.edges) {
+                const auto& params=f->blocks[edge.target].parameters;
+                for (std::size_t j=0;j<params.size();++j) if (params[j].type.is_callable())
+                    flow[{f->name,edge.arguments.at(j)}].users.emplace_back(f->name,params[j].id);
+            }
+        }
+    }
+    while (!work.empty()) {
+        auto [key,target]=work.back();
+        work.pop_back();
+        auto& node=flow[key];
+        if (node.unknown) continue;
+        if (!target) node.unknown=true;
+        else if (!node.targets.emplace(target->name,target).second) continue;
+        for (auto user:node.users) work.emplace_back(user,target);
+    }
+    for (auto [key,site]:indirect) {
+        const auto& node=flow[key];
+        if (!node.unknown)
+            for (auto [name,target]:node.targets) calls[site].push_back(target);
+    }
+    return calls;
+}
+
+// Join literals over every possible call, skipping the callable operand.
+// The entry and captured values never inherit a caller's literal ceiling.
+static auto argument_ceilings(const NativeGraph& code,const StepCalls& calls) {
     std::unordered_map<const Function*,detail::ArgumentCeilings> result;
     for (auto* caller:code.discovered) {
         const auto& reached=code.blocks.at(caller->name);
@@ -5163,17 +5232,19 @@ static auto argument_ceilings(const NativeGraph& code) {
                 const auto& type=inst.result.type;
                 if (inst.op==Op::Constant && type.kind==TypeKind::Unsigned && type.bits<=64)
                     literals.emplace(inst.result.id,inst.literal->bits.getZExtValue());
-                if (inst.op!=Op::Call) continue;
-                const auto* callee=code.definitions.at(inst.callee);
-                if (callee==code.discovered.front()) continue;
-                auto& bounds=result[callee];
-                for (std::size_t j=0;j<callee->parameters.size();++j) {
-                    const auto& param=callee->parameters[j];
-                    if (param.type.kind!=TypeKind::Unsigned || param.type.bits>64 ||
-                        param.type.overflow!=OverflowPolicy::Checked) continue;
-                    auto arg=literals.find(inst.operands.at(j));
-                    auto& cap=bounds[param.id];
-                    cap=arg==literals.end()?UINT64_MAX:std::max(cap,arg->second);
+                auto site=calls.find(&inst);
+                if (site==calls.end()) continue;
+                for (const auto* callee:site->second) {
+                    if (callee==code.discovered.front()) continue;
+                    auto& bounds=result[callee];
+                    for (std::size_t j=0;j<callee->visible_parameter_count();++j) {
+                        const auto& param=callee->parameters[j];
+                        if (param.type.kind!=TypeKind::Unsigned || param.type.bits>64 ||
+                            param.type.overflow!=OverflowPolicy::Checked) continue;
+                        auto arg=literals.find(inst.operands.at(j+call_argument_offset(inst.op)));
+                        auto& cap=bounds[param.id];
+                        cap=arg==literals.end()?UINT64_MAX:std::max(cap,arg->second);
+                    }
                 }
             }
         }
@@ -5185,12 +5256,13 @@ static auto argument_ceilings(const NativeGraph& code) {
 
 StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
     // A function depends on its entry segment and every globally bounded
-    // loop segment. Blocks depend on direct callees and uncut successors.
+    // loop segment. Blocks depend on possible callees and uncut successors.
     // Only edges into globally bounded headers can be cut.
     struct Dependency {
         std::size_t target;
         std::uint64_t times;
         const Span* site;
+        std::size_t alternatives=1; // consecutive edges belonging to one call
     };
     struct Node {
         const Function* function{};
@@ -5202,7 +5274,8 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
         enum { Unseen,Active,Done } state=Unseen;
     };
     const auto code=native_graph(module,module.function(entry));
-    auto ceilings=argument_ceilings(code);
+    const auto calls=step_calls(code);
+    auto ceilings=argument_ceilings(code,calls);
     std::unordered_map<std::string_view,std::size_t> ids;
     std::vector<Node> nodes(code.discovered.size());
     for (auto* f:code.discovered) ids.emplace(f->name,ids.size());
@@ -5230,12 +5303,21 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
             if (auto it=visits.per_entry.find(i);it!=visits.per_entry.end()) node.per_entry=it->second;
             node.bounded_by_parent=visits.at_most.contains(i);
             for (const auto& inst:block.instructions) {
-                if (inst.op==Op::CallIndirect || inst.op==Op::TaskGroup || !inst.task_callees.empty())
+                if (inst.op==Op::TaskGroup || !inst.task_callees.empty())
                     issues.push_back({"step-bound requires direct synchronous calls in "+f.name,inst.span});
-                if (inst.op!=Op::Call) continue;
-                const auto callee=ids.at(inst.callee);
-                node.dependencies.push_back({callee,1,&inst.span});
-                if (!nodes[callee].function) pending.push_back(callee);
+                if (!is_call(inst.op)) continue;
+                auto site=calls.find(&inst);
+                if (site==calls.end()) {
+                    issues.push_back({"unknown indirect call target in "+f.name,inst.span});
+                    continue;
+                }
+                const auto first=node.dependencies.size();
+                for (auto* target:site->second) {
+                    const auto callee=ids.at(target->name);
+                    node.dependencies.push_back({callee,1,&inst.span});
+                    if (!nodes[callee].function) pending.push_back(callee);
+                }
+                node.dependencies[first].alternatives=site->second.size();
             }
             for (const auto& edge:block.exit.edges) if (!visits.total.contains(edge.target))
                 node.dependencies.push_back({base+edge.target,1,&block.exit.span});
@@ -5279,11 +5361,17 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
                 node.cost.steps+=times*steps;
             };
             std::uint64_t suffix=0;
-            for (const auto& edge:node.dependencies) {
-                const auto& target=nodes[edge.target];
-                if (node.block && target.block) suffix=std::max(suffix,target.cost.steps);
-                else add(target.cost.steps,edge.times,*edge.site);
-                node.cost.call_depth=std::max(node.cost.call_depth,target.cost.call_depth+(!target.block));
+            for (std::size_t i=0;i<node.dependencies.size();) {
+                const auto& edge=node.dependencies[i];
+                const auto end=i+edge.alternatives;
+                std::uint64_t charge=0;
+                for (;i<end;++i) {
+                    const auto& target=nodes[node.dependencies[i].target];
+                    charge=std::max(charge,target.cost.steps);
+                    node.cost.call_depth=std::max(node.cost.call_depth,target.cost.call_depth+(!target.block));
+                }
+                if (node.block && nodes[edge.target].block) suffix=std::max(suffix,charge);
+                else add(charge,edge.times,*edge.site);
             }
             if (node.block) {
                 add(node.block->instructions.size()+1,1,node.block->exit.span);
@@ -5303,7 +5391,8 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
 
 std::string step_graph(const VerifiedModule& module,std::string_view entry) {
     const auto code=native_graph(module,module.function(entry));
-    auto ceilings=argument_ceilings(code);
+    const auto calls=step_calls(code);
+    auto ceilings=argument_ceilings(code,calls);
     std::unordered_map<std::string_view,std::size_t> ids;
     for (auto* f:code.discovered) ids.emplace(f->name,ids.size());
     std::ostringstream out;
@@ -5319,9 +5408,17 @@ std::string step_graph(const VerifiedModule& module,std::string_view entry) {
             for (const auto& edge:block.exit.edges) out<<edge.target<<' ';
             out<<'\t';
             for (const auto& inst:block.instructions) {
-                if (inst.op==Op::CallIndirect || inst.op==Op::TaskGroup || !inst.task_callees.empty())
+                if (inst.op==Op::TaskGroup || !inst.task_callees.empty())
                     throw Diagnostic("E_ARGUMENT","step-graph requires direct synchronous calls",inst.span);
-                if (inst.op==Op::Call) out<<ids.at(inst.callee)<<' ';
+                if (!is_call(inst.op)) continue;
+                auto site=calls.find(&inst);
+                if (site==calls.end())
+                    throw Diagnostic("E_ARGUMENT","unknown indirect call target in "+f->name,inst.span);
+                for (std::size_t j=0;j<site->second.size();++j) {
+                    if (j) out<<'|';
+                    out<<ids.at(site->second[j]->name);
+                }
+                out<<' ';
             }
             out<<'\n';
             if (auto count=visits.total.find(i);count!=visits.total.end())

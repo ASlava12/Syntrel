@@ -2561,7 +2561,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel targets                    List packed object targets and LLVM triples\n"
              <<"  syntrel emit-entry <file> <output> [target] [--export label] [--stack-guard] [--report]\n"
              <<"  syntrel step-bound [file|directory] [function]    Bound MIR steps and call depth\n"
-             <<"  syntrel step-graph <file> <function>    Show MIR step costs and direct calls\n"
+             <<"  syntrel step-graph <file> <function>    Show MIR step costs and possible callees\n"
              <<"  syntrel emit-ir <file> <function>\n"
              <<"  syntrel emit-object <file> <function> <output> [target] [--export label] [--stack-guard] [--report]\n";
 }

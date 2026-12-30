@@ -28,7 +28,7 @@ def read_graph(text):
         elif kind == "block":
             cost, offset, edges, calls = tail.split("\t")
             blocks[index] = (int(cost), int(offset), list(map(int, edges.split())),
-                             list(map(int, calls.split())))
+                             [tuple(map(int, site.split("|"))) for site in calls.split()])
         else:
             raise ValueError(line)
     for _, blocks, _, _, parents in functions.values():
@@ -42,13 +42,13 @@ def costs(functions, visits):
     # Each invocation pays one entry segment plus one per header visit.
     calls = TopologicalSorter()
     for fid, (_, blocks, _, _, _) in functions.items():
-        calls.add(fid, *(callee for _, _, _, targets in blocks.values() for callee in targets))
+        calls.add(fid, *(callee for _, _, _, targets in blocks.values() for site in targets for callee in site))
     totals, depths = {}, {}
     for fid in calls.static_order():
         name, blocks, automatic, _, parents = functions[fid]
         # The entry consumes one level. Sibling calls reuse their depth.
         depths[fid] = 1 + max((depths[t] for _, _, _, targets in blocks.values()
-                               for t in targets), default=0)
+                               for site in targets for t in site), default=0)
         cuts = dict(automatic)
         for i, count in visits.get(name, {}).items():
             if i not in blocks or count < 0 or (i in automatic and count >= automatic[i]):
@@ -67,7 +67,7 @@ def costs(functions, visits):
         longest = {}
         for i in segments.static_order():
             charge, _, edges, targets = blocks[i]
-            longest[i] = (charge + sum(totals[t] for t in targets)
+            longest[i] = (charge + sum(max(totals[t] for t in site) for site in targets)
                           + max((longest[j] for j in edges if j not in cuts), default=0))
         totals[fid] = longest[0] + sum(longest[i] * count for i, count in cuts.items())
     return totals, depths
