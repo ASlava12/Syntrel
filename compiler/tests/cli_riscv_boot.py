@@ -114,6 +114,16 @@ parked_mask:
     template = (src / "start.S").read_text()
     injected = root / "injected.S"
 
+    # In pages.boot the first UART store is step 24. A later exhausted
+    # budget must leave that byte visible. Check SYNTREL_STEP_LIMIT too.
+    for budget, uart in [(23, b""), (24, b"S")]:
+        probe = template.replace("    li a4, 65536", f"    li a4, {budget}")
+        probe = probe.replace("    bnez a0, error", "    li t0, 2\n    bne a0, t0, fail\n    j error")
+        injected.write_text(probe)
+        assemble(injected)
+        link()
+        execute(2, uart)
+
     def inject(insn, prelude="", nested=False, exhausted=False):
         text = template.replace("    call syntrel_entry_stack\n",
                                 f"    {prelude}\nfault_site:\n    {insn}\n    call syntrel_entry_stack\n")

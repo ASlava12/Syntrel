@@ -1335,6 +1335,38 @@ class Generator {
         if (big_decimal) decimal_status_=b_.CreateAlloca(i32(),nullptr,"decimal.status");
         if (parse_float) float_parse_bits_=b_.CreateAlloca(i64(),nullptr,"float.parse.bits");
     }
+    // Only instructions which cannot fail, transfer handles, perform I/O
+    // or allocate extra source sites may precede another prepaid step.
+    bool plain_step(const Instruction& inst,const std::unordered_map<Reg,Type>& types) const {
+        const auto& t=inst.result.type;
+        auto scalar=[](const Type& type) {
+            return type.is_fixed_integer() || type.kind==TypeKind::Bool || type.is_char();
+        };
+        switch (inst.op) {
+        case Op::Constant: return scalar(t);
+        case Op::Not: case Op::IsVariant: return true;
+        case Op::BitNot: case Op::BitAnd: case Op::BitOr: case Op::BitXor:
+            return t.is_fixed_integer();
+        case Op::Equal: case Op::NotEqual: case Op::Less: case Op::LessEqual:
+        case Op::Greater: case Op::GreaterEqual:
+            return scalar(types.at(inst.operands[0]));
+        case Op::ConvertExact:
+            return t.is_fixed_integer() && types.at(inst.operands[0]).is_fixed_integer();
+        case Op::Add: case Op::Sub: case Op::Mul: case Op::Neg:
+            return t.is_fixed_integer() && t.overflow!=OverflowPolicy::Checked;
+        case Op::Shr: case Op::Shl:
+            return t.is_fixed_integer() && types.at(inst.operands[1]).kind==TypeKind::Unsigned &&
+                   (inst.op==Op::Shr || t.overflow!=OverflowPolicy::Checked);
+        case Op::Project:
+            return !owned_leaves(types.at(inst.operands[0]));
+        case Op::Product: case Op::ReplaceField:
+            if (!t.invariants.empty()) return false;
+            [[fallthrough]];
+        case Op::Tuple: case Op::MakeVariant: case Op::Array: case Op::ArrayFill:
+            return !owned_leaves(t);
+        default: return false;
+        }
+    }
     void consume(llvm::Value* steps,llvm::Value* error_site,std::uint32_t location,Type return_type,
                  std::size_t count=1) {
         if (process_ && process_limits_.steps==UINT64_MAX) return;
@@ -3408,9 +3440,8 @@ class Generator {
             bool finish_division=false;
             const Instruction* projected=nullptr;
             std::size_t paid_until=0;
-            auto plain_not=[](const Instruction& op) {
-                return op.op==Op::Not || (op.op==Op::BitNot && op.result.type.is_fixed_integer());
-            };
+            // The lookahead needs operand types before emitting their definitions.
+            for (const auto& inst:block.instructions) types.emplace(inst.result.id,inst.result.type);
             for (std::size_t pos=0;pos<block.instructions.size();++pos) {
                 const auto& inst=block.instructions[pos];
                 auto info=instruction_site(code_,f,inst,[&](Reg r){return types.at(r).is_text();});
@@ -3426,8 +3457,12 @@ class Generator {
                 }
                 if (pos>=paid_until) {
                     paid_until=pos+1;
-                    if (plain_not(inst))
-                        while (paid_until<block.instructions.size() && plain_not(block.instructions[paid_until])) ++paid_until;
+                    // A release can fail before the charge at its position.
+                    // The last step may itself fail or have effects: it will
+                    // run only after its own budget check, as before.
+                    const auto stop=release_it==block.releases.end()?block.instructions.size()+1:release_it->first;
+                    while (paid_until<stop && plain_step(block.instructions[paid_until-1],types))
+                        ++paid_until;
                     consume(steps,error_site,location,f.result,paid_until-pos);
                 }
                 std::vector<llvm::Value*> args;
@@ -4019,7 +4054,7 @@ class Generator {
                     if (parameter_registers.contains(reg)) moved_inputs.insert(reg);
                     else block_registers.erase(reg);
                 }
-                regs.emplace(inst.result.id,value); types.emplace(inst.result.id,inst.result.type);
+                regs.emplace(inst.result.id,value);
                 own(inst.result.id,inst.result.type,value);
             }
             for (const auto& [_,owned]:block_registers) block_owned.append(owned);
@@ -4034,7 +4069,7 @@ class Generator {
             };
             const auto& exit=block.exit;
             auto location=site(exit.span,f.name);
-            consume(steps,error_site,location,f.result);
+            if (paid_until<=block.instructions.size()) consume(steps,error_site,location,f.result);
             if (exit.kind==ExitKind::MatchFailure) {
                 b_.CreateAlignedStore(site_number(location),error_site,llvm::Align(1));
                 b_.CreateRet(outcome(f.result,status(SYNTREL_MATCH_FAILURE),zero(f.result)));

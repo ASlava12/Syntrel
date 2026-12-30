@@ -605,6 +605,29 @@ Module program() {
     return {{entry,sum,unused}};
 }
 void control(NativeOptimization optimization) {
+    {
+        auto at=[](unsigned n){return Span{"meter.lsyn",n,n+1};};
+        Function helper{"increment",{{0,I}},I,{{{}, {
+            constant(1,number(I,1),at(6)),op(2,I,Op::Add,{0,1},at(7))},ret(2,at(8))}},site};
+        Function entry{"meter",{{0,I},{1,I}},I,{{{}, {
+            constant(2,number(I,32767),at(1)),op(3,I,Op::BitAnd,{0,2},at(2)),
+            op(4,Type::tuple({I,I}),Op::Tuple,{1,3},at(3)),
+            Instruction{{5,I},Op::Project,{4},{},{},at(4),1},
+            op(6,I,Op::Call,{5},at(5),"increment"),
+            op(7,I,Op::BitNot,{6},at(9)),op(8,I,Op::Shr,{7,1},at(10)),
+            op(9,I,Op::BitOr,{8,3},at(11))},ret(9,at(12))}},site};
+        auto module=VerifiedModule::verify({{entry,helper}});
+        Loaded meter(module,"meter",optimization);
+        // Exhaust the budget at each distinct site, including both returns.
+        // A paid overflow, negative shift or depth error must win over later sites.
+        for (unsigned budget=0;budget<=13;++budget) {
+            compare(module,meter,{number(I,5),number(I,1)},{budget,2});
+            compare(module,meter,{number(I,32767),number(I,1)},{budget,2});
+            compare(module,meter,{number(I,5),number(I,65535)},{budget,2});
+            compare(module,meter,{number(I,5),number(I,1)},{budget,1});
+        }
+        compare(module,meter,{number(I,5),number(I,1)},{UINT64_MAX,2});
+    }
     auto m=VerifiedModule::verify(program());
     Loaded native(m,"start",optimization);
     for (unsigned i=0;i<20;++i) compare(m,native,{number(I,i)});
