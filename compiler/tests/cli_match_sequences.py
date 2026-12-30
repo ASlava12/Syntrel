@@ -97,7 +97,36 @@ with tempfile.TemporaryDirectory() as work:
     pairs = list(itertools.product(("Ok(_)", "Err(_)"), repeat=2))
     for mask in range(15):
         handled = ["[" + ", ".join(tags) + "]" for i, tags in enumerate(pairs) if mask & (1 << i)]
-        check("Array[Result[Int, Bool], 2]", handled + ["_"], None if mask == 14 else "E_MUST_USE")
+        msg = check("Array[Result[Int, Bool], 2]", handled + ["_"], None if mask == 14 else "E_MUST_USE")
+        if mask != 14:
+            witness = re.search(r"Possible input pattern: \[([^,]+), ([^\]]+)\]", msg)
+            assert witness, msg
+            tags = tuple(tag.split("(")[0] for tag in witness.groups())
+            index = int(re.search(r"value\[(\d+)\]\.Err", msg)[1])
+            assert tags[index] == "Err", msg
+            # Every completion of a wildcard must avoid the earlier arms.
+            matches = [i for i, pair_tags in enumerate(pairs)
+                       if all(tag in ("_", "*_") or actual == tag + "(_)"
+                              for tag, actual in zip(tags, pair_tags))]
+            assert matches and all(not mask & (1 << i) for i in matches), (mask, msg)
+
+    msg = check("Option[Result[Int, Bool]]", ["Some(Err(true))", "_"], "E_MUST_USE")
+    assert "value.Some.Err" in msg and "Possible input pattern: Some(Err(false))" in msg, msg
+    assert "Match Ok and Err" not in msg, msg
+    msg = check(pair, ["(true, Ok(_)) | (false, _)", "_"], "E_MUST_USE")
+    assert "Possible input pattern: (false, Err(_))" in msg, msg
+    msg = check("record(done: Bool, status: Result[Int, Bool])", ["_"], "E_MUST_USE")
+    assert "value.status.Err" in msg and "status = Err(_)" in msg, msg
+    msg = check("Option[List[Result[Int, Bool]]]", ["_"], "E_MUST_USE")
+    assert "elements of value.Some" in msg and "Possible input pattern" not in msg, msg
+    msg = check("Result[Result[Int, Bool], Bool]", ["Err(_)", "_"], "E_MUST_USE")
+    assert "value.Ok.Err" in msg and "Match Ok and Err" not in msg, msg
+
+    # The bounded explanation must preserve the original error and path.
+    msg = check("(" + "Bool, " * 200 + "Result[Int, Bool])", ["_"], "E_MUST_USE")
+    assert "value[200].Err" in msg and "Possible input pattern" not in msg, msg
+    msg = check("(UInt[3], Result[Int, Bool])", ["(0 | 1, _)", "_"], "E_MUST_USE")
+    assert "Possible input pattern: (0, Err(_))" in msg, msg
 
     def check_branch(body, error=None):
         src.write_text("function inspect(item: Result[Int, Bool]):\n" + body + "\n")
@@ -105,6 +134,8 @@ with tempfile.TemporaryDirectory() as work:
         assert result.returncode == int(error is not None), (body, result)
         if error:
             assert f"error[{error}]" in result.stderr, (body, result)
+            if error == "E_MUST_USE" and body.lstrip().startswith(("if case", "for case", "while case")):
+                assert "Possible input pattern: Err(_)" in result.stderr, result.stderr
 
     check_branch("""    if case Ok(x) = item:
         assert x == 9

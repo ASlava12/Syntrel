@@ -172,6 +172,12 @@ public struct Card:
     assert "secret" not in check(card("secre = _, *_"), "E_FIELD")
     check(card("secret = _, *_"), "E_VISIBILITY")
     check(card("total = _, *_"))
+    (src.parent / "pending.lsyn").write_text("""module pending
+public struct Envelope:
+    module hidden_status: Result[Int, Bool]
+""")
+    msg = check("from pending import Envelope\n" + program("Option[Envelope]", ["_"]), "E_MUST_USE")
+    assert "hidden_status" not in msg and "Possible input pattern" not in msg, msg
 
     # Width is not nesting. Test real coverage decisions on both sides
     # of the former column limit, including a branch after a long prefix.

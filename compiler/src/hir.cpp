@@ -4205,7 +4205,9 @@ class Coverage {
             // A fixed array has one possible error path per position.
             // Grow a prefix ending at the probed element; the gap leaves
             // all later elements unconstrained without expanding the array.
-            if (errors_only && current.is_array() && !rows.empty()) {
+            // With no earlier rows the first position already suffices.
+            // A borrowed view can be empty despite a nonempty backing array.
+            if (errors_only && current.is_array() && (!rows.empty() || !view)) {
                 node.kind=PatternKind::Sequence;
                 const auto& element=current.elements.front();
                 for (std::uint32_t i=0;i<current.extent;++i) {
@@ -4253,15 +4255,55 @@ class Coverage {
         };
         return visit(visit,start);
     }
+    // On success result_path leaves the selected probe in place. Its
+    // last child is the field (or array prefix end) under investigation.
+    // Describe only structural fields, never a nominal type's internals.
+    static std::string result_detail(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
+                                     const TypedPattern& root,const TypedPattern& probe) {
+        std::string path="value";
+        auto* node=&probe;
+        while (!node->children.empty()) {
+            const auto& t=node->type;
+            if (t.is_array()) path+="["+std::to_string(node->children.size()-1)+"]";
+            else if (t.is_tuple()) path+="["+std::to_string(node->indices.back())+"]";
+            else if (t.kind==TypeKind::Record) path+="."+t.fields[node->indices.back()];
+            else if (t.is_result() || is_option(t)) path+="."+t.fields[*node->variant];
+            else return {};
+            if (!CoverageExample::fits(path.size())) return {};
+            node=&node->children.back();
+        }
+        // A collection probe tests reachability, not the contents of
+        // individual elements. In particular [] is not evidence of loss.
+        if (node->type.is_collection()) return " Check elements of "+path+".";
+        if (!node->type.is_result()) return {};
+        if (node->variant && node!=&probe) path+="."+node->type.fields[*node->variant];
+        std::string detail=path=="value"?"":" Check "+path+".";
+        // Optional explanation has its own budget. A complex witness
+        // must never replace a known E_MUST_USE with a coverage limit.
+        try {
+            Coverage replay(probe.span);
+            replay.budget_=8192;
+            CoverageExample example;
+            if (replay.subject_useful(rows,&root,type,view,nullptr,&example)) {
+                auto pattern=example.pattern();
+                if (!pattern.empty()) detail+=" Possible input pattern: "+pattern+".";
+            }
+        } catch (const Diagnostic& d) {
+            if (d.code!="E_LIMIT") throw;
+        }
+        return detail;
+    }
 public:
     explicit Coverage(Span span):span_(std::move(span)) {}
     // A loop may skip only values with no Result obligations. Probe each
     // path to a Result independently with unrestricted siblings, e.g.
     // (_, Some(_)) for enumerate(Option[Result[T,E]]). No cross product
     // of sibling tags is needed. Collections stay opaque and conservative.
-    bool skips_result(const PatternMatrix& rows,const Type& type,const ViewBounds* view) {
+    void check_loop_result(const PatternMatrix& rows,const Type& type,const ViewBounds* view) {
         TypedPattern root{PatternKind::Wildcard,type,{},{},{},{},{},{},span_};
-        return result_path(rows,type,view,root,root,false);
+        if (result_path(rows,type,view,root,root,false))
+            fail("E_MUST_USE","loop pattern may discard a Result on mismatch."+
+                 result_detail(rows,type,view,root,root)+" Handle the result before filtering with a loop pattern",span_);
     }
     void check_discards(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
                         TypedPattern& root) {
@@ -4274,10 +4316,15 @@ public:
             if (node.kind==PatternKind::Wildcard && node.type.contains_result()) {
                 auto original=std::move(node);
                 node=TypedPattern{PatternKind::Wildcard,original.type,{},{},{},{},{},{},original.span};
-                if (result_path(rows,type,view,root,node,true))
-                    fail("E_MUST_USE",original.type.is_collection()?
-                         "'_' may discard Result elements. Bind the collection and handle its elements or explicitly ignore it":
-                         "'_' may discard an unhandled Result. Match Ok and Err or bind the value and handle it explicitly",original.span);
+                if (result_path(rows,type,view,root,node,true)) {
+                    auto detail=result_detail(rows,type,view,root,node);
+                    if (original.type.is_collection())
+                        fail("E_MUST_USE","'_' may discard Result elements."+detail+
+                             " Bind the collection and handle its elements or explicitly ignore it",original.span);
+                    fail("E_MUST_USE","'_' may discard an unhandled Result."+detail+
+                         (original.type.is_result() && node.children.empty()?" Match Ok and Err or bind the value and handle it explicitly":
+                          " Bind the value and handle the nested Result explicitly"),original.span);
+                }
                 node=std::move(original);
             } else if (node.kind==PatternKind::Alternative) {
                 // A different choice must not make an excluded error look
@@ -4339,7 +4386,12 @@ public:
         // payload checks must never replace it with an inner variant.
         tick();
         stack_.check();
-        if (source.empty()) {
+        // An empty matrix proves usefulness immediately. When explaining
+        // a constrained candidate, retain its remaining constructors too.
+        const bool constrained=example_ && !std::all_of(candidate.cells.begin(),candidate.cells.end(),any);
+        if (constrained && !CoverageExample::fits(types.size()))
+            fail("E_LIMIT","pattern example too wide",span_);
+        if (source.empty() && !constrained) {
             if (example_) example_->begin(types.size());
             // All cases may have guards, so no row guarantees coverage.
             if (uncovered && !types.empty() && types[0]->is_sum() && !types[0]->fields.empty()) *uncovered=0;
@@ -4350,9 +4402,17 @@ public:
             if (!example_) covering_.push_back(row.origin);
             return false;
         }
-        if (auto result=flat_prefix(source,candidate,types)) {
-            if (*result && example_ && !CoverageExample::fits(types.size())) example_->omit();
-            return *result;
+        if (source.empty() && any(candidate.cells.front())) {
+            PatternRow tail{{candidate.cells.begin()+1,candidate.cells.end()}};
+            if (!useful(source,tail,{types.begin()+1,types.end()})) return false;
+            example_->push("_");
+            return true;
+        }
+        if (!constrained) {
+            if (auto result=flat_prefix(source,candidate,types)) {
+                if (*result && example_ && !CoverageExample::fits(types.size())) example_->omit();
+                return *result;
+            }
         }
         auto* p=candidate.cells[0];
         const auto& type=*types[0];
@@ -9945,8 +10005,7 @@ private:
                 // An irrefutable loop pattern has no mismatch edge. Neither
                 // implicit break nor continue may discard an unhandled Result.
                 if (!coverage.subject_useful(rows,nullptr,type,view)) continue;
-                if (type.contains_result() && coverage.skips_result(rows,type,view))
-                    fail("E_MUST_USE","loop pattern may discard a Result on mismatch. Propagate errors with ? or handle them with match",s);
+                if (type.contains_result()) coverage.check_loop_result(rows,type,view);
             }
             if (type.is_reader_wrapper()) {
                 const bool success=pattern.kind==PatternKind::Constructor && pattern.variant==type.reader_tag();
