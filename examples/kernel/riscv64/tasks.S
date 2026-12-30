@@ -528,6 +528,7 @@ copy_buffer:
     addi t1, t1, 1
     addi t2, t2, 1
     bltu t2, t3, copy_buffer
+write_attempt:
     mv a0, sp
     li a1, 72
     addi a2, sp, 72
@@ -537,20 +538,16 @@ copy_buffer:
     addi a6, sp, 80
     console_floor
     .ifdef SMP_ELF
-    la t0, uart_lock
-    li t1, 1
-1:  amoswap.w.aq t2, t1, (t0)
-    bnez t2, 1b
-    fence rw, iorw
-    .endif
+    call syntrel_entry_stack_as_parallel_console
+    .else
     call syntrel_entry_stack_as_console
-    .ifdef SMP_ELF
-    fence iorw, rw
-    la t0, uart_lock
-    amoswap.w.rl zero, zero, (t0)
     .endif
     bnez a0, error
     ld t0, 72(sp)
+    .ifdef SMP_ELF
+    li t1, 65
+    beq t0, t1, write_attempt   # retry only before the first byte
+    .endif
 write_return:
     ld ra, 88(sp)
     addi sp, sp, 96

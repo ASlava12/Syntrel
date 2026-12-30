@@ -1,3 +1,5 @@
+module kernel.tasks
+from std import atomic
 from std import scheduler
 from std import riscv_virt
 
@@ -73,6 +75,19 @@ function console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
             break
         sent += 1
     return sent
+
+enum Uart:
+    Device
+
+# 65 is internal to the trap handler. No byte was transmitted on contention.
+function parallel_console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
+    effects [io]
+    match atomic.try_lock::[Uart]():
+        case Some(guard):
+            with take guard:
+                return console(data, count)
+        case None:
+            return 65
 
 # One row per image in submission order, including rejected queue entries.
 function process_row(pid: UInt[64], outcome: UInt[64], slot: UInt[64], value: UInt[64], switches: UInt[64]) -> Bool:

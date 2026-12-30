@@ -8,7 +8,6 @@
 .balign 8
 state: .zero 16
 queue_failed: .zero 8
-uart_lock: .zero 8
 
 .section .text.start,"ax"
 schedule_elf:

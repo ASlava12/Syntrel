@@ -663,6 +663,7 @@ first_root:""")
             if expected_slot is not None:
                 assert int(slot, 16) == expected_slot, row
             assert (kind, int(value, 16)) == (expected_kind, expected_value), row
+        return console
 
     subprocess.run([sys.executable, "-B", src / "build_elf.py", out, "--cli", sys.argv[1],
                     "--smp", "--next", src / "squares.lsyn", "--next", src / "sum.lsyn",
@@ -677,6 +678,63 @@ first_root:""")
             (out / f"queued_{i}.elf").write_bytes(image)
         build_elf.queue_images(out, len(images) - 2, True, slots)
         build_elf.embed(out, smp=True)
+
+    # Eight distinct 64-byte writes, twice per PID. A byte histogram alone
+    # cannot distinguish serialized writes from interleaved output.
+    client = out / "writer.lsyn"
+    client.write_text("""from std import riscv_virt
+
+function program() -> UInt[64]:
+    effects [io]
+    val pid = riscv_virt.process_id()
+    match (64 + pid).try_as::[UInt[8]]():
+        case Ok(marker):
+            val data = array.fill(marker, 64)
+            if riscv_virt.user_write(data, 64) != 64:
+                return 0
+            if riscv_virt.user_write(data, 64) != 64:
+                return 0
+            return pid
+        case Err(_):
+            return 0
+""")
+    subprocess.run([sys.argv[1], "emit-object", client, "program", out / "writer.o",
+                    "riscv64-virt", "--stack-guard", "--export", "program"], check=True)
+    writer = variant("writer", start, "writer.o")
+    blocks = [bytes([65 + i]) * 64 for i in range(8)] * 2
+    writers = [(i, b"E", i + 1) for i in range(8)]
+    smp_images(8, *([writer] * 8))
+    output = smp_boot(8, writers, b"".join(blocks))
+    assert sorted(output[i:i+64] for i in range(0, len(output), 64)) == sorted(blocks), output
+
+    # Hold the same lock recursively. The inner attempt must return busy
+    # without output. The outer early return must still release its guard.
+    locked = out / "locked.lsyn"
+    source = (src / "tasks.lsyn").read_text()
+    body = "                return console(data, count)"
+    assert source.count(body) == 1
+    locked.write_text(source.replace(body, """                match atomic.try_lock::[Uart]():
+                    case Some(unexpected):
+                        with take unexpected:
+                            return 0
+                    case None:
+                        return console(data, count)"""))
+    obj = out / "parallel_console.o"
+    original = obj.read_bytes()
+    subprocess.run([sys.argv[1], "emit-object", locked, "parallel_console", obj,
+                    "riscv64-virt", "--stack-guard", "--export", "parallel_console"], check=True)
+    smp_images(8, *([writer] * 8))
+    smp_boot(8, writers, b"".join(blocks))
+    obj.write_bytes(original)
+
+    for misuse, diagnostic in [
+        ("ignore atomic.try_lock::[Uart]()\n    return 0", b"E_RESOURCE"),
+        ("with atomic.Guard::[Uart](()):\n        return 0", b"E_VISIBILITY"),
+    ]:
+        locked.write_text(source.split("    match atomic.try_lock::[Uart]():")[0] +
+                          "    " + misuse + "\n")
+        invalid_guard = subprocess.run([sys.argv[1], "check", locked], capture_output=True)
+        assert invalid_guard.returncode and diagnostic in invalid_guard.stderr, invalid_guard
 
     hung = variant("hung", start.replace("_user:", "_user: j ."))
     guard = variant("guard", start.replace("_user:", "_user: sd zero, 0(sp)"))
@@ -948,10 +1006,10 @@ function publish_job(hart: UInt[64], online: UInt[64], pid: UInt[64], total: UIn
     prefix = b"__syntrel_atomic_words_v1_"
     banks = {bytes.fromhex(line.split()[-1][len(prefix):].decode()).decode(): int(line.split()[1], 16)
              for line in names if line.split()[-1].startswith(prefix)}
-    assert banks == {"kernel::tickets::NextTicket": 8, "kernel::tickets::Serving": 8,
+    assert banks == {"kernel::tasks::Uart": 8, "kernel::tickets::NextTicket": 8, "kernel::tickets::Serving": 8,
                      "kernel::mailbox::Published": 64, "kernel::mailbox::Serving": 8}, banks
     ranges = sorted((int(line.split()[0], 16), int(line.split()[1], 16)) for line in names
                     if line.split()[-1].startswith(b"__syntrel_atomic_words_v1"))
-    assert len(ranges) == 5 and all(address % 64 == 0 for address, _ in ranges)
+    assert len(ranges) == 6 and all(address % 64 == 0 for address, _ in ranges)
     assert all(a + size <= b for (a, size), (b, _) in zip(ranges, ranges[1:]))
     smp_boot(8, [(i if i < 8 else None, b"E", i + 1) for i in range(25)])

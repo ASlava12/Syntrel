@@ -82,3 +82,24 @@ extend[Tag] Named[Tag]:
     function compare_exchange(borrow self: Self, expected: UInt[64], value: UInt[64]) -> UInt[64]:
         effects [io]
         return cas_word(self, expected, value)
+
+# Reserve a private marker type per lock. Never write its named word
+# directly. A successful attempt must be consumed by a with scope.
+@resource
+public struct Guard[Tag]:
+    module held: Unit
+
+impl[Tag] Context[Unit] for Guard[Tag]:
+    function provide(borrow self: Self) -> Unit:
+        return ()
+
+    function close(take self: Self) -> Unit:
+        effects [io]
+        named::[Tag]().store(0)
+
+public function try_lock[Tag]() -> Option[Guard[Tag]]:
+    effects [io]
+    val lock = named::[Tag]()
+    if lock.compare_exchange(0, 1) == 0:
+        return Some(Guard::[Tag](()))
+    return None
