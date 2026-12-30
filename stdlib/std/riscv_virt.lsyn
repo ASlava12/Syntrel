@@ -84,6 +84,19 @@ public function user_write(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64
     effects [io]
     return console_ecall(data, count)
 
+# Retry only a zero-byte write. A positive short write already delivered
+# a prefix, so the caller must decide how to send the remaining suffix.
+public function user_write_retry(data: Array[UInt[8], 64], count: UInt[64], retries: UInt[8]) -> UInt[64]:
+    effects [io]
+    if count == 0 or count > 64:
+        return 0
+    var sent = user_write(data, count)
+    var remaining = retries
+    while sent == 0 and remaining > 0:
+        remaining -= 1
+        sent = user_write(data, count)
+    return sent
+
 public function user_put_byte(value: UInt[8]) -> Bool:
     effects [io]
     return user_write(array.fill(value, 64), 1) == 1

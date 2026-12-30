@@ -2659,3 +2659,43 @@ function verify() -> UInt[64]:
     for mode in ("run", "jit"):
         result = subprocess.check_output([cli, mode, "--steps", "3000000", src, "verify"], timeout=15)
         assert int(result) == 258, result
+
+    # Exercise every retry budget with the real loop and a counted syscall.
+    # No progress, readiness on the last attempt and short writes must all
+    # consume exactly the documented number of calls.
+    body = driver.split("public function user_write_retry(", 1)[1].split("    effects [io]\n", 1)[1].split("\n\n", 1)[0]
+    body = body.replace("user_write(data, count)", "sample(inout calls, ready, accepted)")
+    src.write_text("""function sample(inout calls: UInt[64], ready: UInt[64], accepted: UInt[64]) -> UInt[64]:
+    calls += 1
+    if calls == ready:
+        return accepted
+    return 0
+
+function retry(count: UInt[64], retries: UInt[8], ready: UInt[64], accepted: UInt[64], inout calls: UInt[64]) -> UInt[64]:
+""" + body + """
+
+function verify() -> UInt[64]:
+    var passed: UInt[64] = 0
+    var n: UInt[64] = 0
+    while n < 256:
+        val budget = (n & 255) as UInt[8]
+        var calls: UInt[64] = 0
+        if retry(0, budget, 1, 1, inout calls) != 0 or calls != 0:
+            return passed
+        if retry(65, budget, 1, 1, inout calls) != 0 or calls != 0:
+            return passed
+        if retry(64, budget, n + 2, 64, inout calls) != 0 or calls != n + 1:
+            return passed
+        calls = 0
+        if retry(64, budget, n + 1, 64, inout calls) != 64 or calls != n + 1:
+            return passed
+        calls = 0
+        if retry(64, budget, 1, 17, inout calls) != 17 or calls != 1:
+            return passed
+        passed += 5
+        n += 1
+    return passed
+""")
+    for mode in ("run", "jit"):
+        result = subprocess.check_output([cli, mode, "--steps", "5000000", src, "verify"], timeout=15)
+        assert int(result) == 256 * 5, result

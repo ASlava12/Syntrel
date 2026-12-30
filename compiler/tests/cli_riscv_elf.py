@@ -703,9 +703,9 @@ function program() -> UInt[64]:
     match (64 + pid).try_as::[UInt[8]]():
         case Ok(marker):
             val data = array.fill(marker, 64)
-            if riscv_virt.user_write(data, 64) != 64:
+            if riscv_virt.user_write_retry(data, 64, 4) != 64:
                 return 0
-            if riscv_virt.user_write(data, 64) != 64:
+            if riscv_virt.user_write_retry(data, 64, 4) != 64:
                 return 0
             return pid
         case Err(_):
@@ -752,6 +752,42 @@ function program() -> UInt[64]:
     word_prefix = b"__syntrel_atomic_words_v1_"
     assert atomic_symbols(kernel, lock_prefix) == {"kernel::tasks::Uart": 8}
     assert atomic_symbols(kernel, word_prefix)["kernel::tasks::Uart"] == 512
+    # Drive each caller through the same deterministic syscall results.
+    # The first call gets no retries. The next two must stop at the first
+    # positive count, including a short write, without replaying its prefix.
+    probe = out / "retry.lsyn"
+    probe.write_text("""from std import riscv_virt
+
+function program() -> UInt[64]:
+    effects [io]
+    val pid = riscv_virt.process_id()
+    val data = array.fill((pid & 63) as UInt[8], 64)
+    if riscv_virt.user_write_retry(data, 64, 0) != 0:
+        return 0
+    if riscv_virt.user_write_retry(data, 64, 3) != 17:
+        return 0
+    if riscv_virt.user_write_retry(data, 64, 1) != 64:
+        return 0
+    if riscv_virt.user_write_retry(data, 64, 1) != 0:
+        return 0
+    if riscv_virt.user_write_retry(data, 64, 0) != 64:
+        return 0
+    return pid
+""")
+    locked.write_text(source.split("    match atomic.try_lock::[Uart](")[0] + """    val slot = (data[0] & 63) as UInt[6]
+    val attempt = atomic.named::[Uart](slot).fetch_add(1)
+    if attempt == 2:
+        return 17
+    if attempt == 4 or attempt >= 7:
+        return count
+    return 0
+""")
+    for path, entry, target in [(probe, "program", out / "retry.o"), (locked, "parallel_console", obj)]:
+        subprocess.run([sys.argv[1], "emit-object", path, entry, target,
+                        "riscv64-virt", "--stack-guard", "--export", entry], check=True)
+    retry = variant("retry", start, "retry.o")
+    smp_images(2, retry, retry)
+    smp_boot(2, writers[:2])
     obj.write_bytes(original)
 
     for misuse, diagnostic in [
@@ -833,7 +869,10 @@ first_pid:
     # must return to U-mode twice, then complete a different syscall. Even
     # queued PIDs must run, without stealing the lock or emitting a byte.
     busy = out / "busy.lsyn"
-    busy.write_text(client.read_text().replace("!= 64:", "!= 0:").replace(
+    # Keep the abandoned-lock probe on two single, bounded syscalls.
+    single = client.read_text().replace("user_write_retry(data, 64, 4)", "user_write(data, 64)")
+    assert single.count("user_write(data, 64)") == 2
+    busy.write_text(single.replace("!= 64:", "!= 0:").replace(
         "            return pid", "            return riscv_virt.process_id()"))
     subprocess.run([sys.argv[1], "emit-object", busy, "program", out / "busy.o",
                     "riscv64-virt", "--stack-guard", "--export", "program"], check=True)
