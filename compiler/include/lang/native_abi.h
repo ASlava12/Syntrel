@@ -81,6 +81,13 @@ int32_t syntrel_entry(
     uint8_t* output, uint64_t output_size,
     uint64_t steps, uint64_t call_depth, uint32_t* error_site);
 
+/* Freestanding RV64 --stack-guard. stack_bottom is the lowest writable
+ * address of the current stack. An entry rejection leaves error_site untouched. */
+int32_t syntrel_entry_stack(
+    const uint8_t* args, uint64_t args_size,
+    uint8_t* output, uint64_t output_size,
+    uint64_t steps, uint64_t call_depth, uint32_t* error_site, uintptr_t stack_bottom);
+
 /* Used only when the reachable code needs the arbitrary Int runtime.
  * BigInt arguments/results use uint32 little-endian signed bit width +
  * ceil(width/8) payload bytes, minimal two's-complement, zero padding.

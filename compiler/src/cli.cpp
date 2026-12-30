@@ -2559,9 +2559,9 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel component-session <expected source> <function> <library> <declared|one-shot|pinned|cold=ms> [typed arguments...]\n"
              <<"  syntrel emit-process [-O0|-O2] [--elide-proven] [limits] <file> <output> [target]\n"
              <<"  syntrel targets                    List packed object targets and LLVM triples\n"
-             <<"  syntrel emit-entry <file> <output> [target] [--export label] [--report]\n"
+             <<"  syntrel emit-entry <file> <output> [target] [--export label] [--stack-guard] [--report]\n"
              <<"  syntrel emit-ir <file> <function>\n"
-             <<"  syntrel emit-object <file> <function> <output> [target] [--export label] [--report]\n";
+             <<"  syntrel emit-object <file> <function> <output> [target] [--export label] [--stack-guard] [--report]\n";
 }
 bool command_help(std::ostream& out,std::string_view command) {
     std::ostringstream all;
@@ -2586,7 +2586,8 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="build-xcframework")
         out<<"  Create a new iOS device and simulator framework on macOS with Xcode.\n";
     if (command=="emit-object" || command=="emit-entry")
-        out<<"  --export label appends _as_label to the ABI symbol for linking multiple objects.\n"
+        out<<"  --stack-guard checks the stack bottom passed as argument 8 on freestanding RV64.\n"
+             "  --export label appends _as_label to the ABI symbol for linking multiple objects.\n"
              "  Use a name from 'syntrel targets' or an LLVM triple. The default is the host.\n"
              "  --report lists ABI, runtime requirements and undefined symbols. No linking is performed.\n";
     if (command=="find") out<<"  Search public standard declarations and protocol examples offline. All terms must match.\n"
@@ -2900,11 +2901,12 @@ int main(int argc,char** argv) {
             build_bundle(argv[output],profiles,project,packages?&*packages:nullptr,specialize,execution);
             return 0;
         }
-        bool report=false;
+        bool report=false,stack_guard=false;
         std::optional<std::string_view> export_label;
         if (command=="emit-object" || command=="emit-entry") {
             const int first=command=="emit-object"?5:4;
             if (argc>=first && (std::string_view(argv[first-1])=="--report" ||
+                               std::string_view(argv[first-1])=="--stack-guard" ||
                                std::string_view(argv[first-1])=="--export"))
                 throw Diagnostic("E_ARGUMENT","missing object output path");
             int positional=first;
@@ -2913,6 +2915,9 @@ int main(int argc,char** argv) {
                 if (arg=="--report") {
                     if (report) throw Diagnostic("E_ARGUMENT","duplicate --report");
                     report=true;
+                } else if (arg=="--stack-guard") {
+                    if (stack_guard) throw Diagnostic("E_ARGUMENT","duplicate --stack-guard");
+                    stack_guard=true;
                 } else if (arg=="--export") {
                     if (export_label) throw Diagnostic("E_ARGUMENT","duplicate --export");
                     if (++i==argc) throw Diagnostic("E_ARGUMENT","missing --export label");
@@ -3031,8 +3036,9 @@ int main(int argc,char** argv) {
             std::ostringstream details;
             auto bytes=[&] {
                 if (!emit_process) {
-                    auto object=export_label?emit_named_object(module,name,*export_label,options):
-                                             emit_object(module,name,options);
+                    auto object=stack_guard?emit_stack_object(module,name,options,export_label):
+                                export_label?emit_named_object(module,name,*export_label,options):
+                                emit_object(module,name,options);
                     if (report) objects::report(details,object);
                     return std::move(object.object);
                 }

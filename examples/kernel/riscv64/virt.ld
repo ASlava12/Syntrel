@@ -3,7 +3,7 @@ ENTRY(_start)
 MEMORY { ram (rwx) : ORIGIN = 0x80000000, LENGTH = 16M }
 SECTIONS {
     .text : { KEEP(*(.text.start)) *(.text .text.*) } > ram
-    .rodata : { *(.rodata .rodata.* .srodata .srodata.*) } > ram
+    .rodata : { *(.rodata .rodata.* .srodata .srodata.* .lang_stack) } > ram
     .data : { *(.data .data.* .sdata .sdata.*) } > ram
     .bss (NOLOAD) : ALIGN(8) {
         bss_start = .;

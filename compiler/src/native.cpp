@@ -27,6 +27,7 @@
 #include <llvm/Support/SHA256.h>
 #include <llvm/IR/IRBuilder.h>
 #include <llvm/IR/InlineAsm.h>
+#include <llvm/Transforms/Utils/ModuleUtils.h>
 #include <llvm/IR/Intrinsics.h>
 #include <llvm/IR/IntrinsicInst.h>
 #include <llvm/IR/LegacyPassManager.h>
@@ -1282,6 +1283,7 @@ class Generator {
     llvm::Value* invocation_{};
     bool callable_values_{};
     bool guarded_stack_{};
+    bool bare_stack_{};
     llvm::Value* stack_floor_{};
     llvm::Value* thread_floor() {
         auto* window=module_.getNamedGlobal("lang.stack.window");
@@ -1297,6 +1299,11 @@ class Generator {
         return runtime("syntrel_stack_floor",i64(),{i64()},{frame});
     }
     llvm::Value* room_for_call(llvm::Value* floor) {
+        if (bare_stack_) {
+            auto* read=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),false),
+                "mv $0, sp","=r,~{memory}",true);
+            return b_.CreateICmpUGE(b_.CreateCall(read),floor);
+        }
         auto* save=llvm::Intrinsic::getOrInsertDeclaration(&module_,llvm::Intrinsic::stacksave,{ptr()});
         return b_.CreateICmpUGT(b_.CreatePtrToInt(b_.CreateCall(save),i64()),floor);
     }
@@ -4424,9 +4431,12 @@ class Generator {
     }
     void wrapper(detail::ResultBuffer mode) {
         runtime_context_=blob_context_=list_context_=nullptr;slot_scratch_.clear();
-        auto* signature=llvm::FunctionType::get(i32(),{ptr(),i64(),ptr(),i64(),i64(),i64(),ptr()},false);
+        std::vector<llvm::Type*> parameters={ptr(),i64(),ptr(),i64(),i64(),i64(),ptr()};
+        if (bare_stack_) parameters.push_back(i64());
+        auto* signature=llvm::FunctionType::get(i32(),parameters,false);
         auto* wrapper=llvm::Function::Create(signature,llvm::GlobalValue::ExternalLinkage,"syntrel_entry",module_);
-        wrapper=stack_entry(wrapper);
+        if (bare_stack_) target_function(root_.name)->addFnAttr(llvm::Attribute::NoInline);
+        else wrapper=stack_entry(wrapper);
         auto arg=wrapper->arg_begin();
         llvm::Value* args=&*arg++;
         llvm::Value* args_size=&*arg++;
@@ -4448,7 +4458,7 @@ class Generator {
         if (entry_.args_bytes) valid_ptr=b_.CreateAnd(valid_ptr,b_.CreateIsNotNull(args));
         wrapper_guard(b_.CreateAnd(valid_ptr,valid_args),SYNTREL_BAD_ARGUMENT);
         wrapper_guard(valid_result,entry_.result.variable_encoding()?SYNTREL_OUTPUT_SIZE:SYNTREL_BAD_ARGUMENT);
-        auto* steps=b_.CreateAlloca(i64(),nullptr,"steps");
+        auto* steps=bare_stack_?entry_alloca(i64(),"steps"):b_.CreateAlloca(i64(),nullptr,"steps");
         b_.CreateAlignedStore(budget,steps,llvm::Align(8));
         std::vector<llvm::Value*> params={steps,error_site,depth};
         if (guarded_stack_) {
@@ -4457,7 +4467,7 @@ class Generator {
             params.push_back(floor);
         }
         params.push_back(null());
-        auto* offset=b_.CreateAlloca(i64(),nullptr,"args.offset");
+        auto* offset=bare_stack_?entry_alloca(i64(),"args.offset"):b_.CreateAlloca(i64(),nullptr,"args.offset");
         b_.CreateAlignedStore(b_.getInt64(0),offset,llvm::Align(8));
         auto check=[&](llvm::Value* condition,llvm::Value* failure) { wrapper_guard(condition,static_cast<int32_t>(llvm::cast<llvm::ConstantInt>(failure)->getZExtValue())); };
         for (const auto& t:entry_.parameters)
@@ -4565,6 +4575,9 @@ public:
                     const compiler_stack::Guard* decode_stack=nullptr) {
         decode_stack_=decode_stack;
         tests_=tests;
+        bare_stack_=mode==detail::ResultBuffer::BareStack;
+        if (bare_stack_ && !objects::freestanding(module_.getTargetTriple().str()))
+            throw Diagnostic("E_TARGET","--stack-guard requires riscv64-none or riscv64-virt");
         guarded_stack_|=mode!=detail::ResultBuffer::Caller;
         bodies();
         if (module_.getDataLayout().getPointerSizeInBits()==32 && process_) {
@@ -4648,11 +4661,11 @@ void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size) {
     codegen_error("missing stack window section");
 }
 std::vector<uint8_t> object_bytes(detail::PreparedNative& generated,uint64_t* unit_size=nullptr,
-                                  uint64_t other_frames=0) {
+                                  uint64_t other_frames=0,bool bare_stack=false) {
     auto* window=generated.module->getNamedGlobal("lang.stack.window");
     bool projection=window && window->hasInitializer();
     FrameSizes* frames=nullptr;
-    if (projection || unit_size) {
+    if (projection || unit_size || bare_stack) {
         auto handler=std::make_unique<FrameSizes>();
         frames=handler.get();
         generated.context->setDiagnosticHandler(std::move(handler));
@@ -4665,9 +4678,10 @@ std::vector<uint8_t> object_bytes(detail::PreparedNative& generated,uint64_t* un
         codegen_error("target does not support object emission");
     passes.run(*generated.module);
     if (unit_size) *unit_size=frames->largest;
-    if (projection) {
-        // Calling the thread query makes every guarded wrapper non-leaf.
+    if (projection || bare_stack) {
+        // Both the host query and the out-of-line RV64 root need a non-leaf wrapper.
         if (!frames->largest) codegen_error("target did not report native stack frame sizes");
+        if (bare_stack && frames->largest%16) codegen_error("unaligned RV64 frame bound");
         fill_stack_window(bytes,std::max(other_frames,frames->largest));
     }
     return {bytes.begin(),bytes.end()};
@@ -4729,11 +4743,55 @@ std::vector<std::string> object_imports(const NativeObject& object) {
     std::sort(imports.begin(),imports.end());
     return imports;
 }
+// The RV64 entry uses no stack until even the largest emitted frame fits.
+// a7 carries the caller's lower bound, then bottom + two frames. Reserve
+// both caller and callee in case shrink-wrapping delays the caller prologue
+// past the in-function sp read. Subtract first to avoid wrapping addresses.
+static void bare_stack_entry(llvm::Module& module,const std::string& symbol) {
+    auto* body=module.getFunction("syntrel_entry");
+    if (!body || body->isDeclaration()) codegen_error("missing RV64 entry");
+    for (const auto& fn:module) for (const auto& block:fn) for (const auto& inst:block)
+        if (const auto* slot=llvm::dyn_cast<llvm::AllocaInst>(&inst))
+            if (!slot->isStaticAlloca() || slot->getAlign()>llvm::Align(16))
+                throw Diagnostic("E_TARGET","--stack-guard requires fixed RV64 stack frames");
+    body->setName("lang.stack.body");
+    body->setLinkage(llvm::GlobalValue::InternalLinkage);
+    llvm::appendToCompilerUsed(module,{body});
+    static_assert(SYNTREL_STACK_LIMIT==40);
+    module.appendModuleInlineAsm(
+        ".pushsection .lang_stack,\"a\",@progbits\n.balign 8\n.Lstack_window: .quad -1\n.popsection\n"
+        ".text\n.balign 4\n.globl "+symbol+"\n.type "+symbol+",@function\n"+symbol+R"(:
+    .option push
+    .option norelax
+    beqz a7, .Lstack_fail
+    andi t0, sp, 15
+    bnez t0, .Lstack_fail
+    bltu sp, a7, .Lstack_fail
+    sub t1, sp, a7
+    lla t0, .Lstack_window
+    ld t0, 0(t0)
+    bltu t1, t0, .Lstack_fail
+    sub t1, t1, t0
+    bltu t1, t0, .Lstack_fail
+    add a7, a7, t0
+    add a7, a7, t0
+    tail lang.stack.body
+.Lstack_fail:
+    li a0, 40
+    ret
+    .option pop
+)" + ".size "+symbol+", .-"+symbol+"\n");
+}
 static NativeObject packed_object(const VerifiedModule& module,std::string_view entry,const NativeOptions& options,
                                   detail::ResultBuffer mode,std::string_view label={}) {
     auto generated=detail::prepare_native(module,entry,options,mode);
     std::string symbol;
-    if (!label.empty()) {
+    const bool bare_stack=mode==detail::ResultBuffer::BareStack;
+    if (bare_stack) {
+        symbol="syntrel_entry_stack";
+        if (!label.empty()) symbol+="_as_"+std::string(label);
+        bare_stack_entry(*generated.module,symbol);
+    } else if (!label.empty()) {
         // Rename only the packed wrapper, after optimization and before target decoration.
         // Keep the ABI family in the name so a runtime change breaks stale links.
         const auto* abi=detail::native_entry_symbol(generated.entry);
@@ -4745,9 +4803,10 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
         wrapper->setName(symbol);
         if (wrapper->getName()!=symbol) codegen_error("packed export symbol was changed");
     }
-    auto bytes=object_bytes(generated);
+    uint64_t frame=0;
+    auto bytes=object_bytes(generated,bare_stack?&frame:nullptr,0,bare_stack);
     NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes),
-                        std::move(symbol)};
+                        std::move(symbol),frame};
     if (objects::freestanding(object.target)) {
         const auto imports=object_imports(object);
         if (!imports.empty()) throw Diagnostic("E_TARGET",object.target+" requires external symbol "+
@@ -4758,13 +4817,21 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
 NativeObject emit_object(const VerifiedModule& module,std::string_view entry,NativeOptions options) {
     return packed_object(module,entry,options,detail::ResultBuffer::Caller);
 }
-NativeObject emit_named_object(const VerifiedModule& module,std::string_view entry,std::string_view label,
-                               NativeOptions options) {
+static void check_export_label(std::string_view label) {
     auto letter=[](char c){return (c>='a' && c<='z') || (c>='A' && c<='Z');};
     if (label.empty() || !letter(label.front()) || !std::ranges::all_of(label,[&](char c){
             return letter(c) || (c>='0' && c<='9') || c=='_';
         }))
         throw Diagnostic("E_ARGUMENT","--export expects an ASCII label matching [A-Za-z][A-Za-z0-9_]*");
+}
+NativeObject emit_stack_object(const VerifiedModule& module,std::string_view entry,NativeOptions options,
+                               std::optional<std::string_view> label) {
+    if (label) check_export_label(*label);
+    return packed_object(module,entry,options,detail::ResultBuffer::BareStack,label.value_or(""));
+}
+NativeObject emit_named_object(const VerifiedModule& module,std::string_view entry,std::string_view label,
+                               NativeOptions options) {
+    check_export_label(label);
     return packed_object(module,entry,options,detail::ResultBuffer::Caller,label);
 }
 NativeObject detail::emit_guarded_object(const VerifiedModule& module,std::string_view entry,const NativeOptions& options) {

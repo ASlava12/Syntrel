@@ -116,11 +116,12 @@ inline auto runtimes(const NativeEntry& e) {
 
 inline void report(std::ostream& out,const NativeObject& object) {
     const auto& e=object.entry;
-    const auto* abi=detail::native_entry_symbol(e);
+    const auto* abi=object.stack_frame_bytes?"syntrel_entry_stack":detail::native_entry_symbol(e);
     out<<"target\t"<<object.target<<"\nentry\t";
     if (object.export_symbol.empty()) out<<abi;
     else out<<object.export_symbol<<"\nabi\t"<<abi;
     out<<"\nobject_bytes\t"<<object.object.size()<<'\n';
+    if (object.stack_frame_bytes) out<<"stack_frame_bytes\t"<<object.stack_frame_bytes<<'\n';
     for (const auto& [needed,name]:runtimes(e))
         if (needed) out<<"runtime\t"<<name<<'\n';
     for (const auto& symbol:object_imports(object)) out<<"undefined\t"<<symbol<<'\n';

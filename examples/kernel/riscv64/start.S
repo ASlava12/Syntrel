@@ -15,7 +15,7 @@ _start:
     addi t0, t0, 8
     j 1b
 
-    # Packed syntrel_entry ABI, see compiler/include/lang/native_abi.h.
+    # Packed syntrel_entry_stack ABI, see compiler/include/lang/native_abi.h.
 2:  addi sp, sp, -32
     li t0, 0x53000
     sd t0, 0(sp)
@@ -26,12 +26,18 @@ _start:
     li a4, 65536
     li a5, 16
     addi a6, sp, 16
-    call syntrel_entry
+    la a7, stack_bottom
+    call syntrel_entry_stack
+    li t0, 40
+    beq a0, t0, stack_failed
     bnez a0, error
     ld a0, 8(sp)
     li t0, 83
     bne a0, t0, fail
     li t0, 0x5555
+    j finish
+stack_failed:
+    li t0, 0x63333
     j finish
 error:
     li t0, 0x23333
@@ -68,7 +74,10 @@ trap_entry:
     li a4, 1048576
     li a5, 16
     addi a6, sp, 28
-    call syntrel_entry_as_fault
+    la a7, trap_stack_bottom
+    call syntrel_entry_stack_as_fault
+    li t0, 40
+    beq a0, t0, stack_failed
     bnez a0, report_failed
     lbu t1, 24(sp)
     beqz t1, report_failed

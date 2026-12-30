@@ -155,7 +155,7 @@ with tempfile.TemporaryDirectory() as d:
         check_header(name, named, symbol)
 
     original = obj.read_bytes()
-    for args in [("--export",), ("--export", "a", "--export", "b"), ("--report", "--report"),
+    for args in [("--stack-guard", "--stack-guard"), ("--export",), ("--export", "a", "--export", "b"), ("--report", "--report"),
                  *(("--export", value) for value in ("", "2add", "x-y", "ab.cd", "a b", "a\tb",
                                                      "a\nb", "имя", "--report"))]:
         p = subprocess.run([sys.argv[1], "emit-object", source, "add", obj, *args], capture_output=True)
@@ -209,6 +209,35 @@ function size(data: Bytes) -> UInt[64]:
         for bad in ("riscv32-unknown-none-elf", "riscv64-unknown-none-gnu"):
             run("emit-object", source, "add", obj, bad, fail=True)
             assert obj.read_bytes() == original
+
+        for target in sorted(bare):
+            rows = run("emit-object", source, "add", obj, target, "--stack-guard", "--export",
+                       "sum", "--report").splitlines()
+            meta = dict(row.split("\t") for row in rows)
+            assert meta["abi"] == "syntrel_entry_stack" and meta["entry"] == "syntrel_entry_stack_as_sum"
+            assert "undefined" not in meta and "runtime" not in meta
+            bound = int(meta["stack_frame_bytes"])
+            assert 0 < bound < 65536 and bound % 16 == 0
+            data = obj.read_bytes()
+            # Read the actual .lang_stack word, independently of the compiler report.
+            shoff, = struct.unpack_from("<Q", data, 40)
+            stride, count, strings = struct.unpack_from("<HHH", data, 58)
+            table, = struct.unpack_from("<Q", data, shoff + stride * strings + 24)
+            windows = []
+            for i in range(count):
+                header = shoff + stride * i
+                index, = struct.unpack_from("<I", data, header)
+                if data.startswith(b".lang_stack\0", table + index):
+                    offset, size = struct.unpack_from("<QQ", data, header + 24)
+                    assert size == 8
+                    windows.append(struct.unpack_from("<Q", data, offset)[0])
+            assert windows == [bound]
+        original = obj.read_bytes()
+        for target in ("linux-riscv64", "linux-x64"):
+            run("emit-object", source, "add", obj, target, "--stack-guard", fail=True)
+            assert obj.read_bytes() == original
+        run("emit-object", cases, "page", obj, name, "--stack-guard", fail=True)
+        assert obj.read_bytes() == original
 
         virt = "riscv64-virt"
         board = source.parents[1] / "kernel/riscv64/pages.lsyn"
