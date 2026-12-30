@@ -19,3 +19,33 @@ public function put_byte(value: UInt[8]) -> Bool:
             return true
         remaining -= 1
     return false
+
+# Fixed-width, high nibble first. No formatting buffer or heap.
+public function put_hex(value: UInt[64]) -> Bool:
+    effects [io]
+    var shift: UInt[8] = 64
+    while shift > 0:
+        shift -= 4
+        match ((value >> shift) & 15).try_as::[UInt[8]]():
+            case Ok(digit):
+                var ascii: UInt[8] = digit + 48
+                if digit >= 10:
+                    ascii = digit + 87
+                if not put_byte(ascii):
+                    return false
+            case Err(_):
+                return false
+    return true
+
+# Terminal M-mode trap record: T mcause mepc mtval followed by LF.
+public function report_trap(cause: UInt[64], pc: UInt[64], detail: UInt[64]) -> Bool:
+    effects [io]
+    if not put_byte(84):
+        return false
+    if not put_byte(32) or not put_hex(cause):
+        return false
+    if not put_byte(32) or not put_hex(pc):
+        return false
+    if not put_byte(32) or not put_hex(detail):
+        return false
+    return put_byte(10)

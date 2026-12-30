@@ -12,7 +12,13 @@ SECTIONS {
         bss_end = .;
     } > ram
     .stack (NOLOAD) : ALIGN(16) {
+        stack_bottom = .;
         . += 64K;
         stack_top = .;
+    } > ram
+    .trap_stack (NOLOAD) : ALIGN(16) {
+        trap_stack_bottom = .;
+        . += 16K;
+        trap_stack_top = .;
     } > ram
 }

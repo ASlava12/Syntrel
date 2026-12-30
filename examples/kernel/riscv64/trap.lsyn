@@ -1,0 +1,6 @@
+from std import riscv_virt
+
+# Invoked on the emergency stack. Never resume the faulting instruction.
+function fault(cause: UInt[64], pc: UInt[64], detail: UInt[64]) -> Bool:
+    effects [io]
+    return riscv_virt.report_trap(cause, pc, detail)
