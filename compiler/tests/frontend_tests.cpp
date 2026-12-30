@@ -3989,6 +3989,100 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void nested_lambda_inputs() {
+    auto m=compile(R"LANG(function branches(n: Int) -> Int:
+    var offset = 1
+    val inc = x => x + offset
+    offset = 10
+    if n < 0:
+        val inc = x => x
+        ignore inc("shadow")
+        return 0
+    else:
+        return inc(n)
+function loop(n: Int) -> Int:
+    val inc = x => x + 1
+    var total = 0
+    for i in range(n):
+        if i > 0:
+            total += inc(i)
+    return total
+function narrow(n: UInt[8]) -> UInt[8]:
+    val id = v => v
+    for i in range(0, n):
+        return id(i)
+    return 0
+function items(values: List[Int]) -> Int:
+    val inc = v => v + 1
+    for values in values:
+        return inc(values)
+    return 0
+function countdown(n: Int) -> Int:
+    val dec = v => v - 1
+    var left = n
+    while left > 0:
+        left = dec(left)
+    return left
+function guarded(n: Int) -> Int:
+    val pos = x => x > 0
+    return match n:
+        case _ if pos(n):
+            val inc = x => x + 1
+            inc(n)
+        case _:
+            0
+function capture(n: Int) -> Int:
+    val send = x => Shared(x).get()
+    return match n:
+        case 0:
+            0
+        case _:
+            send(n)
+function maybe(n: Option[Int]) -> Int:
+    val inc = x => x + 1
+    return match n:
+        case Some(val value):
+            inc(value)
+        case None:
+            0
+function option_test() -> Int:
+    return maybe(Some(41))
+function list_test() -> Int:
+    val inc = x => x + 1
+    for i in [41, 42]:
+        return inc(i)
+    return 0
+function hide(n: Int) -> Int:
+    val f = x => x + 1
+    for f in range(2):
+        ignore f
+    if n > 0:
+        val n = 41
+        return f(n)
+    return 0
+function outer(n: Text) -> Int:
+    val inc = x => x + 1
+    if true:
+        val n = 41
+        return inc(n)
+    return 0
+)LANG");
+    for (auto name:{"branches","guarded","hide"})
+        check(interpret(m,name,{integer("41")}).str()=="42","nested call preserves snapshot and lexical binding");
+    check(interpret(m,"branches",{integer("-1")}).str()=="0","sibling branch has independent callback");
+    check(interpret(m,"loop",{integer("4")}).str()=="9","range item inside conditional");
+    check(interpret(m,"narrow",{Value::integer(Type::natural(8),llvm::APInt(8,4))}).str()=="0",
+        "range item retains endpoint width");
+    auto list=Value::list(Type::list(Type::big_integer()),{integer("41")});
+    check(interpret(m,"items",{list}).str()=="42" && interpret(m,"list_test").str()=="42",
+        "loop source resolved before introducing item name");
+    check(interpret(m,"countdown",{integer("3")}).str()=="0","while local initialized from parameter");
+    check(interpret(m,"option_test").str()=="42","single-payload match capture");
+    check(interpret(m,"outer",{Value::blob(Type::text(),"outer")}).str()=="42","branch local shadows outer type");
+    check(m.function("capture").inferred_effects==effect_identity &&
+        interpret(m,"capture",{integer("42")}).str()=="42","match arm propagates callback effect");
+}
+
 void lambda_call_inputs() {
     auto m=compile(R"LANG(function inc() -> Int:
     val inc = x => x + 1
@@ -4280,6 +4374,10 @@ function result_value(value: Int) -> Result[Int, Bool]:
         {"E_TYPE","    val id = x => x\n    ignore id(1)\n    ignore id(\"a\")\n"},
         {"E_EFFECT","    effects []\n    val f = x => Shared(x).get()\n    ignore f(1)\n"},
         {"E_MUST_USE","    val r = result_value(1)\n    val f = _ => 1\n    ignore f(r)\n"},
+        {"E_INFER","    val f = x => x\n    for i in range(2):\n        val f = x => x\n        ignore f(i)\n"},
+        {"E_INFER","    val f = x => x\n    match 1:\n        case val f:\n            ignore f(1)\n"},
+        {"E_TYPE","    val f = x => x\n    if true:\n        ignore f(1)\n    else:\n        ignore f(\"a\")\n"},
+        {"E_EFFECT","    effects []\n    val f = x => Shared(x).get()\n    if true:\n        ignore f(0)\n"},
         {"E_INFER","    val callback = x => x\n"},
         {"E_ARGUMENT","    val callback: Fn = () => 1\n"},
         {"E_NAME","    val callback: (Int, Int) -> Int effects [] = (x, x) => x\n"},
@@ -4571,7 +4669,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

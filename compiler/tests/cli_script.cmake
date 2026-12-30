@@ -30,6 +30,18 @@ run(0 "" "^$" "${CLI}" build "${src}" "${out}")
 run(0 "42\n" "^$" "${out}")
 
 file(WRITE "${src}" [=[
+val inc = x => x + 1
+for i in range(40, 42):
+    if i == 41:
+        stdout.write_line(f"{inc(i)}")?
+]=])
+foreach(mode start start-jit)
+    run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${src}" "${out}")
+run(0 "42\n" "^$" "${out}")
+
+file(WRITE "${src}" [=[
 defer:
     ignore console.write_line("cleanup")
 ignore console.write_line("before")

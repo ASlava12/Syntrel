@@ -10594,14 +10594,14 @@ private:
                         skipped_result_field(node.type,&fields,index,at);
                     });
             bool value_mode=nested || input.match_mode!=MatchMode::Statement;
-            std::vector<Stmt> prefix=arm.body;
+            const auto& prefix=arm.body;
             std::optional<Stmt> tail;
             if (value_mode && !prefix.empty() && (prefix.back().kind==StmtKind::Evaluate ||
                 (prefix.back().kind==StmtKind::Scope && (prefix.back().pattern || !prefix.back().name.empty())) ||
                 (prefix.back().kind==StmtKind::Match && prefix.back().match_mode==MatchMode::Statement))) {
-                tail=std::move(prefix.back()); prefix.pop_back();
+                tail=prefix.back();
             }
-            auto [body,arm_falls]=sequence(prefix,nesting+1);
+            auto [body,arm_falls]=sequence(prefix,nesting+1,tail.has_value());
             selected.body=std::move(body);
             if (tail) {
                 auto context=out.match_result?&*out.match_result:nullptr;
@@ -10741,17 +10741,67 @@ private:
         std::size_t position;
         const Expr* value;
         const Stmt* later_binding;
+        const MatchPattern* capture;
     };
     using LambdaCalls=std::map<const Stmt*,std::vector<LambdaArgument>>;
-    // Index direct calls once per block. Never resolve a later expression in
-    // the environment of the declaration, or look through a new lexical scope.
-    static LambdaCalls lambda_calls(const std::vector<Stmt>& body) {
+    // Each binding has a position on the active lexical path. Positions
+    // are comparable across nested blocks, including siblings after unwind.
+    struct LambdaIndex {
+        struct Binding {
+            const Stmt* declaration{};
+            std::size_t depth{},source_depth{};
+            const MatchPattern* capture{};
+        };
         LambdaCalls calls;
-        std::map<std::string_view,const Stmt*> bindings;
+        std::map<std::string_view,std::vector<Binding>> bindings;
+        std::vector<std::string_view> path;
         std::vector<std::pair<const Expr*,const Expr*>> pending;
-        for (const auto& stmt:body) {
-            for (auto it=stmt.expressions.rbegin();it!=stmt.expressions.rend();++it) pending.emplace_back(&*it,nullptr);
-            for (const auto& step:stmt.target_path) if (step.index) pending.emplace_back(&*step.index,nullptr);
+
+        Binding lookup(std::string_view name) const {
+            auto it=bindings.find(name);
+            return it==bindings.end()?Binding{}:it->second.back();
+        }
+        void bind(std::string_view name,const Stmt* declaration,std::size_t source_depth=0,const MatchPattern* capture=nullptr) {
+            if (name.empty() || name=="_") return;
+            path.push_back(name);
+            bindings[name].push_back({declaration,path.size(),source_depth,capture});
+        }
+        void restore(std::size_t depth) {
+            while (path.size()>depth) {
+                auto it=bindings.find(path.back());
+                it->second.pop_back();
+                if (it->second.empty()) bindings.erase(it);
+                path.pop_back();
+            }
+        }
+        void pattern(const BindingPattern& p) {
+            bind(p.name,nullptr);
+            for (const auto& child:p.elements) pattern(child);
+        }
+        void captures(const MatchPattern& p) {
+            if (p.kind==PatternKind::Capture || p.kind==PatternKind::Sequence) bind(p.name,nullptr);
+            for (const auto& child:p.children) captures(child);
+        }
+        void arm_bindings(const Stmt& stmt,const MatchPattern& p) {
+            // A whole subject or a single positional payload has a direct
+            // source type. More complex patterns still shadow outer names.
+            if (stmt.expressions.size()==1 && stmt.expressions.front().kind==ExprKind::Name) {
+                auto depth=lookup(stmt.expressions.front().name).depth;
+                if (p.kind==PatternKind::Capture) {
+                    bind(p.name,&stmt,depth,&p);
+                    return;
+                }
+                if (p.kind==PatternKind::Constructor && p.children.size()==1 &&
+                    p.children.front().kind==PatternKind::Capture && !p.rest &&
+                    (p.labels.empty() || (p.labels.size()==1 && p.labels.front().empty()))) {
+                    bind(p.children.front().name,&stmt,depth,&p);
+                    return;
+                }
+            }
+            captures(p);
+        }
+        void expression(const Expr& root) {
+            pending.emplace_back(&root,nullptr);
             while (!pending.empty()) {
                 auto [e,pipe]=pending.back();pending.pop_back();
                 if (e->kind==ExprKind::Lambda || e->kind==ExprKind::TaskScope) continue;
@@ -10763,9 +10813,9 @@ private:
                 for (auto it=e->args.rbegin();it!=e->args.rend();++it)
                     pending.emplace_back(&*it,e->kind==ExprKind::Propagate?pipe:nullptr);
                 if (e->kind!=ExprKind::Call) continue;
-                auto found=bindings.find(e->name);
-                if (found==bindings.end()) continue;
-                auto entry=calls.find(found->second);
+                auto callee=lookup(e->name);
+                if (!callee.declaration) continue;
+                auto entry=calls.find(callee.declaration);
                 if (entry==calls.end()) continue;
                 const auto& params=entry->first->expressions.front().lambda_parameters;
                 if (params.size()!=e->args.size()) continue;
@@ -10773,49 +10823,140 @@ private:
                     if (params[i].annotation) continue;
                     auto* arg=e->args[i].kind==ExprKind::PipeInput?pipe:&e->args[i];
                     if (!arg) continue;
-                    const Stmt* later=nullptr;
+                    Binding later;
                     if (arg->kind==ExprKind::Name) {
-                        auto local=bindings.find(arg->name);
-                        // Both pointers refer to elements of this block. A
-                        // later binding may hide a different outer variable.
-                        if (local!=bindings.end() && local->second>=entry->first) later=local->second;
+                        auto local=lookup(arg->name);
+                        if (local.depth>=callee.depth) {
+                            if (!local.declaration || local.source_depth>=callee.depth) continue;
+                            later=local;
+                        }
                     }
-                    entry->second.push_back({i,arg,later});
+                    entry->second.push_back({i,arg,later.declaration,later.capture});
                 }
             }
-            if (stmt.kind!=StmtKind::Val && stmt.kind!=StmtKind::Var &&
-                !(stmt.kind==StmtKind::Match && (stmt.match_mode==MatchMode::Val || stmt.match_mode==MatchMode::Var))) continue;
-            if (stmt.pattern) {
-                auto bind_pattern=[&](auto& self,const BindingPattern& p)->void {
-                    if (!p.name.empty()) bindings[p.name]=&stmt;
-                    for (const auto& child:p.elements) self(self,child);
-                };
-                bind_pattern(bind_pattern,*stmt.pattern);
-            } else {
-                bindings[stmt.name]=&stmt;
-                if (needs_lambda_inputs(stmt)) calls.try_emplace(&stmt);
-            }
         }
-        return calls;
+        void block(const std::vector<Stmt>& body) {
+            auto base=path.size();
+            for (const auto& stmt:body) {
+                for (const auto& step:stmt.target_path) if (step.index) expression(*step.index);
+                for (const auto& e:stmt.expressions) expression(e);
+                if (!stmt.body.empty()) {
+                    auto outer=path.size();
+                    if (stmt.kind==StmtKind::For && stmt.pattern && !stmt.pattern->name.empty() &&
+                        stmt.expressions.size()==1) {
+                        // Resolve the source before binding the item (for x in x).
+                        const auto& source=stmt.expressions.front();
+                        auto depth=lookup(source.name).depth;
+                        if (source.kind==ExprKind::Call && source.name=="range")
+                            for (const auto& arg:source.args) if (arg.kind==ExprKind::Name)
+                                depth=std::max(depth,lookup(arg.name).depth);
+                        bind(stmt.pattern->name,&stmt,depth);
+                    } else if (stmt.kind==StmtKind::For || stmt.kind==StmtKind::Scope) {
+                        if (stmt.pattern) pattern(*stmt.pattern);
+                        else bind(stmt.name,nullptr);
+                    }
+                    block(stmt.body);
+                    restore(outer);
+                }
+                if (!stmt.alternate.empty()) block(stmt.alternate);
+                for (const auto& arm:stmt.cases) {
+                    auto outer=path.size();
+                    arm_bindings(stmt,arm.pattern);
+                    if (arm.guard) expression(*arm.guard);
+                    block(arm.body);
+                    restore(outer);
+                }
+                if (stmt.kind!=StmtKind::Val && stmt.kind!=StmtKind::Var &&
+                    !(stmt.kind==StmtKind::Match && (stmt.match_mode==MatchMode::Val || stmt.match_mode==MatchMode::Var))) continue;
+                if (stmt.pattern) pattern(*stmt.pattern);
+                else {
+                    auto alias=!stmt.annotation && stmt.expressions.size()==1 &&
+                        stmt.expressions.front().kind==ExprKind::Name;
+                    bind(stmt.name,&stmt,alias?lookup(stmt.expressions.front().name).depth:0);
+                    if (needs_lambda_inputs(stmt)) calls.try_emplace(&stmt);
+                }
+            }
+            restore(base);
+        }
+    };
+    const LambdaCalls* lambda_calls_{};
+    const Type* lambda_local_type(const Expr& arg) const {
+        if (arg.kind==ExprKind::Cast && arg.target) return &*arg.target;
+        if (arg.kind==ExprKind::Literal && arg.literal) return &arg.literal->type;
+        if (arg.kind!=ExprKind::Name) return nullptr;
+        auto found=bindings_.find(arg.name);
+        return found==bindings_.end() || found->second.empty()?nullptr:&output_.locals[found->second.back()].type;
     }
-    void infer_lambda_inputs(Expr& lambda,const std::vector<LambdaArgument>& args) const {
+    // Only use intrinsic iteration shapes whose inputs are visible at the
+    // lambda declaration. The normal for resolver checks the actual protocol.
+    std::optional<Type> lambda_item_type(const Expr& source) {
+        if (const auto* type=lambda_local_type(source)) {
+            if (type->is_collection() || type->is_blob()) return type->sequence_element();
+            if (type->nominal=="Range" && type->type_arguments.size()==2) return type->type_arguments[0];
+        }
+        if ((source.kind==ExprKind::List || source.kind==ExprKind::Array) && !source.target &&
+            !source.args.empty() && source.args.front().kind==ExprKind::Literal && source.args.front().literal) {
+            const auto& type=source.args.front().literal->type;
+            if (std::all_of(source.args.begin(),source.args.end(),[&](const Expr& item) {
+                    return item.kind==ExprKind::Literal && item.literal && item.literal->type==type;
+                })) return type;
+        }
+        if (source.kind!=ExprKind::Call || source.name!="range" || bindings_.contains(source.name) ||
+            visible_callee(source)!="range" || source.args.empty() || source.args.size()>3) return {};
+        auto it=signatures_.find("range");
+        if (it==signatures_.end() || it->second.type_parameters.size()!=2 || it->second.result.nominal!="Range") return {};
+        if (!source.specialization.empty()) return source.specialization.front();
+        const Type* endpoint=nullptr;
+        for (std::size_t i=0;i<source.args.size();++i) {
+            bool named=i<source.labels.size() && !source.labels[i].empty();
+            if (named?source.labels[i]=="step":i==2) continue;
+            const auto& arg=source.args[i];
+            if (integer_expression_shape(arg)) continue;
+            auto* t=lambda_local_type(arg);
+            if (!t || !t->is_integer()) return {};
+            endpoint=t;
+        }
+        return endpoint?*endpoint:Type::big_integer();
+    }
+    const Type* lambda_capture_type(const Expr& subject,const MatchPattern& pattern) {
+        const auto* type=lambda_local_type(subject);
+        if (!type || pattern.kind==PatternKind::Capture) return type;
+        if (!type->is_sum()) return nullptr;
+        auto name=pattern.name==pull_some_pattern?"Some":visible_name(pattern.name,pattern.span);
+        auto dot=name.rfind('.');
+        if (dot!=std::string::npos) name.erase(0,dot+1);
+        auto tag=std::find(type->fields.begin(),type->fields.end(),name);
+        if (tag==type->fields.end()) return nullptr;
+        const auto& payload=type->elements[tag-type->fields.begin()].elements;
+        return payload.size()==1?&payload.front():nullptr;
+    }
+    void infer_lambda_inputs(Expr& lambda,const std::vector<LambdaArgument>& args) {
+        std::map<const Stmt*,std::optional<Type>> items;
         // A numeric literal can take a later concrete width. A local has
         // already acquired its type, even if initialized by the same literal.
         const auto integer=Type::big_integer(),floating=Type::floating(64);
         struct Hint { const Type* type{}; bool flexible{}; };
         std::vector<Hint> hints(lambda.lambda_parameters.size());
-        for (const auto& [i,value,later]:args) {
+        for (const auto& [i,value,later,capture]:args) {
             auto& hint=hints[i];
             if (hint.type && !hint.flexible) continue;
-            if (later && (later->pattern || later->kind==StmtKind::Match || later->expressions.size()!=1)) continue;
+            if (later && later->expressions.size()!=1) continue;
             const auto& arg=later?later->expressions.front():*value;
             const Type* type=nullptr;
             bool flexible=false;
-            if (later && later->annotation) type=&*later->annotation;
-            else if (arg.kind==ExprKind::Name && !later) {
-                auto local=bindings_.find(arg.name);
-                if (local==bindings_.end() || local->second.empty()) continue;
-                type=&output_.locals[local->second.back()].type;
+            if (capture) {
+                type=lambda_capture_type(arg,*capture);
+                if (!type) continue;
+            } else if (later && later->kind==StmtKind::For) {
+                auto [it,inserted]=items.try_emplace(later);
+                if (inserted) it->second=lambda_item_type(arg);
+                if (!it->second) continue;
+                type=&*it->second;
+            } else if (later && later->annotation) type=&*later->annotation;
+            else if (later && later->kind==StmtKind::Match) continue;
+            else if (arg.kind==ExprKind::Name) {
+                type=lambda_local_type(arg);
+                if (!type) continue;
             } else if (arg.kind==ExprKind::Cast && arg.target) type=&*arg.target;
             else if (arg.kind==ExprKind::Literal && arg.literal && !arg.literal->type.is_big_integer())
                 type=&arg.literal->type;
@@ -10832,17 +10973,24 @@ private:
         for (std::size_t i=0;i<hints.size();++i)
             if (hints[i].type) lambda.lambda_parameters[i].annotation=*hints[i].type;
     }
-    std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting) {
+    std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting,bool split_tail=false) {
         std::vector<Statement> result;
         bool falls = true;
         std::optional<LambdaCalls> calls;
+        llvm::SaveAndRestore<const LambdaCalls*> scope(lambda_calls_);
         for (const auto& stmt : body) {
+            if (split_tail && &stmt==&body.back()) break;
             auto prior_break=loop_has_break_;
             std::unique_ptr<Stmt> inferred;
             if (needs_lambda_inputs(stmt)) {
-                if (!calls) calls=lambda_calls(body);
+                if (!lambda_calls_ || !lambda_calls_->contains(&stmt)) {
+                    LambdaIndex index;
+                    index.block(body);
+                    calls=std::move(index.calls);
+                    lambda_calls_=&*calls;
+                }
                 inferred=std::make_unique<Stmt>(stmt);
-                infer_lambda_inputs(inferred->expressions.front(),calls->at(&stmt));
+                infer_lambda_inputs(inferred->expressions.front(),lambda_calls_->at(&stmt));
             }
             auto [typed, next_falls] = statement(inferred?*inferred:stmt, nesting);
             if (!falls) loop_has_break_=prior_break;
