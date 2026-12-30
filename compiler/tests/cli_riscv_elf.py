@@ -43,7 +43,7 @@ with tempfile.TemporaryDirectory() as work:
                                  "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
                                  "-kernel", kernel], capture_output=True, timeout=10)
         assert result.returncode == status, result
-        if status in (13, 14):
+        if status in (8, 13, 14):
             assert not result.stdout, result
             return
         summary, *rows = result.stdout.splitlines(keepends=True)
@@ -220,18 +220,27 @@ done:
     li a1, 64
     call check_clean
     mv a0, s3
-    sub a1, s8, s3
+    sub a1, s9, s3
+    call check_clean
+    mv a0, s11
+    sub a1, s8, s11
     call check_clean
     la a0, extents
     slli t1, s0, 4
     add a0, a0, t1
     li a1, 16
     call check_clean
+    la a0, extents
+    slli t1, s0, 4
+    add a0, a0, t1
+    addi a0, a0, 128
+    li a1, 16
+    call check_clean
     la t0, state
     ld t0, 8(t0)
     bnez t0, peer_live
     la a0, extents
-    li a1, 128
+    li a1, 256
     call check_clean
 peer_live:
     la a0, task_bounds
@@ -402,22 +411,22 @@ _user:
     li t1, 5
     bne t0, t1, fail
     la t0, extents
-    ld t1, 8(t0)
+    ld t1, 136(t0)
     bne t1, s3, fail
     ld t1, 32(t0)
     bgtu s8, t1, fail
 publish_checked:""")
 
-    def report_images(a, b, *images, slots=2):
+    def report_images(a, b, *images, slots=2, instrument=None):
         first.write_bytes(a)
         second.write_bytes(b)
         for i, image in enumerate(images):
             (out / f"queued_{i}.elf").write_bytes(image)
         build_elf.queue_images(out, len(images), results=True, slots=slots)
-        if slots == 3:
+        if instrument is not None:
             subprocess.run(["llvm-mc", "-I", src, "-triple=riscv64-unknown-none-elf",
                             "-mattr=+m,+a,+c,+zicsr,+zifencei", "-filetype=obj",
-                            "-o", "interior.o"], cwd=out, input=interior.encode(), check=True)
+                            "-o", "interior.o"], cwd=out, input=instrument.encode(), check=True)
             build_elf.link(out, "virt.ld", ["interior.o", *objects, "process_row.o"], "kernel.elf")
         else:
             build_elf.embed(out, results=True)
@@ -463,10 +472,10 @@ publish_checked:""")
 
     # The middle process finishes first. Its replacement runs between two
     # surviving owners, retaining its PID and an independent timer count.
-    report_images(one, identity, two, identity, slots=3)
+    report_images(one, identity, two, identity, slots=3, instrument=interior)
     boot((total, 4, squares), slots=3, records=[
         (0, b"E", total), (1, b"E", 2), (2, b"E", squares), (1, b"E", 4)])
-    report_images(one, crashed, two, identity, slots=3)
+    report_images(one, crashed, two, identity, slots=3, instrument=interior)
     boot((total, 4, squares), 16, slots=3, records=[
         (0, b"E", total), (1, b"F", 2), (2, b"E", squares), (1, b"E", 4)])
     # A full 62-page owner leaves room for two more 22-page processes
@@ -478,3 +487,60 @@ publish_checked:""")
         report_images(*([identity] * slots), slots=slots)
         boot(tuple(range(1, slots + 1)), markers=(b"",), slots=slots,
              records=[(i, b"E", i + 1) for i in range(slots)])
+
+    # Inject bad placement results at the ABI boundary. The machine-side
+    # check must reject overlaps with the same ELF or either live range.
+    for bad_start in ("mv s11, s3", "la t0, extents; ld s11, 0(t0)",
+                      "la t0, extents; ld s11, 128(t0)"):
+        invalid = audit.replace("    ld s11, 608(sp)", f"""
+    ld s11, 608(sp)
+    beqz s0, good_first
+    {bad_start}
+good_first:""")
+        assert invalid != audit
+        report_images(one, two, instrument=invalid)
+        boot(status=8)
+
+    # Slot 0 releases 22 pages. Another 18 lie between live slots 1 and 2.
+    # Neither fits 37 pages. Verify the stack is below the live middle
+    # owner and the ELF fills the upper hole before either neighbour exits.
+    split = audit.replace("publish_image:", """publish_image:
+    li t0, 4
+    bltu s6, t0, split_checked
+    la t0, state
+    ld t0, 8(t0)
+    li t1, 6
+    bne t0, t1, fail
+    la t0, extents
+    ld t1, 16(t0)
+    bgtu s8, t1, fail
+    ld t1, 152(t0)
+    bne s3, t1, fail
+    ld t1, 32(t0)
+    bne s9, t1, fail
+split_checked:""")
+    fit = large_image(18)
+    report_images(identity, two, two, fit, slots=3, instrument=split)
+    boot((total, squares, squares), markers=(b"SQQ", b"QSQ", b"QQS"), slots=3, records=[
+        (0, b"E", 1), (1, b"E", squares), (2, b"E", squares), (0, b"E", total)])
+    offset = struct.unpack_from("<Q", fit, 72)[0] + struct.unpack_from("<Q", fit, 24)[0] - 0x80100000
+    report_images(identity, two, two, changed(fit, offset, 0, "I"), fit, slots=3, instrument=split)
+    boot((total, squares, squares), 16, (b"SQQ", b"QSQ", b"QQS"), slots=3, records=[
+        (0, b"E", 1), (1, b"E", squares), (2, b"E", squares),
+        (0, b"F", 2), (0, b"E", total)])
+
+    # A 23-page ELF cannot use 22 + 18. Once slot 2 releases another
+    # 22 pages the upper hole grows to 40. The 42-page process can start.
+    retry = audit.replace("publish_image:", """publish_image:
+    li t0, 5
+    bne s6, t0, retry_checked
+    la t0, state
+    ld t0, 8(t0)
+    li t1, 10
+    bne t0, t1, fail
+    bgeu s8, s3, fail
+retry_checked:""")
+    report_images(identity, two, one, two, large_image(23), slots=4, instrument=retry)
+    boot((1, squares, total, squares), markers=(b"SQQS", b"SQSQ", b"SSQQ"), slots=4, records=[
+        (0, b"E", 1), (1, b"E", squares), (2, b"E", total),
+        (3, b"E", squares), (2, b"E", total)])

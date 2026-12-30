@@ -2,28 +2,29 @@ from std import elf64
 from std import frames
 from std import sv39
 
-# Return the validated ELF plan, first RW PTE and the exact physical extent.
+# Return the validated ELF plan, first RW PTE and the physical ranges.
 # A zero entry PC distinguishes invalid ELF (13), permanent exhaustion (14),
 # temporary pressure from live processes (15), or corrupt extents (16).
-function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UInt[64], low: UInt[64], high: UInt[64], from_end: UInt[64], used: Array[UInt[64], 16]) -> (UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64]):
+function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UInt[64], low: UInt[64], high: UInt[64], from_end: UInt[64], used: Array[UInt[64], 32]) -> (UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64]):
     val plan = elf64.rv64_image(header, rw, size, 0x80100000, 0x80110000, 0x80120000, 65536).value_or((0, 0, 0, 0, 0, 0, 0, 0))
     if plan[0] == 0:
-        return (0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        return (0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     val immutable = frames.page_count(plan[2]) + frames.page_count(plan[4])
-    # Reserve one extent for the image, its stack and all three Sv39 levels.
-    val pages = immutable + frames.page_count(plan[7]) + 16 + 3
-    val gap = frames.largest_gap(low, high, used).value_or((0, 0))
+    # Segment pages and the stack plus three Sv39 levels can be separated.
+    val pages = immutable + frames.page_count(plan[7])
+    val gap = frames.largest_gaps(low, high, used).value_or((0, 0, 0, 0))
     if gap[0] == 0:
-        return (0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    if pages > ((high - low) >> 12):
-        return (0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    val base = frames.place(gap[0], gap[1], pages, from_end != 0).value_or(0)
+        return (0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    if pages + 19 > ((high - low) >> 12):
+        return (0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    val pair = frames.place_pair(gap, pages, 19, from_end != 0).value_or((0, 0))
+    val base = pair[0]
     if base == 0:
-        return (0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+        return (0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     var page: UInt[64] = 0
     if plan[7] != 0:
         page = sv39.user_page(base + (immutable << 12), true).value_or(0)
-    return (plan[0], plan[1], plan[2], plan[3], plan[4], plan[5], plan[6], plan[7], page, base, base + (pages << 12))
+    return (plan[0], plan[1], plan[2], plan[3], plan[4], plan[5], plan[6], plan[7], page, base, base + (pages << 12), pair[1])
 
 # Return ready mask, last consumed PID, next slot and next PID (0 = stop).
 # Event 1 retires a process. Other events are load_image results.

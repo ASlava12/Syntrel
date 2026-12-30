@@ -90,10 +90,24 @@ public function place(base: UInt[64], limit: UInt[64], pages: UInt[64], from_end
 # region returns (base, base), malformed or overlapping records return None.
 public function largest_gap(base: UInt[64], limit: UInt[64], used: Array[UInt[64], 16]) -> Option[(UInt[64], UInt[64])]:
     effects []
+    var records = array.fill(0 as UInt[64], 32)
+    var i: UInt[64] = 0
+    while i < 16:
+        records[i] = used[i]
+        i += 1
+    val gaps = largest_gaps(base, limit, records)?
+    return Some((gaps[0], gaps[1]))
+
+# Two largest disjoint gaps in up to sixteen unsorted records. Missing
+# gaps are empty at base. Scan to the end even if a large gap was found.
+public function largest_gaps(base: UInt[64], limit: UInt[64], used: Array[UInt[64], 32]) -> Option[(UInt[64], UInt[64], UInt[64], UInt[64])]:
+    effects []
     if base >= limit or ((base | limit) & 4095) != 0:
         return None
     var best = base
     var length: UInt[64] = 0
+    var other = base
+    var shorter: UInt[64] = 0
     var cursor = base
     var seen: UInt[64] = 0
     while true:
@@ -101,7 +115,7 @@ public function largest_gap(base: UInt[64], limit: UInt[64], used: Array[UInt[64
         var finish = limit
         var next_bit: UInt[64] = 0
         var i: UInt[64] = 0
-        while i < 16:
+        while i < 32:
             val low = used[i]
             val high = used[i + 1]
             val bit = (1 as UInt[64]) << i
@@ -113,11 +127,42 @@ public function largest_gap(base: UInt[64], limit: UInt[64], used: Array[UInt[64
                     finish = high
                     next_bit = bit
             i += 2
-        if start - cursor > length:
+        val size = start - cursor
+        if size > length:
+            other = best
+            shorter = length
             best = cursor
-            length = start - cursor
+            length = size
+        elif size > shorter:
+            other = cursor
+            shorter = size
         if next_bit == 0:
             break
         seen = seen | next_bit
         cursor = finish
-    return Some((best, best + length))
+    return Some((best, best + length, other, other + shorter))
+
+# Return both starts in request order. Keep the runs together if possible,
+# otherwise the larger request must fit the largest gap and the smaller
+# one must fit the runner-up. The input is the result of largest_gaps.
+public function place_pair(gaps: (UInt[64], UInt[64], UInt[64], UInt[64]), first: UInt[64], second: UInt[64], from_end: Bool = false) -> Option[(UInt[64], UInt[64])]:
+    effects []
+    if first == 0 or second == 0 or gaps[0] >= gaps[1] or gaps[2] > gaps[3]:
+        return None
+    if ((gaps[0] | gaps[1] | gaps[2] | gaps[3]) & 4095) != 0:
+        return None
+    if gaps[2] != gaps[3] and gaps[0] < gaps[3] and gaps[2] < gaps[1]:
+        return None
+    val capacity = (gaps[1] - gaps[0]) >> 12
+    if first > capacity or second > capacity or gaps[3] - gaps[2] > gaps[1] - gaps[0]:
+        return None
+    if first + second <= capacity:
+        val start = place(gaps[0], gaps[1], first + second, from_end)?
+        return Some((start, start + (first << 12)))
+    if first >= second:
+        val left = place(gaps[0], gaps[1], first, from_end)?
+        val right = place(gaps[2], gaps[3], second, from_end)?
+        return Some((left, right))
+    val small = place(gaps[2], gaps[3], first, from_end)?
+    val large = place(gaps[0], gaps[1], second, from_end)?
+    return Some((small, large))
