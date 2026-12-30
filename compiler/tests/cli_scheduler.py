@@ -25,21 +25,53 @@ with tempfile.TemporaryDirectory() as work:
 
 # Compare the two-slot loader policy with an independent ready-set model.
 loader = Path(__file__).resolve().parents[2] / "examples/kernel/riscv64/loader.lsyn"
-cases = [loader.read_text(), "@test", "function retirement_policy():"]
+cases = [loader.read_text()]
 maximum = (1 << 64) - 1
+
+
+def model(slot, mask, last, total, event):
+    invalid = (4, 0, 0, 0)
+    if slot not in (0, 1) or mask > 3 or total < 2 or not 1 <= last <= total:
+        return invalid
+    running = {i for i in range(2) if mask & (1 << i)}
+    if last == 1 and (slot, mask, event) not in ((0, 1, 1), (0, 0, 0)):
+        return invalid
+    pending = range(last + 1, total + 1)
+    if event == 1:
+        if slot not in running:
+            return invalid
+        running.remove(slot)
+    else:
+        if slot in running or not pending:
+            return invalid
+        if event == 15:
+            return (mask, last, 0, 0) if running else invalid
+        if event not in (0, 13, 14):
+            return invalid
+        if event == 0:
+            running.add(slot)
+        last, pending = pending[0], pending[1:]
+    ready = sum(1 << i for i in running)
+    free = [i for i in (slot, 1 - slot) if i not in running]
+    if free and pending:
+        return (ready, last, free[0], pending[0])
+    return (ready, last, 0, 0)
+
+
+groups = 0
 for slot in (0, 1, 2, maximum):
     for mask in range(5):
-        for cursor, end in ((0, 0), (0, 2), (1, 2), (3, 2), (maximum - 1, maximum), (maximum, maximum)):
-            ready = {i for i in range(2) if mask & (1 << i)}
-            if slot not in ready or mask > 3 or cursor > end:
-                expected = (4, 0)
-            else:
-                ready.remove(slot)
-                expected = (sum(1 << i for i in ready), cursor + 1 if cursor < end else 0)
-            cases.append(f"    assert retire({slot}, {mask}, {cursor}, {end}) == {expected}")
+        cases.extend(["", "@test", f"function dispatch_{groups}():"])
+        groups += 1
+        bounds = [(0, 2), (1, 1), (1, 2), (1, 5), (2, 2), (2, 3), (3, 2),
+                  (maximum - 2, maximum), (maximum - 1, maximum), (maximum, maximum)]
+        for cursor, end in bounds:
+            for event in (0, 1, 13, 14, 15, maximum):
+                args = (slot, mask, cursor, end, event)
+                cases.append(f"    assert dispatch{args} == {model(*args)}")
 with tempfile.TemporaryDirectory() as work:
-    src = Path(work) / "retirement.lsyn"
+    src = Path(work) / "dispatch.lsyn"
     src.write_text("\n".join(cases) + "\n")
     for mode in ("--both", "--aot"):
         output = subprocess.check_output([sys.argv[1], "test", mode, src], timeout=30)
-        assert b"1 passed, 0 failed" in output, output[-200:]
+        assert f"{groups} passed, 0 failed".encode() in output, output[-200:]

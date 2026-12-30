@@ -23,9 +23,7 @@ programs:
     .zero 128
 free_bounds:
     .zero 16                    # free [low, high), page aligned
-second_pending:
-    .zero 8
-consumed:
+last_pid:
     .zero 8
 active_processes:
     .zero 32                    # PID and timer switches for each slot
@@ -68,10 +66,10 @@ load_programs:
     sd t1, 16(t0)
     j first_ready
 defer_second:
-    la t0, second_pending
     li t1, 1
-    sd t1, 0(t0)
 first_ready:
+    la t0, last_pid
+    sd t1, 0(t0)
     fence.i
     la t0, active_processes
     li t1, 1
@@ -254,34 +252,8 @@ retire_program:
     call store_record
     sd zero, 0(s7)
     sd zero, 8(s7)
-    addi sp, sp, -64
-    sd s0, 0(sp)
-    la t0, state
-    ld t1, 8(t0)
-    sd t1, 8(sp)
-    la t0, consumed
-    ld t1, 0(t0)
-    sd t1, 16(sp)
-    la t0, queue_count
-    ld t1, 0(t0)
-    sd t1, 24(sp)
-    mv a0, sp
-    li a1, 32
-    addi a2, sp, 32
-    li a3, 16
-    li a4, 4096
-    li a5, 16
-    addi a6, sp, 48
-    la a7, stack_bottom
-    call syntrel_entry_stack_as_retire
-    bnez a0, error
-    ld t0, 32(sp)
-    ld s6, 40(sp)
-    addi sp, sp, 64
-    li t1, 3
-    bgtu t0, t1, timer_failed
-    la t1, state
-    sd t0, 8(t1)
+    li a0, 1
+    call dispatch_event
 
     # Revoke access and invalidate cached translations before touching pages.
     csrw satp, zero
@@ -350,25 +322,20 @@ released:
     li a1, 272
     call scrub
 slot_free:
-    la t0, second_pending
-    ld t1, 0(t0)
-    beqz t1, check_queue
-    sd zero, 0(t0)
-    li s6, 0                     # PID 2, before the first FIFO entry
-    la s4, second_image
-    la s5, second_end
-    addi sp, sp, -384
-    call load_image
-    addi sp, sp, 384
-    bnez a0, boot_rejected
-    j publish_image
-check_queue:
+dispatch_next:
     beqz s6, slot_idle
-next_image:
-    la t0, queue_count
-    ld t0, 0(t0)
-    bgtu s6, t0, timer_failed
-    addi t0, s6, -1
+    mv s0, s10
+    la s7, active_processes
+    slli t0, s0, 4
+    add s7, s7, t0
+    ld t0, 0(s7)
+    bnez t0, timer_failed
+    la s2, programs
+    slli t0, s0, 6
+    add s2, s2, t0
+    addi t0, s6, -2
+    li t1, IMAGE_COUNT - 1
+    bgeu t0, t1, timer_failed
     slli t0, t0, 4
     la t1, queue_entries
     add t0, t0, t1
@@ -377,14 +344,15 @@ next_image:
     addi sp, sp, -384
     call load_image
     addi sp, sp, 384
-    # Keep FIFO order and the original PID when waiting for a peer to exit.
-    li t0, 15
-    beq a0, t0, defer_queued
-    la t0, consumed
-    sd s6, 0(t0)
     beqz a0, publish_image
+    li t0, 2
+    beq s6, t0, boot_rejected
+    call dispatch_event
+    li t0, 15
+    beq a0, t0, dispatch_next
     mv a2, a0
-    addi a0, s6, 2
+    la t0, last_pid
+    ld a0, 0(t0)
     li a1, 3
     li a3, 0
     call store_record
@@ -396,23 +364,12 @@ next_image:
     sll t2, t2, s0
     or t1, t1, t2
     sd t1, 0(t0)
-    la t0, queue_count
-    ld t0, 0(t0)
-    beq s6, t0, slot_idle
-    addi s6, s6, 1
-    j next_image
-
-defer_queued:
-    la t0, state
-    ld t0, 8(t0)
-    beqz t0, allocation_failed
-    j slot_idle
+    j dispatch_next
 
 publish_image:
     fence.i
     call build_root
-    addi t0, s6, 2
-    sd t0, 0(s7)
+    sd s6, 0(s7)
     # Only the current slot uses the live trap frame. An idle peer needs
     # an independent saved frame, including x2 instead of mscratch.
     la t0, state
@@ -436,29 +393,52 @@ set_entry:
     sd s0, 64(t0)
     li t1, 128
     sd t1, 264(t0)
+    li a0, 0
+    call dispatch_event
+    j dispatch_next
+
+# Preserve event in a0 and retiring slot in s0 through cleanup.
+# The next slot (s10) and PID (s6) are used only after cleanup completes.
+dispatch_event:
+    addi sp, sp, -96
+    sd ra, 88(sp)
+    sd s0, 0(sp)
     la t0, state
     ld t1, 8(t0)
-    li t2, 1
-    sll t2, t2, s0
-    or t1, t1, t2
-    sd t1, 8(t0)
-    # After pressure subsides there may be two empty slots to refill.
+    sd t1, 8(sp)
+    la t0, last_pid
+    ld t1, 0(t0)
+    sd t1, 16(sp)
+    li t1, IMAGE_COUNT
+    sd t1, 24(sp)
+    sd a0, 32(sp)
+    mv a0, sp
+    li a1, 40
+    addi a2, sp, 40
+    li a3, 32
+    li a4, 4096
+    li a5, 16
+    addi a6, sp, 72
+    la a7, stack_bottom
+    call syntrel_entry_stack_as_dispatch
+    bnez a0, error
+    ld a0, 32(sp)
+    ld t0, 40(sp)
+    ld t1, 48(sp)
+    ld s10, 56(sp)
+    ld s6, 64(sp)
+    ld ra, 88(sp)
+    addi sp, sp, 96
     li t2, 3
-    beq t1, t2, slot_idle
-    la t0, queue_count
-    ld t0, 0(t0)
-    bgeu s6, t0, slot_idle
-    xori s0, s0, 1
-    la s7, active_processes
-    slli t0, s0, 4
-    add s7, s7, t0
-    ld t0, 0(s7)
-    bnez t0, timer_failed
-    la s2, programs
-    slli t0, s0, 6
-    add s2, s2, t0
-    addi s6, s6, 1
-    j next_image
+    bgtu t0, t2, timer_failed
+    li t2, 1
+    bgtu s10, t2, timer_failed
+    la t2, state
+    sd t0, 8(t2)
+    la t2, last_pid
+    sd t1, 0(t2)
+    ret
+
 slot_idle:
     la t0, state
     ld t1, 8(t0)

@@ -20,7 +20,7 @@ def link(out, script, objects, dest):
 KERNEL = {
     "tasks": ("schedule", "report", "completion", "console"),
     "memory": ("descriptors", "write_source"),
-    "loader": ("validate", "retire"),
+    "loader": ("validate", "dispatch"),
     "trap": ("fault",),
 }
 
@@ -39,7 +39,7 @@ def queue_images(out, count, results=False):
         stream.write(f".equ IMAGE_COUNT, {count + 2}\n.equ PRINT_RESULTS, {int(results)}\n")
         for i in range(count):
             stream.write(f'.balign 8\nqueued_{i}:\n.incbin "queued_{i}.elf"\nqueued_end_{i}:\n')
-        stream.write(f'.balign 8\nqueue_count:\n.quad {count}\nqueue_entries:\n')
+        stream.write('.balign 8\nqueue_entries:\n.quad second_image, second_end\n')
         for i in range(count):
             stream.write(f'.quad queued_{i}, queued_end_{i}\n')
 

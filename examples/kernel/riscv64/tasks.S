@@ -114,9 +114,9 @@ clear_tables:
     li s0, 0
     call build_root
     .ifdef ELF_TASKS
-    la t0, second_pending
-    ld t0, 0(t0)
-    bnez t0, roots_ready
+    la t0, active_processes
+    ld t0, 16(t0)
+    beqz t0, roots_ready
     .endif
     li s0, 1
     call build_root
@@ -235,10 +235,9 @@ roots_ready:
     la t0, state
     li t1, 3
     .ifdef ELF_TASKS
-    la t2, second_pending
-    ld t2, 0(t2)
-    slli t2, t2, 1
-    sub t1, t1, t2
+    la t2, active_processes
+    ld t2, 16(t2)
+    ori t1, t2, 1           # second PID is 2 if loaded, zero if deferred
     .endif
     sd t1, 8(t0)
     la a7, stack_bottom

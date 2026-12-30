@@ -22,16 +22,35 @@ function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UIn
         page = sv39.user_page(base + (immutable << 12), true).value_or(0)
     return (plan[0], plan[1], plan[2], plan[3], plan[4], plan[5], plan[6], plan[7], page, base, base + (pages << 12))
 
-# Remove a completed slot from the ready mask before it can be reused.
-# A nonzero second result selects a one-based entry in the FIFO.
-function retire(slot: UInt[64], ready: UInt[64], consumed: UInt[64], queued: UInt[64]) -> (UInt[64], UInt[64]):
+# Return ready mask, last consumed PID, next slot and next PID (0 = stop).
+# Event 1 retires a process. Other events are load_image results.
+# Mask 4 signals inconsistent kernel state. PID 2 heads the FIFO if deferred.
+function dispatch(slot: UInt[64], ready: UInt[64], last: UInt[64], total: UInt[64], event: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64]):
     effects []
-    if slot > 1 or ready > 3 or consumed > queued:
-        return (4, 0)
+    if slot > 1 or ready > 3 or total < 2 or last == 0 or last > total:
+        return (4, 0, 0, 0)
+    # Only PID 1 can retire before the deferred second image is loaded.
+    if last == 1 and (slot != 0 or ready > 1 or (event != 1 and event != 0)):
+        return (4, 0, 0, 0)
     val mask = (1 as UInt[64]) << slot
-    if (ready & mask) == 0:
-        return (4, 0)
-    val remaining = ready ^ mask
-    if consumed == queued:
-        return (remaining, 0)
-    return (remaining, consumed + 1)
+    var active = ready
+    var cursor = last
+    if event == 1:
+        if (ready & mask) == 0:
+            return (4, 0, 0, 0)
+        active = ready ^ mask
+    else:
+        if (ready & mask) != 0 or last == total:
+            return (4, 0, 0, 0)
+        if event == 15 and ready != 0:
+            return (ready, last, 0, 0)
+        if event != 0 and event != 13 and event != 14:
+            return (4, 0, 0, 0)
+        if event == 0:
+            active = ready | mask
+        cursor = last + 1
+    if active == 3 or cursor == total:
+        return (active, cursor, 0, 0)
+    if (active & mask) != 0:
+        return (active, cursor, slot ^ 1, cursor + 1)
+    return (active, cursor, slot, cursor + 1)

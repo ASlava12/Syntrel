@@ -429,3 +429,9 @@ _user:
     report_images(one, two, oversize, identity)
     boot((4, squares), 9, records=[
         (0, b"E", total), (1, b"E", squares), (0, b"R", 14), (0, b"E", 4)])
+
+    # Skip two permanent failures, wait on PID 5, then refill both slots.
+    report_images(one, two, one[:32], oversize, full, identity, one)
+    boot((total, 6), 9, (b"SQSS",), records=[
+        (0, b"E", total), (1, b"E", squares), (0, b"R", 13), (0, b"R", 14),
+        (1, b"E", total), (1, b"E", 6), (0, b"E", total)], solo=(5,))
