@@ -1,5 +1,6 @@
 #pragma once
 #include "array_bounds.hpp"
+#include "iteration_site.hpp"
 #include "lang/numeric.hpp"
 #include <algorithm>
 #include <set>
@@ -14,7 +15,8 @@ struct LoopVisits {
 // Upper bounds including the final guard test.
 // Analyze only single-entry cyclic components. An inner loop can restart
 // on every outer iteration, so a local trip count is not a visit bound.
-inline LoopVisits loop_visits(const Function& f) {
+inline LoopVisits loop_visits(const Function& f,
+        const std::unordered_map<std::string_view,const Function*>& functions) {
     using U=std::uint64_t;
     struct Input { BlockId from; Reg value; };
     std::unordered_map<Reg,std::vector<Input>> inputs;
@@ -159,6 +161,92 @@ inline LoopVisits loop_visits(const Function& f) {
         const U extra=(hi-lo-(inclusive?0:1))/step;
         if (extra>UINT64_MAX-2) return {};
         return extra+1;
+    };
+    // Range.next clamps its successor to stop. Use the mathematical
+    // distance even when the endpoints are wider than the step budget.
+    auto range_count=[&](const Instruction& factory)->std::optional<U> {
+        std::vector<llvm::APInt> values;
+        unsigned width=1;
+        for (auto r:factory.operands) {
+            if (!defs.contains(r)) return {};
+            auto inst=defs.at(r);
+            const bool neg=inst->op==Op::Neg && inst->result.type.is_big_integer();
+            if (neg) {
+                if (!defs.contains(inst->operands[0])) return {};
+                inst=defs.at(inst->operands[0]);
+            }
+            if (inst->op!=Op::Constant || !inst->result.type.is_integer()) return {};
+            const auto& v=*inst->literal;
+            const auto n=v.bits.getBitWidth()+1;
+            auto value=v.type.is_signed()?v.bits.sext(n):v.bits.zext(n);
+            values.push_back(neg?-value:value);
+            width=std::max(width,n+1);
+        }
+        for (auto& value:values) value=value.sext(width);
+        auto& step=values[2];
+        if (step.isZero()) return {};
+        auto distance=values[1]-values[0];
+        if (step.isNegative()) { step=-step; distance=-distance; }
+        if (!distance.isStrictlyPositive()) return 0;
+        const auto extra=(distance-1).udiv(step);
+        if (extra.getLimitedValue()>UINT64_MAX-2) return {};
+        return extra.getZExtValue()+1;
+    };
+    auto range_loop=[&](BlockId h,const Loop* outer,const Instruction& test)->std::optional<Loop> {
+        if (test.op!=Op::IsVariant || test.index!=1) return {};
+        auto core=[&](Reg r)->const Instruction* {
+            auto it=defs.find(r);
+            if (it==defs.end() || it->second->op!=Op::Call ||
+                !iteration_core(*functions.at(it->second->callee))) return nullptr;
+            return it->second;
+        };
+        auto next=core(test.operands[0]);
+        if (!next || next->operands.size()!=1 || next->result.type.nominal!="Option") return {};
+        const Reg cursor=next->operands[0];
+        if (!parameter_block.contains(cursor) || parameter_block.at(cursor)!=h) return {};
+        const auto& edge=f.blocks[h].exit.edges[0];
+        if (predecessors[edge.target].size()!=1) return {};
+        const auto& body=f.blocks[edge.target];
+        // The Some payload on this edge contains (item, successor).
+        // Accept only the successor of this exact call on every backedge.
+        std::unordered_set<Reg> payloads,successors;
+        for (std::size_t j=0;j<body.parameters.size();++j)
+            if (edge.arguments[j]==next->result.id) payloads.insert(body.parameters[j].id);
+        for (const auto& inst:body.instructions) {
+            if (inst.op!=Op::Project || inst.index!=1 || !defs.contains(inst.operands[0])) continue;
+            const auto& pair=*defs.at(inst.operands[0]);
+            if (pair.op!=Op::VariantProject || pair.variant!=1 || pair.index!=0) continue;
+            if (payloads.contains(pair.operands[0])) successors.insert(inst.result.id);
+        }
+        std::optional<U> trips;
+        std::vector<Reg> work;
+        for (auto [from,value]:inputs.at(cursor)) {
+            if (owner[from]==h) work.push_back(value);
+            else {
+                auto factory=core(value);
+                if (trips || !factory || factory->result.type.nominal!="Range" ||
+                    factory->operands.size()!=3) return {};
+                trips=range_count(*factory);
+                if (!trips) return {};
+            }
+        }
+        if (!trips) return {};
+        std::unordered_set<Reg> visited;
+        bool found=false;
+        while (!work.empty()) {
+            auto r=work.back();
+            work.pop_back();
+            if (successors.contains(r)) {found=true;continue;}
+            if (!visited.insert(r).second) continue;
+            if (!inputs.contains(r)) return {};
+            for (auto [from,value]:inputs.at(r)) {
+                if (owner[from]!=h) return {};
+                work.push_back(value);
+            }
+        }
+        const U starts=outer?outer->bodies:1;
+        if (!found || (starts && *trips>(UINT64_MAX-starts)/starts)) return {};
+        return Loop{cursor,0,0,0,*trips,starts,starts * *trips,false,false,false};
     };
     auto analyze=[&](BlockId h,const Loop* outer,const Instruction& test,
                      const Origins& origins,bool shifting)->std::optional<Loop> {
@@ -498,7 +586,10 @@ inline LoopVisits loop_visits(const Function& f) {
         const Loop* outer=parent[h] && loops.contains(*parent[h])?&loops.at(*parent[h]):nullptr;
         std::optional<Loop> loop;
         if (owner[exit.edges[1].target]==h) loop=compound(h,outer,component);
-        else if (defs.contains(*exit.value)) loop=infer(h,outer,*defs.at(*exit.value),{});
+        else if (defs.contains(*exit.value)) {
+            const auto& test=*defs.at(*exit.value);
+            loop=test.op==Op::IsVariant?range_loop(h,outer,test):infer(h,outer,test,{});
+        }
         if (loop) {
             const U visits=loop->starts+loop->bodies;
             if (parent[h] && !outer) result.per_entry[h]=visits;

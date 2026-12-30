@@ -297,12 +297,107 @@ function sequential() -> Int:
         path.write_text("\n".join(definitions + ["function all_cases():"] + calls) + "\n")
         functions = graph("all_cases")
         actual = {name: list(bounds.values()) for name, _, bounds, _ in functions.values()
-                  if name != "all_cases"}
+                  if name != "all_cases" and not name.startswith(("range::[", "<method:Range["))}
         assert actual == expected, (actual, expected)
         bound = automatic("all_cases", functions)
         for mode in ("run", "jit"):
             subprocess.run([cli, mode, "--steps", str(bound), path, "all_cases"],
                            check=True, stdout=subprocess.PIPE, timeout=15)
+
+    # Core range iterators use a clamped successor and an exclusive stop.
+    definitions, calls, expected = [], [], {}
+    cases = list(product((-5, 0, 7), (-6, 0, 8), (-4, -1, 1, 3)))
+    big = 2**160
+    cases.extend([(big, big+10, 4), (-big, -big-10, -4), (-big, big, big+1),
+                  (big, -big, -big), (4, 4, big)])
+    for index, (start, stop, stride) in enumerate(cases):
+        name = f"walk_{index}"
+        count = len(range(start, stop, stride))
+        definitions.append(f"""function {name}() -> Int:
+    var n = 0
+    for i in range({start}, {stop}, {stride}):
+        n += 1
+    return n
+""")
+        expected[name] = [count+1]
+        calls.append(f"    assert {name}() == {count}")
+    verify_batch(definitions, calls, expected)
+
+    path.write_text("""function fixed() -> Int:
+    var n = 0
+    for i in range(0 as UInt[8], 255 as UInt[8], 127):
+        n += 1
+    return n
+
+function nested() -> Int:
+    var n = 0
+    for i in range(3):
+        if i == 1:
+            continue
+        for j in range(6, -2, -3):
+            n += 1
+    return n
+
+function dynamic(limit: Int) -> Int:
+    var n = 0
+    for i in range(limit):
+        n += 1
+    return n
+
+function stride(step: Int) -> Int:
+    var n = 0
+    for i in range(0, 5, step):
+        n += 1
+    return n
+
+struct Repeat:
+    n: Int
+
+impl Iterator[Int] for Repeat:
+    function next(self: Self) -> Option[(Int, Self)]:
+        return Some((self.n, self))
+
+function forever() -> Int:
+    var n = 0
+    for i in Repeat(3):
+        n += 1
+    return n
+
+function excessive() -> Int:
+    var n = 0
+    for i in range(18446744073709551615):
+        n += 1
+    return n
+""")
+    for name, visits, count in (("fixed", [4], 3), ("nested", [4, 12], 6)):
+        functions = graph(name)
+        assert sorted(functions[0][2].values()) == visits, functions
+        budget = automatic(name, functions)
+        for mode in ("run", "jit"):
+            assert int(subprocess.check_output([cli, mode, "--steps", str(budget), path, name],
+                                               timeout=10)) == count
+    unsupported("forever", b"unknown loop visit bound", b"for i in Repeat")
+    for name in ("dynamic", "stride", "excessive"):
+        unsupported(name, b"unknown loop visit bound", b"for i in range")
+
+    examples = Path(__file__).resolve().parents[2] / "examples/working"
+    for filename, name, visits, output in (
+        ("million_sum", "main", 1000001, None),
+        ("large_list", "main", 70001, b"70000"),
+        ("deferred_cleanup", "visited", 6, b"[10, 0, 11, 1, 2, 3]"),
+    ):
+        path.write_text((examples / (filename + ".lsyn")).read_text())
+        functions = graph(name)
+        assert list(functions[0][2].values()) == [visits], functions
+        budget = automatic(name, functions)
+        if output is None:  # Keep the million-iteration run out of the fast suite.
+            continue
+        entry = name == "main"
+        for mode in (("start", "start-jit") if entry else ("run", "jit")):
+            args = [cli, mode, "--steps", str(budget), path]
+            if not entry:
+                args.append(name)
+            assert subprocess.check_output(args, timeout=10).strip() == output
 
     # Count both headers independently for each orientation of the triangle.
     for sign in (-1, 1):

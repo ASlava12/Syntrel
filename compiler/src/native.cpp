@@ -5152,7 +5152,7 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
         if (nodes[id].function) continue;
         const auto& f=*code.discovered[id];
         const auto& reached=code.blocks.at(f.name);
-        const auto visits=detail::loop_visits(f);
+        const auto visits=detail::loop_visits(f,code.definitions);
         const auto base=nodes.size();
         nodes.resize(base+f.blocks.size());
         auto& root=nodes[id];
@@ -5243,7 +5243,7 @@ std::string step_graph(const VerifiedModule& module,std::string_view entry) {
     for (const auto* f:code.discovered) {
         const auto& reached=code.blocks.at(f->name);
         out<<"function\t"<<ids.at(f->name)<<'\t'<<f->name<<'\n';
-        const auto visits=detail::loop_visits(*f);
+        const auto visits=detail::loop_visits(*f,code.definitions);
         for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
             const auto& block=f->blocks[i];
             // consume() charges each instruction and the terminator once.
