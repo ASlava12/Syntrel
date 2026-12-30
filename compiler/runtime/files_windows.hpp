@@ -60,8 +60,10 @@ inline std::wstring local_path(std::string_view path) {
     DWORD size=GetFullPathNameW(name.c_str(),0,nullptr,nullptr);
     if (size<4 || size>32767) return {};
     std::wstring full(size,L'\0');
-    if (GetFullPathNameW(name.c_str(),size,full.data(),nullptr)!=size-1) return {};
-    full.pop_back();
+    // The sizing pass can include space for components removed by normalization.
+    DWORD written=GetFullPathNameW(name.c_str(),size,full.data(),nullptr);
+    if (written<3 || written>=size) return {};
+    full.resize(written);
     if (full[1]!=L':' || full[2]!=L'\\' || full.find(L':',2)!=full.npos) return {};
     for (size_t pos=3;pos<full.size();) {
         auto end=full.find(L'\\',pos);

@@ -2,6 +2,15 @@ from std import system
 
 @entry
 function main() -> Result[ExitStatus]:
+    val root = system.directory_path(".")?
+    assert system.directory_path(root)? == root
+    assert system.directory_path("empty/..")? == root
+    assert system.directory_path("./empty")? == system.directory_path("empty")?
+    assert files.read_bytes("./data.txt")? == b""
+    assert system.directory_path("missing").is_err()
+    assert system.directory_path("data.txt").is_err()
+    if case Some(alias) = system.directory_path("alias").ok():
+        assert alias == system.directory_path("empty")?
     val entries = system.directory(".")?
     for entry in entries:
         match entry.kind:

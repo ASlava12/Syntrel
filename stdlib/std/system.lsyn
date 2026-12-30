@@ -19,6 +19,13 @@ public function stdin_is_terminal() -> Bool:
     val (status, terminal, _) = exchange(b"", 41, 0)
     return status == 0 and terminal == 1
 
+## Canonical absolute path of an existing local directory, resolving links.
+public function directory_path(path: Text) -> Result[Text, Error]:
+    val (status, _, data) = exchange(path.encode_utf8(), 43, 0)
+    if status != 0:
+        return Err(Error.Unavailable)
+    return data.decode_utf8().map_error(reason => Error.Unavailable)
+
 public enum EntryKind:
     File
     Directory

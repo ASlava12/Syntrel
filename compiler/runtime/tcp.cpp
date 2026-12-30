@@ -912,6 +912,39 @@ static int take_local_listener() {
 #endif
 
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+// Resolve the existing directory itself. A displayed path is not a
+// capability and must not be used as a substitute for access checks.
+static Reply directory_path(std::string_view path) {
+    if (path.empty() || path.find('\0')!=path.npos) return {2};
+#ifdef _WIN32
+    auto full=files::win::local_path(path);
+    if (full.empty()) return {2};
+    files::win::Handle dir;
+    dir.value=CreateFileW(full.c_str(),FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (dir.value==INVALID_HANDLE_VALUE || !GetFileInformationByHandle(dir.value,&info) ||
+        !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)) return {2};
+    DWORD size=GetFinalPathNameByHandleW(dir.value,nullptr,0,FILE_NAME_NORMALIZED);
+    if (!size || size>32768) return {2};
+    std::wstring name(size,L'\0');
+    DWORD n=GetFinalPathNameByHandleW(dir.value,name.data(),size,FILE_NAME_NORMALIZED);
+    if (n<7 || n>=size || !name.starts_with(L"\\\\?\\") || name[5]!=L':' || name[6]!=L'\\') return {2};
+    std::string result(n*4,'\0');
+    int bytes=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,name.data()+4,
+        static_cast<int>(n-4),result.data(),static_cast<int>(result.size()),nullptr,nullptr);
+    if (!bytes) return {2};
+    result.resize(bytes);
+    return {0,0,std::move(result)};
+#else
+    std::unique_ptr<char,decltype(&std::free)> full(::realpath(std::string(path).c_str(),nullptr),&std::free);
+    struct stat st{};
+    if (!full || ::stat(full.get(),&st)!=0 || !S_ISDIR(st.st_mode)) return {2};
+    return {0,0,std::string(full.get())};
+#endif
+}
+
 // A single layer, without opening children. Each record is a kind byte
 // followed by a NUL-terminated name. Never return a partial directory.
 static Reply directory_entries(std::string_view path) {
@@ -1006,6 +1039,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
     }
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
     if (op==42) return directory_entries(bytes);
+    if (op==43) return directory_path(bytes);
     if (op==40) {
         auto now=std::chrono::system_clock::now().time_since_epoch();
         auto millis=std::chrono::duration_cast<std::chrono::milliseconds>(now).count();
