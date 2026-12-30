@@ -39,7 +39,11 @@ def cycle_sources(count, fields, variants, factories):
         bodies.append("enum Route[T]:\n    Empty\n    Ready(handler: T)\n")
     if factories:
         bodies.append("function relay[T](item: T) -> T:\n    return item\n"
-                      "function pair[T](item: T) -> (Int, T):\n    return (0, relay(item))\n")
+                      "function pair[T](item: T) -> (Int, T):\n")
+        if factories == "indirect":
+            bodies.append("    val make = relay::[T]\n    return (0, make(item))\n")
+        else:
+            bodies.append("    return (0, relay(item))\n")
     for i in range(handlers):
         name = f"handler{(i + 1) % handlers}"
         bodies.append(f"function handler{i}(n: Int) -> Int:\n")
@@ -115,7 +119,9 @@ def main():
     mode.add_argument("--cold-cycle", action="store_true",
                       help="check the recursive ring repeatedly with the session cache disabled")
     shape = parser.add_mutually_exclusive_group()
-    shape.add_argument("--factories", action="store_true",
+    shape.add_argument("--indirect", dest="factories", action="store_const", const="indirect",
+                       help="extract callbacks returned through an indirect generic call")
+    shape.add_argument("--factories", action="store_const", const="direct",
                        help="extract callbacks returned by nested generic functions")
     shape.add_argument("--variants", action="store_true",
                        help="unwrap each recursive callback through Option and a generic enum")
@@ -132,7 +138,7 @@ def main():
         run = partial(measure_cycle if args.cycle_edits else measure_cold_cycle, fields=args.fields,
                       variants=args.variants, factories=args.factories)
     elif args.fields or args.variants or args.factories:
-        parser.error("--fields, --variants or --factories requires --cycle-edits or --cold-cycle")
+        parser.error("--fields, --variants, --indirect or --factories requires --cycle-edits or --cold-cycle")
     commands = {"current": args.cli}
     if args.baseline:
         commands = {"baseline": args.baseline, **commands}
@@ -162,7 +168,7 @@ def main():
     if args.variants:
         report["variants"] = True
     if args.factories:
-        report["factories"] = True
+        report["indirect" if args.factories == "indirect" else "factories"] = True
     for key, times in samples.items():
         _, reused, checked, cache_bytes = observations[key]
         report[key] = dict(reused=reused, checked=checked, cache_bytes=cache_bytes,

@@ -3373,6 +3373,84 @@ function twice(n: Int) -> Int:
     check(actual("either")==(effect_identity|effect_io),"recursive factory swaps argument positions");
     check(actual("twice")==(effect_identity|effect_io),"new callers receive previously discovered parameter paths");
 
+    std::string selectors=R"LANG(type Handler = (Int) -> Int effects [identity, io]
+type Selector = (Handler, Handler) -> Handler effects []
+function fresh(n: Int) -> Int:
+    return Shared(n).get()
+function write(n: Int) -> Int:
+    ignore stdout.write_line("call")
+    return n
+function left(x: Handler, y: Handler) -> Handler:
+    return x
+function right(x: Handler, y: Handler) -> Handler:
+    return y
+function apply(sel: Selector, x: Handler, y: Handler) -> Handler:
+    return sel(x, y)
+function selected(n: Int) -> Int:
+    val f = apply(left, fresh, write)
+    val g = apply(right, write, fresh)
+    return f(n) + g(n)
+function unknown(sel: Selector, n: Int) -> Int:
+    val f = sel(fresh, write)
+    return f(n)
+function dynamic(n: Int) -> Int:
+    val items = Array(left, right)
+    val f = items[n](fresh, write)
+    return f(n)
+function factory() -> Selector:
+    return right
+function nested(n: Int) -> Int:
+    val make = factory
+    val sel = make()
+    val f = sel(fresh, write)
+    return f(n)
+function recursive(sel: Selector, x: Handler, y: Handler, n: Int) -> Handler:
+    if n > 0:
+        return recursive(sel, y, x, n - 1)
+    return sel(x, y)
+function swapped(n: Int) -> Int:
+    val f = recursive(left, fresh, write, n)
+    return f(n)
+function pick(x: Handler, y: Handler) -> (Handler, Handler):
+    return (y, x)
+function projected(n: Int) -> Int:
+    val make = pick
+    val items = make(fresh, write)
+    return items[1](n)
+function rebuild(sel: Selector, x: Handler, y: Handler, n: Int) -> Handler:
+    if n > 0:
+        return rebuild(right, x, y, n - 1)
+    return sel(x, y)
+function rebuilt(n: Int) -> Int:
+    val f = rebuild(left, fresh, write, n)
+    return f(n)
+)LANG";
+    std::string previous="initial";
+    selectors+="function initial(sel: Selector, x: Handler, y: Handler, n: Int) -> Handler:\n    return sel(x, y)\n";
+    for (int i=0;i<24;++i) {
+        auto name="branch"+std::to_string(i);
+        selectors+="function "+name+"(sel: Selector, x: Handler, y: Handler, n: Int) -> Handler:\n"
+            "    if n > 0:\n        return "+previous+"(sel, x, y, n - 1)\n"
+            "    return "+previous+"(sel, x, y, n)\n";
+        previous=name;
+    }
+    selectors+="function deep(n: Int) -> Int:\n    val sel = left\n    val f = "+previous+
+        "(sel, fresh, write, n)\n    return f(n)\n";
+    auto indirect=compile(selectors);
+    auto resolved=detail::grounded_effects(indirect.get(),4096);
+    auto evidence_for=[&](std::string_view name) {
+        return resolved.at(&indirect.function(name)-indirect.get().functions.data());
+    };
+    check(evidence_for("selected")==effect_identity,"selector remains paired with arguments from its own invocation");
+    check(!evidence_for("unknown") && indirect.function("unknown").inferred_effects==(effect_identity|effect_io),
+        "unknown selector supplies no evidence and still enforces the published bound");
+    check(evidence_for("dynamic")==(effect_identity|effect_io),"array of selectors can return either argument");
+    check(evidence_for("nested")==effect_io,"indirect factory returns a second factory");
+    check(evidence_for("projected")==effect_identity,"retain tuple projection across an indirect call");
+    check(evidence_for("deep")==effect_identity,"forwarded selector shares summaries across a branching chain");
+    check(evidence_for("rebuilt")==(effect_identity|effect_io),"a rebuilt recursive selector stops at a repeated producer");
+    check(evidence_for("swapped")==(effect_identity|effect_io),"recursive selector forwards swapped inputs");
+
     std::string source=R"LANG(struct Box[T]:
     value: T
 function leaf(n: Int) -> Int:

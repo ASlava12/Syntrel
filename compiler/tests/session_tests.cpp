@@ -1824,6 +1824,24 @@ function b(n: Int) -> Int:
     val selected = relay(a)
     return selected(n)
 )LANG","factories.lsyn"),5);
+    check_projection(frontend::parse(R"LANG(function leaf(n: Int) -> Int:
+    return Shared(n).get()
+function other(n: Int) -> Int:
+    return Shared(n).get()
+function relay[T](item: T) -> T:
+    return item
+function dispatch[T](item: T) -> T:
+    val make = relay::[T]
+    return make(item)
+function a(n: Int) -> Int:
+    if n == 0:
+        return leaf(n)
+    val next = dispatch(b)
+    return next(n - 1)
+function b(n: Int) -> Int:
+    val pair = dispatch((other, a))
+    return pair[1](n)
+)LANG","indirect.lsyn"),7);
 }
 
 void callable_queries() {

@@ -43,10 +43,23 @@ class InvokedReferences {
         std::unordered_map<Reg,std::vector<Reg>> incoming;
         std::unordered_map<Reg,std::size_t> parameters;
         std::vector<Reg> returns;
+        std::vector<std::size_t> selectors;
+
+        static bool factory(const Type& type) {
+            if (!type.is_callable())
+                return std::any_of(type.elements.begin(),type.elements.end(),factory);
+            if (type.callable_result().contains_callable()) return true;
+            for (std::size_t i=0;i<type.parameter_count();++i)
+                if (type.parameter_mode(i)==ParameterMode::Inout && type.elements[i].contains_callable())
+                    return true;
+            return false;
+        }
 
         explicit Sources(const Function& function) {
-            for (std::size_t i=0;i<function.parameters.size();++i)
+            for (std::size_t i=0;i<function.parameters.size();++i) {
                 parameters.emplace(function.parameters[i].id,i);
+                if (factory(function.parameters[i].type)) selectors.push_back(i);
+            }
             for (const auto& block:function.blocks) {
                 for (const auto& inst:block.instructions)
                     if (inst.result.type.contains_callable())
@@ -86,14 +99,26 @@ public:
         // Summarize each requested return path once within this caller.
         // Named references contribute directly. Formal parameters must be
         // substituted at the corresponding call sites, even under recursion.
-        struct Caller { std::size_t context; const Instruction* inst; const Span* site; };
+        struct Caller {
+            std::size_t context;
+            const Instruction* inst;
+            const Span* site;
+            Reg argument(std::size_t index) const {
+                return inst->operands.at(index+(inst->op==Op::CallIndirect?1u:0u));
+            }
+        };
+        using Origins=std::vector<std::pair<std::size_t,Reg>>;
         struct Summary {
             const Sources* source;
+            const Origins* origins{};
             std::vector<Caller> callers{};
             std::vector<std::pair<std::size_t,std::size_t>> arguments{};
         };
         std::deque<Summary> summaries{{sources(root)}};
-        std::map<std::pair<std::size_t,std::size_t>,std::size_t> results;
+        std::map<std::tuple<std::size_t,std::size_t,Origins>,std::size_t> results;
+        // An indirect call is a step in the projection stack. Resolve its
+        // operand first, then resume at the selected function's returns.
+        std::unordered_map<std::size_t,Caller> factories;
         // Intern projection stacks: a table can fan out without copying
         // its field path, and two reads of one register may select
         // different siblings. Zero denotes the empty stack.
@@ -115,7 +140,7 @@ public:
             const auto& source=*summary.source;
             auto bind=[&](Caller caller,std::size_t parameter,std::size_t field) {
                 if (!tick(caller.inst->span)) return false;
-                work.push_back({caller.inst->operands.at(parameter),caller.site,field,caller.context});
+                work.push_back({caller.argument(parameter),caller.site,field,caller.context});
                 return true;
             };
             auto entry=source.producers.find(reg);
@@ -140,20 +165,70 @@ public:
                 work.push_back({operand,site,next,context});
                 return true;
             };
-            if (inst.op==Op::FunctionRef) call(inst.callee,*site);
-            else if (inst.op==Op::Call) {
+            if (inst.op==Op::CallIndirect) {
+                // Each (context, register, path) is visited once, so the
+                // frame already has a unique identity without interning.
+                fields.emplace_back(path,0);
+                factories.emplace(fields.size(),Caller{context,&inst,site});
+                if (!follow(inst.operands.at(0),fields.size())) return;
+            } else if (inst.op==Op::FunctionRef && !path) {
+                call(inst.callee,*site);
+            } else if (inst.op==Op::Call || inst.op==Op::FunctionRef) {
+                Caller caller{context,&inst,site};
+                if (inst.op==Op::FunctionRef) {
+                    caller=factories.at(path);
+                    path=fields[path-1].first;
+                }
                 auto id=ids.find(inst.callee);
                 if (id==ids.end()) continue;
-                auto [it,first]=results.try_emplace({id->second,path},summaries.size());
-                if (first) {
-                    summaries.push_back({sources(id->second)});
-                    for (auto result:summaries.back().source->returns) {
-                        if (!tick(inst.span)) return;
-                        work.push_back({result,site,path,it->second});
+                auto target=sources(id->second);
+                // Share a return summary only for the same selectors. A
+                // forwarded selector keeps its original identity across
+                // block parameters, branches and recursive calls.
+                Origins origins;
+                bool local=false;
+                const auto& parent=summaries[caller.context];
+                const auto& inputs=*parent.source;
+                for (auto parameter:target->selectors) {
+                    if (!tick(caller.inst->span)) return;
+                    auto operand=caller.argument(parameter);
+                    for (auto steps=inputs.incoming.size();steps;--steps) {
+                        auto incoming=inputs.incoming.find(operand);
+                        if (incoming==inputs.incoming.end() || incoming->second.size()!=1) break;
+                        if (!tick(caller.inst->span)) return;
+                        operand=incoming->second.front();
+                    }
+                    auto formal=inputs.parameters.find(operand);
+                    if (parent.origins && formal!=inputs.parameters.end()) {
+                        auto pos=std::lower_bound(inputs.selectors.begin(),inputs.selectors.end(),formal->second);
+                        origins.push_back(parent.origins->at(pos-inputs.selectors.begin()));
+                    } else {
+                        local=true;
+                        origins.emplace_back(caller.context,operand);
                     }
                 }
-                auto& callee=summaries[it->second];
-                Caller caller{context,&inst,site};
+                // A selector rebuilt on each recursive pass would create
+                // infinitely many contexts. Stop this path at the repeated
+                // producer; its callable contract is still checked.
+                if (local && caller.context) {
+                    auto ancestor=parent.callers.front().context;
+                    while (ancestor && summaries[ancestor].source!=parent.source) {
+                        if (!tick(caller.inst->span)) return;
+                        ancestor=summaries[ancestor].callers.front().context;
+                    }
+                    if (summaries[ancestor].source==parent.source) continue;
+                }
+                auto key=std::make_tuple(id->second,path,std::move(origins));
+                auto [it,first]=results.try_emplace(std::move(key),summaries.size());
+                const auto next=it->second;
+                if (first) {
+                    summaries.push_back({target,&std::get<2>(it->first)});
+                    for (auto result:target->returns) {
+                        if (!tick(caller.inst->span)) return;
+                        work.push_back({result,caller.site,path,next});
+                    }
+                }
+                auto& callee=summaries[next];
                 callee.callers.push_back(caller);
                 for (auto [parameter,field]:callee.arguments)
                     if (!bind(caller,parameter,field)) return;
