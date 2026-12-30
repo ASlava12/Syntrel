@@ -97,6 +97,17 @@ val next_item = x => x + 1
 val operations: Array[(Int) -> Int effects [], 1] = Array(next_item)
 val operation = operations[0]
 assert operation(41) == 42
+function index(inout calls: Int) -> Int:
+    calls += 1
+    return 0
+
+function groups() -> (List[List[Int]], Int):
+    var calls = 0
+    var items: List[List[Int]] = [[]]
+    val positive = x => x > 0
+    items[index(inout calls)] = list.filter([], positive)
+    return (items, calls)
+assert groups() == ([[]], 1)
 function keep_function[T](f: (T) -> T effects []) -> (T) -> T effects []:
     return f
 function next_value() -> (Int) -> Int effects []:

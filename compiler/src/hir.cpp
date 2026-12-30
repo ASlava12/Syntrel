@@ -10316,6 +10316,10 @@ private:
         if (pattern.kind==PatternKind::Capture || (pattern.kind==PatternKind::Sequence && !pattern.name.empty())) pattern.local=locals.at(pattern.name);
         for (auto& child:pattern.children) bind_captures(child,locals);
     }
+    static bool expects_target_type(StmtKind kind,std::optional<ExprKind> op) {
+        // Shifts and powers have independent count/exponent types.
+        return kind==StmtKind::Assign || (op && op!=ExprKind::Power && op!=ExprKind::Shl && op!=ExprKind::Shr);
+    }
     static void check_compound(const Type& type,std::optional<ExprKind> compound,const Span& s) {
         if (compound && type.is_list() && type.contains_result())
             fail("E_MUST_USE","compound assignment of Result-bearing List requires explicit transfer; use ordinary assignment",s);
@@ -10775,7 +10779,12 @@ private:
     struct LambdaUses {
         std::vector<LambdaArgument> direct;
         std::vector<CallbackSite> passed;
-        std::vector<const Type*> contextual;
+        struct Context {
+            const Type* type;
+            const Expr* root;
+            std::size_t depth;
+        };
+        std::vector<Context> contextual;
     };
     using LambdaCalls=std::map<const Stmt*,LambdaUses>;
     // Each binding has a position on the active lexical path. Positions
@@ -10786,6 +10795,11 @@ private:
             std::size_t depth{},source_depth{};
             const MatchPattern* capture{};
         };
+        struct Assignment {
+            const Stmt* statement;
+            Binding target;
+        };
+        std::map<const Expr*,Assignment> assignments;
         LambdaCalls calls;
         // Nested producers need the same lexical snapshot as the consumer.
         // Map nodes keep passing-site pointers stable while indexing the block.
@@ -10937,13 +10951,19 @@ private:
                 // pipeline this is the last stage, never the input producer.
                 const Type* expected=stmt.kind==StmtKind::Return?result:
                     (stmt.kind==StmtKind::Val || stmt.kind==StmtKind::Var) && stmt.annotation?&*stmt.annotation:nullptr;
-                if (expected && stmt.expressions.size()==1 && !calls.empty()) {
+                const bool write=expects_target_type(stmt.kind,compound_operation(stmt.kind));
+                if ((expected || write) && stmt.expressions.size()==1 && !calls.empty()) {
                     const auto& root=stmt.expressions.front();
-                    if (root.kind==ExprKind::Name && expected->is_callable()) {
-                        if (auto it=calls.find(lookup(root.name).declaration);it!=calls.end())
-                            it->second.contextual.push_back(expected);
-                    } else if (auto it=producers.find(&hint_stage(root));it!=producers.end() && !it->second.expected)
-                        it->second.expected=expected;
+                    const auto* stage=&hint_stage(root);
+                    if (write) assignments.emplace(stage,Assignment{&stmt,lookup(stmt.name)});
+                    if (root.kind==ExprKind::Name && (write || expected->is_callable())) {
+                        auto local=lookup(root.name);
+                        if (auto it=calls.find(local.declaration);it!=calls.end())
+                            it->second.contextual.push_back({expected,stage,local.depth});
+                    } else if (expected) {
+                        if (auto it=producers.find(stage);it!=producers.end() && !it->second.expected)
+                            it->second.expected=expected;
+                    }
                 }
                 if (!stmt.body.empty()) {
                     auto outer=path.size();
@@ -11169,6 +11189,49 @@ private:
         nodes=0;
         return substitute(wanted,slots,1,nodes,call.span);
     }
+    // A write supplies only the type of its destination. resolve_target
+    // remains the sole checker of mutability, visibility and index expressions.
+    const Type* assignment_hint(const Expr* root,std::size_t depth,SourceHints& hints) {
+        auto found=lambda_index_->assignments.find(root);
+        if (found==lambda_index_->assignments.end()) return nullptr;
+        const auto& [statement,binding]=found->second;
+        if (statement->target_path.size()>limits_.nesting) return nullptr;
+        const Type* type=nullptr;
+        if (binding.depth<depth) {
+            auto local=bindings_.find(statement->name);
+            if (local==bindings_.end() || local->second.empty()) return nullptr;
+            type=&output_.locals[local->second.back()].type;
+        } else {
+            // A later binding hides any namesake visible at the lambda.
+            auto* decl=binding.declaration;
+            if (!decl || binding.capture || decl->kind!=StmtKind::Var) return nullptr;
+            if (decl->annotation) type=&*decl->annotation;
+            else if (decl->expressions.size()==1 && binding.source_depth<depth) {
+                const auto& init=decl->expressions.front();
+                type=lambda_local_type(init);
+                if (!type && (init.kind==ExprKind::List || init.kind==ExprKind::Array) && init.target)
+                    type=&*init.target;
+                if (!type) {
+                    auto [it,inserted]=hints.try_emplace(&init);
+                    if (inserted) it->second=lambda_source_type(init,depth,hints,0);
+                    if (it->second) type=&*it->second;
+                }
+            }
+        }
+        if (!type) return nullptr;
+        for (const auto& step:statement->target_path) {
+            if (step.index) {
+                if (!type->is_collection()) return nullptr;
+                type=&type->elements.at(0);
+            } else {
+                if (!type->is_named_product()) return nullptr;
+                auto field=std::find(type->fields.begin(),type->fields.end(),step.field);
+                if (field==type->fields.end()) return nullptr;
+                type=&type->elements.at(field-type->fields.begin());
+            }
+        }
+        return type;
+    }
     std::optional<Type> callback_hint(const CallbackSite& site,SourceHints& hints) {
         // Walk the argument path once, then solve it outside in. At each
         // step generic_call_hint skips the child on that path. Its sibling
@@ -11183,7 +11246,8 @@ private:
         // A projected element borrows from the enclosing type. Keep the
         // latest substitution alive until the next call consumes it.
         std::optional<Type> owner;
-        const Type* context=nullptr;
+        const auto* root=path.empty()?site.source:path.back()->parent;
+        const Type* context=root->expected?nullptr:assignment_hint(root->expression,site.depth,hints);
         auto project=[&](const HintNode& node,std::size_t slot,bool callback) -> const Type* {
             if (!node.expression) return nullptr;
             const auto& value=*node.expression;
@@ -11266,11 +11330,11 @@ private:
                 --missing;
             }
         };
-        for (auto* type:uses.contextual) {
-            if (!missing) break;
-            apply(*type);
-        }
         SourceHints sources;
+        for (const auto& [type,root,depth]:uses.contextual) {
+            if (!missing) break;
+            if (auto* target=type?type:assignment_hint(root,depth,sources)) apply(*target);
+        }
         for (const auto& site:uses.passed) {
             if (!missing) break;
             if (auto target=callback_hint(site,sources))
@@ -11630,7 +11694,7 @@ private:
         if (declaration && input.annotation) expected=&*input.annotation;
         else if (compound==ExprKind::Power && assignment_type.is_float() && input.expressions.size()==1 &&
                  float_literal_shape(input.expressions.front())) expected=&assignment_type;
-        else if (assignment && compound!=ExprKind::Power && compound!=ExprKind::Shl && compound!=ExprKind::Shr) expected=&assignment_type;
+        else if (expects_target_type(input.kind,compound)) expected=&assignment_type;
         else if (input.kind==StmtKind::Return) expected=&return_type();
         auto boolean=Type::boolean();
         if (input.kind==StmtKind::Assert) expected=&boolean;

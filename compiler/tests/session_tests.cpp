@@ -1875,6 +1875,28 @@ function b(n: Int) -> Int:
 )LANG","forward.lsyn"),5);
 }
 
+void assignment_lambda_queries() {
+    CompilerSession session;
+    auto source=std::string(R"LANG(function initial() -> List[Bool]:
+    return []
+function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
+    return items
+function read():
+    val keep = x => true
+    var items = initial()
+    items = retain([], keep)
+)LANG");
+    auto first=session.compile(frontend::parse(source,"write.lsyn"));
+    source.replace(source.find("Bool"),4,"Text");
+    auto ast=frontend::parse(source,"write.lsyn");
+    auto changed=session.compile(ast);
+    check(changed.module.get()==hir::compile(ast).get() && changed.module.get()!=first.module.get(),
+        "assignment initializer signature edit updates earlier callback input");
+    auto warm=session.compile(ast);
+    check(warm.report.hits && !warm.report.misses && warm.module.get()==changed.module.get(),
+        "assignment input replays after initializer change");
+}
+
 void aggregate_lambda_queries() {
     CompilerSession session;
     auto source=std::string(R"LANG(function use(pair: (Int, (Bool) -> Bool effects [])) -> Int:
@@ -2591,7 +2613,7 @@ void entry_queries() {
 }
 int main() {
     try {
-        bool_copy_queries(); queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callback_replay_queries(); aggregate_lambda_queries(); nested_contextual_lambda_queries(); contextual_lambda_queries(); chained_lambda_queries(); iterable_lambda_queries(); passed_lambda_queries(); nested_lambda_queries(); lambda_call_queries(); typed_lambda_queries(); inferred_thunk_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
+        bool_copy_queries(); queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callback_replay_queries(); assignment_lambda_queries(); aggregate_lambda_queries(); nested_contextual_lambda_queries(); contextual_lambda_queries(); chained_lambda_queries(); iterable_lambda_queries(); passed_lambda_queries(); nested_lambda_queries(); lambda_call_queries(); typed_lambda_queries(); inferred_thunk_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
         chain_queries(); module_queries(); visibility_queries(); shifted_queries(); initializer_queries();
         std::cout<<"Queries: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {

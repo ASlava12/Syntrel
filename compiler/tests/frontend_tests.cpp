@@ -3989,6 +3989,83 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void assignment_lambda_inputs() {
+    const auto source=std::string(R"LANG(function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
+    var out: List[T] = []
+    for item in items:
+        if f(item):
+            out.append(item)
+    return out
+function identity[T](value: T) -> T:
+    return value
+struct Box:
+    var items: List[List[Int]]
+function index(inout calls: Int) -> Int:
+    calls += 1
+    return 0
+function indexed() -> (List[List[Int]], Int):
+    var calls = 0
+    var boxes = Array(Box([[1]]))
+    val positive = x => x > 0
+    boxes[index(inout calls)].items[index(inout calls)] = identity(retain([], positive))
+    return (boxes[0].items, calls)
+function read[T](f: (T) -> T effects []) -> T:
+    return f(1)
+function sample() -> Int:
+    var number = 1
+    val inc = x => x + 1
+    number += read(inc)
+    return number
+function extend_list() -> List[Int]:
+    var items = [42]
+    val positive = x => x > 0
+    items += retain([], positive)
+    return items
+function earlier() -> List[Int]:
+    var items = [1]
+    val positive = x => x > 0
+    items = [] |> retain(it, positive)
+    return items
+function later() -> List[Int]:
+    val positive = x => x > 0
+    var items = [1]
+    items = retain([], positive)
+    return items
+function field() -> List[List[Int]]:
+    val positive = x => x > 0
+    var box: Box = Box([[1]])
+    box.items = [retain([], positive)]
+    return box.items
+function direct() -> Int:
+    var action = (n: Int) => n
+    val inc = x => x + 1
+    action = inc
+    return action(41)
+function shadow() -> List[Bool]:
+    var items = [1]
+    val test = x => not x
+    if true:
+        var items: List[Bool] = []
+        items = retain([], test)
+        return items
+    return []
+)LANG");
+    auto m=compile(source);
+    for (const auto& [name,expected]:std::vector<std::pair<std::string,std::string>>{
+        {"sample","3"},{"extend_list","[42]"},{"earlier","[]"},{"later","[]"},{"field","[[]]"},{"indexed","([[]], 2)"},{"direct","42"},{"shadow","[]"}
+    }) check(interpret(m,name).str()==expected,"assignment target supplies lambda input without evaluating indices");
+    for (auto op:{"<<=",">>=","**="}) rejects("E_INFER",[&]{
+        compile(source+"function independent():\n    var number = 1\n    val inc = x => x + 1\n    number "+op+" read(inc)\n");
+    });
+    for (const auto& [code,body]:std::vector<std::pair<std::string,std::string>>{
+        {"E_MUTABILITY","    val items: List[Int] = []\n    val keep = x => x > 0\n    items = retain([], keep)\n"},
+        {"E_TYPE","    var items: List[Bool] = []\n    val keep = x => x > 0\n    items = retain([], keep)\n"},
+        {"E_TYPE","    var items: List[Int] = []\n    val keep = x => Shared(x).get() == x\n    items = retain([], keep)\n"},
+        {"E_TYPE","    var box = Box([[1]])\n    val keep = x => true\n    box.items[false] = retain([], keep)\n"},
+        {"E_INFER","    var items = [1]\n    val keep = x => true\n    if true:\n        var items = [keep]\n        items = retain([], keep)\n"},
+    }) rejects(code,[&]{compile(source+"function bad():\n"+body);});
+}
+
 void aggregate_lambda_inputs() {
     const auto source=std::string(R"LANG(function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
     var out: List[T] = []
@@ -5040,7 +5117,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';
