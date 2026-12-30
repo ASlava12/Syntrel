@@ -924,6 +924,12 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         return {0,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(ticks).count())};
     }
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+    // Bounded retry delay, outside scoped tasks and without a busy loop.
+    if (op==39) {
+        if (token>60000) return {2};
+        std::this_thread::sleep_for(std::chrono::milliseconds(token));
+        return {0};
+    }
     // Fresh OS entropy for protocol challenges. Never fall back to a PRNG.
     if (op==38) {
         std::string random(32,'\0');

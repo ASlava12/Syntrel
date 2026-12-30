@@ -2,6 +2,10 @@ from std import net
 
 @entry
 function main(args: List[Text]) -> Result[ExitStatus]:
+    assert net.retry_delay(60001).is_err()
+    val start = net.monotonic_ns()
+    net.retry_delay(10)?
+    assert net.monotonic_ns() - start >= 5000000
     val first = net.random_bytes32()?
     assert first.byte_length() == 32
     assert first != net.random_bytes32()?

@@ -161,6 +161,11 @@ public function serve_ipv4(address: UInt[32], port: UInt[16], timeout_ms: UInt[3
     check_status(status)?
     return Ok(Server(token))
 
+## Pause the calling event loop for at most 60 seconds between connection attempts.
+public function retry_delay(milliseconds: UInt[32]) -> Result[Unit, Error]:
+    val (status, _, _) = exchange(b"", 39, milliseconds as UInt[64])
+    return check_status(status)
+
 ## Obtain 32 fresh bytes from the operating system for network protocols.
 public function random_bytes32() -> Result[Bytes, Error]:
     val (status, _, data) = exchange(b"", 38, 0)
