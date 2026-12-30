@@ -21,7 +21,7 @@ with tempfile.TemporaryDirectory() as work:
         p = subprocess.run([cli, "check", src], capture_output=True, timeout=10)
         assert p.returncode and code.encode() in p.stderr, p
     if b"riscv64-none\t" in subprocess.check_output([cli, "targets"]):
-        for name in ("edges", "fragmented", "foreign", "high", "splits"):
+        for name in ("edges", "fragmented", "foreign", "high", "splits", "placement"):
             report = subprocess.check_output([cli, "emit-object", fixture, name, Path(work) / "frames.o",
                                               "riscv64-none", "--stack-guard", "--report"], timeout=15)
             assert b"runtime" not in report and b"undefined" not in report, report

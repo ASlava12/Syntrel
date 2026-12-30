@@ -21,6 +21,10 @@ second_end:
 # One 64-byte record per slot: pc, RX/R/RW physical bounds and first RW PTE.
 programs:
     .zero 128
+free_bounds:
+    .zero 16                    # free [low, high), page aligned
+second_pending:
+    .zero 8
 consumed:
     .zero 8
 active_processes:
@@ -31,14 +35,15 @@ process_records:
 .section .program_pool,"aw",@nobits
 .balign 4096
 program_pool:
-    .zero 98304
+    .zero 24 * 4096
+program_limit:
 
 .section .text.start,"ax"
 .option push
 .option norelax
 load_programs:
-    addi sp, sp, -352
-    sd ra, 344(sp)
+    addi sp, sp, -384
+    sd ra, 376(sp)
     # Give the first occupants the same clean stacks as their successors.
     la t0, task_bounds
     ld a0, 0(t0)
@@ -48,38 +53,54 @@ load_programs:
     ld a0, 16(t0)
     li a1, 65536
     call scrub
+    la t0, free_bounds
+    la t1, program_pool
+    sd t1, 0(t0)
+    la t1, program_limit
+    sd t1, 8(t0)
     la s2, programs
-    la s3, program_pool
+    li s0, 0
     la s4, first_image
     la s5, first_end
     call load_image
-    bnez a0, invalid_image
+    bnez a0, boot_rejected
     addi s2, s2, 64
-    li t0, 49152
-    add s3, s3, t0
+    li s0, 1
     la s4, second_image
     la s5, second_end
     call load_image
-    bnez a0, invalid_image
+    li t0, 15
+    beq a0, t0, defer_second
+    bnez a0, boot_rejected
+    la t0, active_processes
+    li t1, 2
+    sd t1, 16(t0)
+    j first_ready
+defer_second:
+    la t0, second_pending
+    li t1, 1
+    sd t1, 0(t0)
+first_ready:
     fence.i
     la t0, active_processes
     li t1, 1
     sd t1, 0(t0)
-    li t1, 2
-    sd t1, 16(t0)
-    ld ra, 344(sp)
-    addi sp, sp, 352
+    ld ra, 376(sp)
+    addi sp, sp, 384
     ret
 
 load_image:
-    sd ra, 336(sp)
+    sd ra, 368(sp)
     sub t0, s5, s4
     li t1, 176
     bltu t0, t1, rejected_image
     sd t0, 232(sp)
-    li t2, 32768
-    add t2, s3, t2
-    sd t2, 240(sp)
+    la t2, free_bounds
+    ld t3, 0(t2)
+    ld t4, 8(t2)
+    sd t3, 240(sp)
+    sd t4, 248(sp)
+    sd s0, 256(sp)
     # Copy only complete headers. A missing third segment has a zero record.
     .irp offset,176,184,192,200,208,216,224
     sd zero, \offset(sp)
@@ -99,60 +120,94 @@ copy_header:
     addi t0, t0, 8
     bltu t0, t1, copy_header
     mv a0, sp
-    li a1, 248
-    addi a2, sp, 248
-    li a3, 72
+    li a1, 264
+    addi a2, sp, 264
+    li a3, 88
     li a4, 65536
     li a5, 16
-    addi a6, sp, 320
+    addi a6, sp, 352
     la a7, stack_bottom
     call syntrel_entry_stack_as_validate
     bnez a0, invalid_image
-    ld t0, 248(sp)
-    beqz t0, rejected_image
+    ld t0, 264(sp)
+    beqz t0, plan_rejected
+    ld s3, 336(sp)
+    ld s8, 344(sp)
+    ld t1, 240(sp)
+    ld t2, 248(sp)
+    or t3, s3, s8
+    li t4, 4095
+    and t3, t3, t4
+    bnez t3, allocation_failed
+    bltu s3, t1, allocation_failed
+    bgtu s8, t2, allocation_failed
+    bgeu s3, s8, allocation_failed
+    beqz s0, check_low
+    bne s8, t2, allocation_failed
+    j copy_image
+check_low:
+    bne s3, t1, allocation_failed
+copy_image:
     sd t0, 0(s2)
     sd s3, 8(s2)
     mv a0, s3
-    ld a1, 256(sp)
-    ld a2, 264(sp)
+    ld a1, 272(sp)
+    ld a2, 280(sp)
     mv a3, a2
     call copy_segment
     sd a0, 16(s2)
-    li a0, 16384
-    add a0, s3, a0
     sd a0, 24(s2)
-    ld a1, 272(sp)
-    ld a2, 280(sp)
+    ld a1, 288(sp)
+    ld a2, 296(sp)
     mv a3, a2
     call copy_segment
     sd a0, 32(s2)
     sd zero, 40(s2)
     sd zero, 48(s2)
     sd zero, 56(s2)
-    ld a3, 304(sp)
+    ld a3, 320(sp)
     beqz a3, loaded
-    ld t0, 312(sp)
+    ld t0, 328(sp)
     beqz t0, invalid_image
     sd t0, 56(s2)
-    ld a0, 240(sp)
     sd a0, 40(s2)
-    ld a1, 288(sp)
-    ld a2, 296(sp)
+    ld a1, 304(sp)
+    ld a2, 312(sp)
     call copy_segment
     sd a0, 48(s2)
-    j loaded
-rejected_image:
-    li a0, 1
-    ld ra, 336(sp)
-    ret
 loaded:
+    bne a0, s8, allocation_failed
+    la t0, free_bounds
+    bnez s0, commit_high
+    sd s8, 0(t0)
+    j committed
+commit_high:
+    sd s3, 8(t0)
+committed:
     li a0, 0
-    ld ra, 336(sp)
+    ld ra, 368(sp)
     ret
+
+plan_rejected:
+    ld a0, 272(sp)
+    ld ra, 368(sp)
+    ret
+rejected_image:
+    li a0, 13
+    ld ra, 368(sp)
+    ret
+boot_rejected:
+    li t0, 14
+    bne a0, t0, invalid_image
+    li t0, 0xe3333
+    j finish
 
 # Only kernel-selected physical destinations are used. Pad the last page
 # with zeroes, and leave all unused pages outside both PMP and Sv39.
 copy_segment:
+    sub t0, s8, a0
+    bgtu a3, t0, allocation_failed
+    bgtu a2, a3, allocation_failed
     add a3, a0, a3              # memory end, including BSS
     beqz a2, clear_tail          # no file access for pure BSS
     add a1, s4, a1
@@ -255,43 +310,79 @@ retire_program:
     la s2, programs
     slli t0, s0, 6
     add s2, s2, t0
+    # Reclaim only this image. Publish the free boundary after zeroing.
+    la t0, free_bounds
+    la s3, program_pool
+    ld s8, 0(t0)
+    beqz s0, check_extent
+    ld s3, 8(t0)
+    la s8, program_limit
+check_extent:
+    ld t1, 8(s2)
+    bne t1, s3, allocation_failed
+    ld t1, 48(s2)
+    bnez t1, check_end
+    ld t1, 32(s2)
+check_end:
+    bne t1, s8, allocation_failed
+    bgeu s3, s8, allocation_failed
+    mv a0, s3
+    sub a1, s8, s3
+    call scrub
     mv a0, s2
     li a1, 64
     call scrub
-    la s3, program_pool
-    li a1, 49152
-    mul t0, s0, a1
-    add s3, s3, t0
-    mv a0, s3
-    call scrub
+    la t0, free_bounds
+    bnez s0, release_high
+    sd s3, 0(t0)
+    j released
+release_high:
+    sd s8, 8(t0)
+released:
     la a0, trap_stack_top
     addi a0, a0, -272
     li a1, 272
     call scrub
 slot_free:
+    la t0, second_pending
+    ld t1, 0(t0)
+    beqz t1, check_queue
+    sd zero, 0(t0)
+    li s6, 0                     # PID 2, before the first FIFO entry
+    la s4, second_image
+    la s5, second_end
+    addi sp, sp, -384
+    call load_image
+    addi sp, sp, 384
+    bnez a0, boot_rejected
+    j publish_image
+check_queue:
     beqz s6, slot_idle
 next_image:
     la t0, queue_count
     ld t0, 0(t0)
     bgtu s6, t0, timer_failed
-    la t0, consumed
-    sd s6, 0(t0)
     addi t0, s6, -1
     slli t0, t0, 4
     la t1, queue_entries
     add t0, t0, t1
     ld s4, 0(t0)
     ld s5, 8(t0)
-    addi sp, sp, -352
+    addi sp, sp, -384
     call load_image
-    addi sp, sp, 352
+    addi sp, sp, 384
+    # Keep FIFO order and the original PID when waiting for a peer to exit.
+    li t0, 15
+    beq a0, t0, defer_queued
+    la t0, consumed
+    sd s6, 0(t0)
     beqz a0, publish_image
+    mv a2, a0
     addi a0, s6, 2
     li a1, 3
-    li a2, 13
     li a3, 0
     call store_record
-    # Malformed queued images never reach the copy step. Keep the peer alive
+    # Rejected queued images never reach the copy step. Keep the peer alive
     # and remember the rejection even if another queued image succeeds.
     la t0, failed_slots
     ld t1, 0(t0)
@@ -304,6 +395,12 @@ next_image:
     beq s6, t0, slot_idle
     addi s6, s6, 1
     j next_image
+
+defer_queued:
+    la t0, state
+    ld t0, 8(t0)
+    beqz t0, allocation_failed
+    j slot_idle
 
 publish_image:
     fence.i

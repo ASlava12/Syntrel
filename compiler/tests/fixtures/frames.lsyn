@@ -88,6 +88,7 @@ function allocation():
     assert foreign() == Some(true)
     assert high() == Some(true)
     assert splits() == Some(true)
+    assert placement()
 
 function splits() -> Option[Bool]:
     var pool = frames.pool(4096, 266240)?
@@ -107,3 +108,31 @@ function splits() -> Option[Bool]:
         assert pool.release(again)
         n += 1
     return Some(true)
+
+function placement() -> Bool:
+    assert frames.page_count(0) == 0
+    assert frames.page_count(1) == 1
+    assert frames.page_count(4096) == 1
+    assert frames.page_count(4097) == 2
+    assert frames.page_count(18446744073709551615) == 4503599627370496
+    assert frames.place(0, 4096, 0) == None
+    assert frames.place(0, 4096, 18446744073709551615) == None
+    assert frames.place(4096, 4096, 1) == None
+    assert frames.place(8192, 4096, 1, true) == None
+    assert frames.place(1, 8192, 1) == None
+    assert frames.place(0, 8193, 1) == None
+    assert frames.place(0, 18446744073709547520, 1, true) == Some(18446744073709543424 as UInt[64])
+    var left: UInt[64] = 0
+    while left <= 24:
+        val low = 4096 as UInt[64]
+        val high = 102400 as UInt[64]
+        val boundary = low + (left << 12)
+        val right = (24 as UInt[64]) - left
+        if left > 0:
+            assert frames.place(low, boundary, left) == Some(low)
+        if right > 0:
+            assert frames.place(boundary, high, right, true) == Some(boundary)
+        assert frames.place(low, boundary, left + 1) == None
+        assert frames.place(boundary, high, right + 1, true) == None
+        left += 1
+    return true

@@ -93,6 +93,11 @@ clear_tables:
     bltu t0, t1, clear_tables
     li s0, 0
     call build_root
+    .ifdef ELF_TASKS
+    la t0, second_pending
+    ld t0, 0(t0)
+    bnez t0, roots_ready
+    .endif
     li s0, 1
     call build_root
     j roots_ready
@@ -212,6 +217,12 @@ roots_ready:
     sd t1, 264(t0)               # MPP = U, MPIE = 1
     la t0, state
     li t1, 3
+    .ifdef ELF_TASKS
+    la t2, second_pending
+    ld t2, 0(t2)
+    slli t2, t2, 1
+    sub t1, t1, t2
+    .endif
     sd t1, 8(t0)
     la a7, stack_bottom
     call choose_task
@@ -673,7 +684,7 @@ check_switch:
     .ifdef ELF_TASKS
     li t4, CODE_VA
     bltu t3, t4, swap_context
-    li t4, CODE_VA + 16384
+    li t4, CODE_VA + 65536
     .else
     la t4, work_begin
     bltu t3, t4, swap_context

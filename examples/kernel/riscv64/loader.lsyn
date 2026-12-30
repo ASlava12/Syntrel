@@ -1,12 +1,25 @@
 from std import elf64
+from std import frames
 from std import sv39
 
-function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UInt[64], frame: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64]):
-    val plan = elf64.rv64_image(header, rw, size, 0x80100000, 0x80110000, 0x80120000, 16384).value_or((0, 0, 0, 0, 0, 0, 0, 0))
+# Return the validated ELF plan, first RW PTE and the exact physical extent.
+# A zero entry PC distinguishes invalid ELF (13), permanent exhaustion (14)
+# and temporary pressure from the other process (15).
+function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UInt[64], low: UInt[64], high: UInt[64], slot: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64]):
+    val plan = elf64.rv64_image(header, rw, size, 0x80100000, 0x80110000, 0x80120000, 65536).value_or((0, 0, 0, 0, 0, 0, 0, 0))
+    if plan[0] == 0:
+        return (0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    val immutable = frames.page_count(plan[2]) + frames.page_count(plan[4])
+    val pages = immutable + frames.page_count(plan[7])
+    if pages > 24:
+        return (0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    val base = frames.place(low, high, pages, slot == 1).value_or(0)
+    if base == 0:
+        return (0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     var page: UInt[64] = 0
     if plan[7] != 0:
-        page = sv39.user_page(frame, true).value_or(0)
-    return (plan[0], plan[1], plan[2], plan[3], plan[4], plan[5], plan[6], plan[7], page)
+        page = sv39.user_page(base + (immutable << 12), true).value_or(0)
+    return (plan[0], plan[1], plan[2], plan[3], plan[4], plan[5], plan[6], plan[7], page, base, base + (pages << 12))
 
 # Remove a completed slot from the ready mask before it can be reused.
 # A nonzero second result selects a one-based entry in the FIFO.

@@ -37,13 +37,13 @@ with tempfile.TemporaryDirectory() as work:
     total = n * (n + 1) // 2
     squares = m * (m + 1) * (2 * m + 1) // 6
 
-    def boot(expected=None, status=0, markers=(b"SQ", b"QS"), records=()):
+    def boot(expected=None, status=0, markers=(b"SQ", b"QS"), records=(), solo=()):
         result = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", "1",
                                  "-icount", "shift=3", "-m", "128M", "-bios", "none", "-display",
                                  "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
                                  "-kernel", kernel], capture_output=True, timeout=10)
         assert result.returncode == status, result
-        if status == 13:
+        if status in (13, 14):
             assert not result.stdout, result
             return
         summary, *rows = result.stdout.splitlines(keepends=True)
@@ -56,7 +56,7 @@ with tempfile.TemporaryDirectory() as work:
             assert tag == b"P" and int(ident, 16) == pid, row
             slot, switches = int(slot, 16), int(switches, 16)
             assert (slot, kind, int(value, 16)) == record, row
-            if kind == b"R":
+            if kind == b"R" or pid in solo:
                 assert switches == 0, row
             elif kind == b"E":
                 assert switches >= 2, row
@@ -64,7 +64,7 @@ with tempfile.TemporaryDirectory() as work:
         if records:
             assert counts == [x, y], result
         assert (a, b) == expected, result
-        if not status:
+        if not status and not solo:
             assert min(x, y) >= 2, result
 
     def replace(a, b):
@@ -111,7 +111,7 @@ with tempfile.TemporaryDirectory() as work:
         changed(one, 176, 2, "I"), changed(one, 180, 7, "I"), changed(one, 180, 4, "I"),
         changed(one, 184, 8192), changed(one, 184, 12289), changed(one, 184, 0xfffffffffffff000),
         changed(one, 192, 0x80110000), changed(one, 200, 0x80000000),
-        changed(one, 208, 17), changed(one, 216, 0), changed(one, 216, 16385),
+        changed(one, 208, 17), changed(one, 216, 0), changed(one, 216, 65537),
         changed(one, 216, 0xffffffffffffffff), changed(one, 224, 1),
     ]
     for index, bad in enumerate(invalid):
@@ -195,7 +195,7 @@ done:
     boot((total, squares))
 
     # Check memory and CPU permissions at the handoff itself, including
-    # unused pages of the segment pool, before a new image can overwrite them.
+    # the complete released extent, before a new image can overwrite it.
     audit = (src / "elf.S").read_text().replace("slot_free:", """slot_free:
     csrr t0, satp
     csrr t1, pmpcfg0
@@ -219,8 +219,21 @@ done:
     li a1, 64
     call check_clean
     mv a0, s3
-    li a1, 49152
+    sub a1, s8, s3
     call check_clean
+    la t0, free_bounds
+    ld t1, 0(t0)
+    ld t2, 8(t0)
+    bgtu t1, s3, fail
+    bltu t2, s8, fail
+    la t0, state
+    ld t0, 8(t0)
+    bnez t0, peer_live
+    la t0, program_pool
+    bne t1, t0, fail
+    la t0, program_limit
+    bne t2, t0, fail
+peer_live:
     la a0, tables_base
     li a1, 12288
     mul t0, s0, a1
@@ -345,3 +358,63 @@ clean:
     build_elf.embed(out, results=True)
     boot((4, squares), 9, (b"Q",), records=[
         (0, b"F", 2), (1, b"E", squares), (0, b"R", 13), (0, b"E", 4)])
+
+    # Full-sized BSS plus text and constants. Verify the last writable byte
+    # really belongs to this task even as the peer uses the adjacent pages.
+    build_elf.build(out, src / "sum.lsyn", src / "squares.lsyn", sys.argv[1], results=True)
+    def large_image(pages):
+        source = start.replace("_user:", f"""    .zero {(pages - 18) * 4096}
+_user:
+    li s1, 0x8012ffff
+    lbu t0, 0(s1)
+    bnez t0, invalid_tail
+    li t0, 77
+    sb t0, 0(s1)""").replace("    li a7, 1\n", """    lbu t0, 0(s1)
+    li t1, 77
+    bne t0, t1, invalid_tail
+    li a7, 1
+""").replace("    unimp", "invalid_tail:\n    unimp")
+        image = variant("large", source + "\n    .zero 65520\n")
+        lengths = [struct.unpack_from("<Q", image, pos)[0] for pos in (104, 160, 216)]
+        assert sum((size + 4095) // 4096 for size in lengths) == pages, lengths
+        return image
+
+    large, full, oversize = [large_image(n) for n in (21, 24, 25)]
+    # Exactly 21 + 3 pages, in either direction, with real timer switches.
+    queued(large, two)
+    boot((total, squares))
+    queued(two, large)
+    boot((squares, total))
+    # Even a faulting large owner returns all 21 pages to its successor.
+    code_offset = struct.unpack_from("<Q", large, 72)[0]
+    entry_offset = struct.unpack_from("<Q", large, 24)[0] - 0x80100000
+    queued(changed(large, code_offset + entry_offset, 0, "I"), two, large)
+    boot((total, squares), 9)
+    replace(oversize, two)
+    boot(status=14)
+
+    def report_images(a, b, *images):
+        first.write_bytes(a)
+        second.write_bytes(b)
+        for i, image in enumerate(images):
+            (out / f"queued_{i}.elf").write_bytes(image)
+        build_elf.queue_images(out, len(images), results=True)
+        build_elf.embed(out, results=True)
+
+    # A full-pool image serializes the starting pair but preserves both IDs.
+    report_images(full, two)
+    boot((squares, 0), markers=(b"SQ",), records=[
+        (0, b"E", total), (0, b"E", squares)], solo=(1, 2))
+    report_images(two, full)
+    boot((total, 0), markers=(b"QS",), records=[
+        (0, b"E", squares), (0, b"E", total)], solo=(1, 2))
+    # Temporary pressure must not consume the queue entry. The 24-page
+    # successor runs once after the peer exits, then returns all pages.
+    report_images(one, two, full, identity)
+    boot((total, 4), markers=(b"SQS",), records=[
+        (0, b"E", total), (1, b"E", squares), (1, b"E", total), (1, b"E", 4)],
+        solo=(3, 4))
+    # Permanent exhaustion is reported separately from malformed ELF.
+    report_images(one, two, oversize, identity)
+    boot((4, squares), 9, records=[
+        (0, b"E", total), (1, b"E", squares), (0, b"R", 14), (0, b"E", 4)])

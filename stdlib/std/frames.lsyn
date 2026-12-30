@@ -68,3 +68,19 @@ extend Pool:
         self.owners[run.slot] = 0
         self.used = self.used & ~(mask(run.pages()) << run.slot)
         return true
+
+# Number of 4 KiB pages needed for a byte length. Avoid rounding overflow.
+public function page_count(bytes: UInt[64]) -> UInt[64]:
+    if bytes == 0:
+        return 0
+    return ((bytes - 1) >> 12) + 1
+
+# Pure placement within a caller-owned free interval. No ownership changes.
+public function place(base: UInt[64], limit: UInt[64], pages: UInt[64], from_end: Bool = false) -> Option[UInt[64]]:
+    if base >= limit or ((base | limit) & 4095) != 0:
+        return None
+    if pages == 0 or pages > ((limit - base) >> 12):
+        return None
+    if from_end:
+        return Some(limit - (pages << 12))
+    return Some(base)
