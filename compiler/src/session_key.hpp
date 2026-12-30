@@ -170,9 +170,13 @@ class QueryKeyWriter {
         encodings_->remaining-=node+copy.capacity()+1;
         table.emplace(std::move(storage),std::move(copy));
     }
+    void write(const hir::LambdaParameter& param) {
+        const auto& [name,site,annotation]=param;
+        fields(name,site,annotation);
+    }
     void write(const hir::Expr& expr) {
-        const auto& [kind,args,name,literal,span,target,labels,sites,types,owners,mask,mode,params,param_sites,joins,steps,callee_begin,module_member_begin,argument_mode_begin]=expr;
-        fields(kind,args,name,literal,span,target,labels,sites,types,owners,mask,mode,params,param_sites,joins,steps);
+        const auto& [kind,args,name,literal,span,target,labels,sites,types,owners,mask,mode,params,joins,steps,callee_begin,module_member_begin,argument_mode_begin]=expr;
+        fields(kind,args,name,literal,span,target,labels,sites,types,owners,mask,mode,params,joins,steps);
         // Keep identifiers relative to the call so relocating the entire
         // definition remains a hit. Mark absent tokens separately.
         number((callee_begin!=UINT64_MAX?1:0) | (module_member_begin!=UINT64_MAX?2:0) |

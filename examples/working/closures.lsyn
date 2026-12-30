@@ -14,7 +14,8 @@ function transform[T](callback: (T) -> T effects [], values: List[T]) -> List[T]
 function report(offset: Int, values: List[Int]) -> List[Int]:
     effects []
     val add = add_offset(offset)
-    return transform(value => add(value), values)
+    val apply = (value: Int) => add(value)
+    return transform(apply, values)
 
 function snapshot(start: Int) -> Int:
     var n = start

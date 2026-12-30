@@ -16,7 +16,7 @@ struct IncompleteInput {};
 struct OpenLiteral { std::size_t begin; };
 struct Token {
     Kind kind;
-    bool wraps_group{},pending_group{};
+    bool wraps_group{},pending_group{},lambda_group{};
     std::string_view text;
     std::size_t begin,end;
     Token(Kind k,std::string_view value,std::size_t from,std::size_t to)
@@ -178,6 +178,9 @@ class Lexer {
                 opener.wraps_group=true;
             last_open_=opening;
             groups_.pop_back();
+        } else if (text=="=>" && !tokens_.empty() && tokens_.back().kind==Kind::Symbol && tokens_.back().text==")") {
+            // Reuse the matching delimiter even for nested function types.
+            tokens_[last_open_].lambda_group=true;
         }
         emit(Kind::Symbol,begin,end);
     }
@@ -800,26 +803,11 @@ class Parser {
         if (named) { out.labels=std::move(labels); out.label_spans=std::move(sites); }
         return {std::move(out),Root::Atom,height(deepest,token)};
     }
-    bool parenthesized_lambda() const {
-        if (!at("(")) return false;
-        std::size_t i=pos_+1;
-        if (tokens_.at(i).text!=")") {
-            while (true) {
-                const auto& token=tokens_.at(i);
-                if (token.kind!=Kind::Name || (token.text!="_" && reserved.contains(token.text))) return false;
-                ++i;
-                if (tokens_.at(i).text!="," ) break;
-                ++i;
-                if (tokens_.at(i).text==")") break;
-            }
-        }
-        return tokens_.at(i).text==")" && tokens_.at(i+1).text=="=>";
-    }
     Parsed lambda(bool grouped) {
         auto start=peek();
         const auto first_scope=lambda_scopes_.size();
         if (grouped) require("(");
-        std::vector<std::string> params;std::vector<Span> spans;
+        std::vector<hir::LambdaParameter> params;
         std::map<std::string,Span> seen;
         if (!grouped || !at(")")) do {
             auto token=at("_")?get():name();
@@ -829,7 +817,8 @@ class Parser {
                 if (!added) throw Diagnostic("E_NAME","duplicate lambda parameter '"+std::string(token.text)+"'",span(token),{{"first parameter",previous->second}});
             }
             if (interactive_ && token.text!="_") lambda_scopes_.push_back({pos_-1,0});
-            params.emplace_back(token.text);spans.push_back(span(token));
+            params.push_back({std::string(token.text),span(token)});
+            if (grouped && take(":")) params.back().annotation=type();
             if (!grouped || !take(",")) break;
         } while (!at(")"));
         if (grouped) require(")");
@@ -839,7 +828,7 @@ class Parser {
         for (auto i=first_scope;i<own_end;++i) lambda_scopes_[i].end=pos_;
         auto end=tokens_[pos_-1].end;
         Expr out{ExprKind::Lambda,{std::move(body.expression)},{},{},{file_,start.begin,end}};
-        out.lambda_parameters=std::move(params);out.lambda_parameter_spans=std::move(spans);
+        out.lambda_parameters=std::move(params);
         return {std::move(out),Root::Atom,height(body.height,start)};
     }
     Parsed format_literal() {
@@ -875,7 +864,7 @@ class Parser {
     Parsed prefix(int min) {
         // The enclosing expression already accounts for this level.
         auto token=peek();
-        if (min<=1 && ((token.kind==Kind::Name && (token.text=="_" || !reserved.contains(token.text)) && peek(1).text=="=>") || parenthesized_lambda()))
+        if (min<=1 && ((token.kind==Kind::Name && (token.text=="_" || !reserved.contains(token.text)) && peek(1).text=="=>") || token.lambda_group))
             return lambda(at("("));
         if (generated_header_ && take("@")) {
             const auto& field=generated_field();
@@ -1636,7 +1625,7 @@ class Parser {
                     throw Diagnostic("E_TASK","task and group handles cannot be captured",e.span);
                 std::vector<std::string_view> hidden;
                 for (const auto& param:e.lambda_parameters)
-                    if (auto node=bound.extract(param);node) hidden.push_back(node.value());
+                    if (auto node=bound.extract(param.name);node) hidden.push_back(node.value());
                 for (const auto& arg:e.args) self(self,arg);
                 bound.insert(hidden.begin(),hidden.end());
             };

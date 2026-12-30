@@ -148,6 +148,9 @@ def smoke(root, work):
     tutorial = root / "share/syntrel/tutorial"
     assert (tutorial / "README.md").is_file()
     check_tutorial_links(tutorial)
+    closures = "../examples/closures.lsyn"
+    assert run(cli, "run", closures, "snapshot", "41", cwd=tutorial).stdout == b"42\n"
+    assert run(cli, "run", closures, "report", "10", "[1, 2]", cwd=tutorial).stdout == b"[11, 12]\n"
     assert b"PROVED:" in run(cli, "prove", tutorial / "examples/numbers.lsyn", "clamp").stdout
     guide = (tutorial / "README.md").read_text(encoding="utf-8")
     offset = re.search(r"^```text\n(function end_offset.*?\n)^```$", guide, re.MULTILINE | re.DOTALL)[1]

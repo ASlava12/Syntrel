@@ -177,6 +177,16 @@ var label: Text
 "text"
 ]=] "E_DIVIDE_ZERO.*<repl:6>:1:16" "E_TYPE" "immutable binding 'n'" "immutable binding declared here: <repl:13>:1:10")
 
+repl([=[var offset = 2
+val shift = (x: Int) => x + offset
+offset = 10
+:type shift
+shift(3)
+val fresh = (x: Int) => Shared(x).get()
+:type fresh
+fresh(42)
+]=] 0 "(Int) -> Int effects []\n5\n(Int) -> Int effects [identity]\n42\n")
+
 repl([=[var n = 41
 val read = () => n + 1
 n = 0

@@ -83,6 +83,12 @@ public:
         return a.values_==b.values_ || a.values()==b.values();
     }
 };
+struct LambdaParameter {
+    std::string name;
+    Span span;
+    std::optional<Type> annotation{};
+    friend bool operator==(const LambdaParameter&,const LambdaParameter&)=default;
+};
 struct Expr {
     ExprKind kind;
     std::vector<Expr> args;
@@ -98,8 +104,7 @@ struct Expr {
     TypeArguments owner_specialization{}; // Type::[args].associated(...), separate from method arguments
     std::uint8_t slice_mask{}; // explicit start/stop/step slots for Slice
     ParameterMode argument_mode{ParameterMode::Value}; // explicit call-site modifier only
-    std::vector<std::string> lambda_parameters{};
-    std::vector<Span> lambda_parameter_spans{};
+    std::vector<LambdaParameter> lambda_parameters{};
     TaskJoins joins{};
     std::vector<BinaryStep> steps{};
     // Final identifier of a source call, before lowering or specialization.

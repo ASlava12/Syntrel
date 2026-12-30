@@ -147,7 +147,8 @@ Expr contract_identity(const Expr& source) {
     auto result=source;
     auto strip=[&](auto&& self,Expr& e)->void {
         e.span={};
-        e.label_spans.clear();e.lambda_parameter_spans.clear();
+        e.label_spans.clear();
+        for (auto& param:e.lambda_parameters) param.span={};
         e.callee_begin=e.module_member_begin=e.argument_mode_begin=UINT64_MAX;
         for (auto& step:e.steps) step.span={};
         for (auto& child:e.args) self(self,child);
@@ -449,6 +450,7 @@ Signature substitute_contract(const Signature& schema,const auto& arguments,cons
     for (std::size_t i=0;i<schema.parameters.size();++i) result.parameters[i]=replace(schema.parameters[i]);
     auto expression=[&](auto&& self,Expr& e)->void {
         if (e.target) e.target=replace(*e.target);
+        for (auto& p:e.lambda_parameters) if (p.annotation) p.annotation=replace(*p.annotation);
         pool.rewrite(e.specialization,replace);
         pool.rewrite(e.owner_specialization,replace);
         for (auto& child:e.args) self(self,child);
@@ -1618,6 +1620,7 @@ class TypeResolver {
                         pending.push_back({receiver,&e.span,false});
                     for (const auto& t:e.specialization) references(t,e.span);
                     for (const auto& t:e.owner_specialization) references(t,e.span);
+                    for (const auto& p:e.lambda_parameters) if (p.annotation) references(*p.annotation,p.span);
                     for (auto& arg:e.args) expressions.push_back(&arg);
                     continue;
                 }
@@ -2066,6 +2069,7 @@ class TypeResolver {
         stack_.check();
         if (nesting>expression_capacity_) fail("E_LIMIT","HIR nesting budget exceeded",e.span);
         if (e.target) e.target=type(*e.target,e.span,params);
+        for (auto& p:e.lambda_parameters) if (p.annotation) p.annotation=type(*p.annotation,p.span,params);
         // BinaryHeader field widths become literals after constant resolution.
         // No temporary array is materialized to query its length.
         if (e.kind==ExprKind::ArrayLength && e.target && e.args.empty()) {
@@ -2138,6 +2142,7 @@ class TypeResolver {
             if (e.target) charge(*e.target);
             for (const auto& t:e.specialization) charge(t);
             for (const auto& t:e.owner_specialization) charge(t);
+            for (const auto& p:e.lambda_parameters) if (p.annotation) charge(*p.annotation);
             if (e.literal) charge(e.literal->type);
             for (const auto& child:e.args) self(self,child);
         };
@@ -2773,7 +2778,7 @@ public:
             }
             auto saved=shadowed.size();
             if (e.kind==ExprKind::Lambda)
-                for (const auto& name:e.lambda_parameters) shadowed.push_back(name);
+                for (const auto& p:e.lambda_parameters) shadowed.push_back(p.name);
             for (const auto& child:e.args) self(self,child,depth+1);
             shadowed.resize(saved);
         };
@@ -3081,6 +3086,7 @@ class InstanceExpansion {
     void measure(const Expr& e) {
         charge(1);charge(e.lambda_parameters.size());charge(e.steps.size());
         if (e.target) measure(*e.target,e.span);
+        for (const auto& p:e.lambda_parameters) if (p.annotation) measure(*p.annotation,p.span);
         if (e.literal) measure_value(*e.literal,e.span);
         for (const auto& arg:e.specialization) measure(arg,e.span);
         for (const auto& arg:e.owner_specialization) measure(arg,e.span);
@@ -3119,6 +3125,7 @@ class InstanceExpansion {
     void type(Type& t,const Span& span,bool allow_input=false) { t=expanded(t,span,allow_input); }
     void expression(Expr& e) {
         if (e.target) type(*e.target,e.span);
+        for (auto& p:e.lambda_parameters) if (p.annotation) type(*p.annotation,p.span);
         // Explicit forwarding of S to another Input-constrained function
         // is checked against that callee's parameter modes during resolution.
         explicit_arguments_.rewrite(e.specialization,[&](const Type& arg){
@@ -4922,7 +4929,7 @@ class Resolver {
         if (value.argument_mode!=ParameterMode::Value || !value.owner_specialization.empty() ||
             value.literal || value.target || value.slice_mask || value.joins.checked ||
             !value.labels.empty() || !value.label_spans.empty() || !value.lambda_parameters.empty() ||
-            !value.lambda_parameter_spans.empty() || !value.steps.empty()) return false;
+            !value.steps.empty()) return false;
         std::string target,spelling=value.name;
         TypeArguments prefix=value.specialization;
         if (value.kind==ExprKind::Name && value.args.empty()) {
@@ -6154,24 +6161,18 @@ private:
                               std::optional<Expression> immediate={},LambdaUse use=LambdaUse::Ordinary,
                               std::optional<GenericAlias> forwarded={}) {
         const auto& span=input.span;
-        if (input.args.size()!=1 || input.lambda_parameters.size()!=input.lambda_parameter_spans.size() ||
+        if (input.args.size()!=1 ||
             !input.specialization.empty() || !input.labels.empty() || input.target)
             fail("E_HIR","malformed lambda expression",span);
         const bool task=use==LambdaUse::Task;
         const bool direct=task || immediate.has_value();
-        // An ordinary nullary lambda needs no input types from its context.
-        // Keep it as an escaping value, with the usual snapshot checks.
-        const bool standalone=!direct && !expected && input.lambda_parameters.empty();
-        const bool contextual=!direct && !standalone;
-        if (contextual && (!expected || !expected->is_callable()))
-            fail("E_INFER","lambda needs an expected function type (including its effect bound)",span);
-        if (contextual)
-            for (std::size_t i=0;i<expected->parameter_count();++i)
-                if (symbolic(expected->elements[i]))
-                    fail("E_INFER","cannot infer lambda parameter type yet",span);
+        const bool standalone=!direct && !expected;
+        const bool contextual=!direct && expected;
+        if (contextual && !expected->is_callable())
+            fail("E_INFER","lambda needs an expected function type",span);
         const auto* hint=contextual?&expected->callable_result():expected;
         const bool infer_result=!hint || use==LambdaUse::PropagatedStage || (contextual && symbolic(*hint));
-        if (input.lambda_parameters.size()!=(contextual?expected->parameter_count():immediate?1:0))
+        if (!standalone && input.lambda_parameters.size()!=(contextual?expected->parameter_count():immediate?1:0))
             fail("E_ARGUMENT","lambda parameter count does not match expected type",span);
         // Expression-only syntax has no declaration-bearing expression
         // other than nested lambdas. Track their lexical parameter scopes
@@ -6186,16 +6187,25 @@ private:
         child.result=infer_result?Type::unit():*hint;
         if (contextual) {child.effect_upper=expected->callable_effects;child.effect_span=span;}
         for (std::size_t i=0;i<input.lambda_parameters.size();++i) {
-            auto name=input.lambda_parameters[i];
-            auto site=input.lambda_parameter_spans[i];
+            const auto& param=input.lambda_parameters[i];
+            auto name=param.name;
+            auto site=param.span;
+            const auto* supplied=immediate?&immediate->type:contextual?&expected->elements[i]:nullptr;
+            const auto* type=param.annotation?&*param.annotation:supplied;
+            if (!type || symbolic(*type))
+                fail("E_INFER","cannot infer lambda parameter '"+name+"', specify its type in parentheses",site);
+            if (param.annotation) {
+                check_type(*type,limits_,site);
+                if (supplied && !symbolic(*supplied)) expect(*type,*supplied,site);
+            }
             if (name.empty()) fail("E_NAME","lambda parameter requires a name",site);
             if (name!="_") {
                 auto [old,added]=declared.emplace(name,site);
                 if (!added) fail("E_NAME","duplicate lambda parameter '"+name+"'",site,{{"first parameter",old->second}});
                 ++excluded[name];
             } else name="<discard:"+std::to_string(i)+">";
-            child.parameters.push_back({name,direct?immediate->type:expected->elements[i],site,
-                direct?ParameterMode::Value:expected->parameter_mode(i)});
+            child.parameters.push_back({name,*type,site,
+                contextual?expected->parameter_mode(i):ParameterMode::Value});
         }
         std::vector<Expression> captures;
         std::map<LocalId,std::size_t> captured;
@@ -6225,9 +6235,9 @@ private:
             depth(level,e.span);
             if (++scan_work>limits_.specialization_nodes) fail("E_LIMIT","lambda capture analysis budget exhausted",e.span);
             if (e.kind==ExprKind::Lambda) {
-                for (const auto& name:e.lambda_parameters) if (name!="_") ++excluded[name];
+                for (const auto& p:e.lambda_parameters) if (p.name!="_") ++excluded[p.name];
                 for (const auto& arg:e.args) self(self,arg,level+1);
-                for (const auto& name:e.lambda_parameters) if (name!="_" && --excluded.at(name)==0) excluded.erase(name);
+                for (const auto& p:e.lambda_parameters) if (p.name!="_" && --excluded.at(p.name)==0) excluded.erase(p.name);
                 return;
             }
             // In both x |> take f and x |> f(take it), the transfer is
@@ -6302,8 +6312,17 @@ private:
             if (captures.empty()) out.argument_modes.clear();
             return out;
         }
-        auto callable=standalone?Type::callable({},std::move(result),{},record_callback_bound(name,0,span,true)):*expected;
-        if (contextual && infer_result) callable.elements.back()=std::move(result);
+        std::vector<Type> inputs;
+        if (standalone) {
+            inputs.reserve(input.lambda_parameters.size());
+            for (const auto& param:input.lambda_parameters) inputs.push_back(*param.annotation);
+        }
+        auto callable=standalone?Type::callable(std::move(inputs),std::move(result),{},record_callback_bound(name,0,span,true)):*expected;
+        if (contextual) {
+            for (std::size_t i=0;i<input.lambda_parameters.size();++i)
+                if (const auto& type=input.lambda_parameters[i].annotation) callable.elements[i]=*type;
+            if (infer_result) callable.elements.back()=std::move(result);
+        }
         if (infer_result) check_type(callable,limits_,span);
         return {captures.empty()?ExprKind::FunctionRef:ExprKind::ClosureCreate,std::move(callable),std::move(captures),{},std::move(name),{},span};
     }
@@ -6378,8 +6397,7 @@ private:
         Expr lambda{ExprKind::Lambda,{},{},{},span};
         for (std::size_t i=0;i<type.parameter_count();++i) {
             auto name="<forward:"+std::to_string(i)+">";
-            lambda.lambda_parameters.push_back(name);
-            lambda.lambda_parameter_spans.push_back(span);
+            lambda.lambda_parameters.push_back({name,span});
             Expr arg{ExprKind::Name,{},std::move(name),{},span};
             auto mode=type.parameter_mode(i);
             if (mode!=ParameterMode::Borrow) arg.argument_mode=mode;
@@ -9269,7 +9287,7 @@ private:
         };
         if (input.kind!=ExprKind::TaskScope && input.joins.checked) fail("E_HIR","unexpected task joins",s);
         if (input.kind==ExprKind::Lambda) return resolve_lambda(input,nesting,expected);
-        if (!input.lambda_parameters.empty() || !input.lambda_parameter_spans.empty())
+        if (!input.lambda_parameters.empty())
             fail("E_HIR","lambda parameters attached to non-lambda expression",s);
         if (input.kind!=ExprKind::Slice && input.slice_mask)
             fail("E_HIR","unexpected slice mask",s);
@@ -9444,7 +9462,8 @@ private:
             auto* call=&stage;
             if (stage.kind==ExprKind::Propagate && stage.args.size()==1) call=&stage.args[0];
             if (call->kind==ExprKind::Lambda) {
-                auto source=expr(input.args[0],nesting+1);
+                const auto* param=call->lambda_parameters.size()==1?&call->lambda_parameters.front():nullptr;
+                auto source=expr(input.args[0],nesting+1,param && param->annotation?&*param->annotation:nullptr);
                 bool propagate=stage.kind==ExprKind::Propagate;
                 std::optional<Type> result_hint;
                 if (propagate) {

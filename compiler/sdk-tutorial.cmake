@@ -12,6 +12,7 @@ function(install_sdk_tutorial)
     string(REPLACE "](../../examples/" "](../examples/" guide "${guide}")
     string(REPLACE "](../../compiler/tests/fixtures/" "](../examples/" guide "${guide}")
     string(REPLACE "](../implementation.md#" "](implementation.md#" guide "${guide}")
+    string(REPLACE "syntrel run examples/working/closures.lsyn" "syntrel run ../examples/closures.lsyn" guide "${guide}")
     file(WRITE "${handbook}/README.md" "${guide}")
 
     # Include the exact implementation notes linked by the lessons. References
@@ -81,6 +82,7 @@ function(install_sdk_tutorial)
     endforeach()
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/file_sizes.lsyn"
         "${PROJECT_SOURCE_DIR}/examples/working/row_totals.lsyn"
+        "${PROJECT_SOURCE_DIR}/examples/working/closures.lsyn"
         "${PROJECT_SOURCE_DIR}/compiler/tests/fixtures/tcp_append.lsyn"
         "${PROJECT_SOURCE_DIR}/compiler/tests/fixtures/tcp_replace.lsyn"
         DESTINATION share/syntrel/examples COMPONENT SDK)
