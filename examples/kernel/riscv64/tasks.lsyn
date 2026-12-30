@@ -79,15 +79,15 @@ function console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
 enum Uart:
     Device
 
-# 65 is internal to the trap handler. No byte was transmitted on contention.
+# A busy UART can consume only one bounded call on the trap stack.
 function parallel_console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
     effects [io]
-    match atomic.try_lock::[Uart]():
+    match atomic.try_lock::[Uart](524288):
         case Some(guard):
             with take guard:
                 return console(data, count)
         case None:
-            return 65
+            return 0
 
 # One row per image in submission order, including rejected queue entries.
 function process_row(pid: UInt[64], outcome: UInt[64], slot: UInt[64], value: UInt[64], switches: UInt[64]) -> Bool:

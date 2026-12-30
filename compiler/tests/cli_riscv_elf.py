@@ -746,7 +746,7 @@ function program() -> UInt[64]:
         ("with atomic.Guard::[Uart](()):\n        return 0", b"E_VISIBILITY"),
         ("val cell = atomic.LockCell::[Uart](())\n    return 0", b"E_VISIBILITY"),
     ]:
-        locked.write_text(source.split("    match atomic.try_lock::[Uart]():")[0] +
+        locked.write_text(source.split("    match atomic.try_lock::[Uart](")[0] +
                           "    " + misuse + "\n")
         invalid_guard = subprocess.run([sys.argv[1], "check", locked], capture_output=True)
         assert invalid_guard.returncode and diagnostic in invalid_guard.stderr, invalid_guard
@@ -815,6 +815,28 @@ first_pid:
 
     link_probe(instrument)
     smp_boot(8, [(i, b"E", i + 1) for i in range(8)])
+
+    # Simulate an abandoned lock before the first dispatch. All writers
+    # must return to U-mode twice, then complete a different syscall. Even
+    # queued PIDs must run, without stealing the lock or emitting a byte.
+    busy = out / "busy.lsyn"
+    busy.write_text(client.read_text().replace("!= 64:", "!= 0:").replace(
+        "            return pid", "            return riscv_virt.process_id()"))
+    subprocess.run([sys.argv[1], "emit-object", busy, "program", out / "busy.o",
+                    "riscv64-virt", "--stack-guard", "--export", "program"], check=True)
+    blocked = variant("blocked", start, "busy.o")
+    smp_images(8, *([blocked] * 9))
+    uart = lock_prefix.decode() + b"kernel::tasks::Uart".hex()
+    held = (src / "smp.S").read_text().replace("    li s6, 1", f"""    la t0, {uart}
+    li t1, 1
+    amoswap.d.rl zero, t1, (t0)
+    li s6, 1""", 1).replace("drained:", f"""drained:
+    la t0, {uart}
+    ld t0, 0(t0)
+    li t1, 1
+    bne t0, t1, corrupt""")
+    link_probe(held)
+    smp_boot(8, writers + [(None, b"E", 9)])
 
     # Keep one process alive with its stack and RW tags until PID 5 has
     # run on the other hart. A batch barrier would deadlock this test.
@@ -953,6 +975,12 @@ function mixed(slot: UInt[6]) -> UInt[64]:
     ticket_source += """
 function check_lock(ticket: UInt[64]) -> Bool:
     effects [io]
+    match atomic.try_lock::[Serving](0):
+        case Some(unexpected):
+            with take unexpected:
+                return false
+        case None:
+            pass
     match atomic.try_lock::[Serving]():
         case Some(guard):
             with take guard:

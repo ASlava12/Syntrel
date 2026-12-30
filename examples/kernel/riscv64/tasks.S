@@ -528,12 +528,15 @@ copy_buffer:
     addi t1, t1, 1
     addi t2, t2, 1
     bltu t2, t3, copy_buffer
-write_attempt:
     mv a0, sp
     li a1, 72
     addi a2, sp, 72
     li a3, 8
+    .ifdef SMP_ELF
+    li a4, 16777216             # bounded acquisition plus at most 64 UART bytes
+    .else
     li a4, 1048576
+    .endif
     li a5, 16
     addi a6, sp, 80
     console_floor
@@ -544,10 +547,6 @@ write_attempt:
     .endif
     bnez a0, error
     ld t0, 72(sp)
-    .ifdef SMP_ELF
-    li t1, 65
-    beq t0, t1, write_attempt   # retry only before the first byte
-    .endif
 write_return:
     ld ra, 88(sp)
     addi sp, sp, 96

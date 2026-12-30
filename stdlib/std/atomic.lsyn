@@ -101,9 +101,14 @@ impl[Tag] Context[Unit] for Guard[Tag]:
         effects [io]
         write_word(LockCell::[Tag](()), 0)
 
-public function try_lock[Tag]() -> Option[Guard[Tag]]:
+# Bound the number of strong CAS operations, not elapsed time. Zero skips
+# the attempt entirely. A busy lock is never forcibly released.
+public function try_lock[Tag](attempts: UInt[32] = 1) -> Option[Guard[Tag]]:
     effects [io]
     val lock = LockCell::[Tag](())
-    if cas_word(lock, 0, 1) == 0:
-        return Some(Guard::[Tag](()))
+    var remaining = attempts
+    while remaining > 0:
+        if cas_word(lock, 0, 1) == 0:
+            return Some(Guard::[Tag](()))
+        remaining -= 1
     return None
