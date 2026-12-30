@@ -37,8 +37,8 @@ with tempfile.TemporaryDirectory() as work:
     total = n * (n + 1) // 2
     squares = m * (m + 1) * (2 * m + 1) // 6
 
-    def boot(expected=None, status=0, markers=(b"SQ", b"QS"), records=(), solo=(), slots=2):
-        result = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", "1",
+    def boot(expected=None, status=0, markers=(b"SQ", b"QS"), records=(), solo=(), slots=2, harts=1):
+        result = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", str(harts),
                                  "-icount", "shift=3", "-m", "128M", "-bios", "none", "-display",
                                  "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
                                  "-kernel", kernel], capture_output=True, timeout=10)
@@ -77,6 +77,7 @@ with tempfile.TemporaryDirectory() as work:
     assert struct.unpack_from("<H", one, 56) == (3,)
     assert struct.unpack_from("<QQ", one, 208) == (8, 16)
     boot((total, squares))
+    boot((total, squares), harts=4)
     replace(two, one)
     boot((squares, total))
     # Shift the entry by one page and place the compiler's stack metadata

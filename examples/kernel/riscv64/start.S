@@ -1,4 +1,4 @@
-# QEMU virt, one hart, M-mode, no firmware.
+# QEMU virt, M-mode, no firmware. Only hart zero runs the kernel.
 .equ FRAME_BYTES, 272          # x0..x31, mepc, mstatus
 .section .text.start,"ax"
 .globl _start
@@ -7,6 +7,9 @@ _start:
     .option norelax
     csrci mstatus, 8
     csrw mie, zero
+    # No stack, BSS or device access before choosing the boot hart.
+    csrr t0, mhartid
+    bnez t0, park
     la t0, trap_stack_top
     csrw mscratch, t0
     la t0, trap_entry

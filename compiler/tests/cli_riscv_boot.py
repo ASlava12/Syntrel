@@ -1,4 +1,4 @@
-"""Boot the freestanding page example on a single QEMU virt hart."""
+"""Boot the freestanding page example on QEMU virt and check secondary hart parking."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -53,8 +53,8 @@ with tempfile.TemporaryDirectory() as work:
         assert symbols["trap_stack_bottom"] >= symbols["stack_top"]
         return symbols
 
-    def execute(status, uart):
-        p = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", "1", "-m", "128M",
+    def execute(status, uart, harts=1):
+        p = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", str(harts), "-m", "128M",
                             "-bios", "none", "-display", "none", "-monitor", "none", "-serial", "stdio",
                             "-nic", "none", "-kernel", image], capture_output=True, timeout=10)
         assert (p.returncode, p.stdout) == (status, uart), p
@@ -68,6 +68,37 @@ with tempfile.TemporaryDirectory() as work:
     emit(src / "trap.lsyn", "fault", trap, "--export", "fault")
     emit(src / "timer.lsyn", "tick", timer, "--export", "tick")
     boot(src / "pages.lsyn", 0, b"S\n")
+    for harts in (2, 4, 8):
+        execute(0, b"S\n", harts)
+
+    # A single UART line alone could mean the boot hart beat the others
+    # to the shutdown device. In a separate image require every secondary
+    # to reach park before hart zero can initialize either stack or BSS.
+    probe = root / "probe.S"
+    probe.write_text((src / "start.S").read_text().replace(
+        "    la t0, trap_stack_top", """    csrr t0, mhartid
+    bnez t0, fail
+    la t1, parked_mask
+    li t2, 254
+wait_parked:
+    ld t0, 0(t1)
+    bne t0, t2, wait_parked
+    la t0, trap_stack_top""", 1).replace("park:\n", """park:
+    csrr t0, mhartid
+    li t1, 1
+    sll t1, t1, t0
+    la t2, parked_mask
+    amoor.d zero, t1, (t2)
+""", 1) + """
+.section .data,"aw"
+.balign 8
+parked_mask:
+    .dword 0
+""")
+    assemble(probe)
+    link()
+    execute(0, b"S\n", 8)
+    assemble(src / "start.S")
     original = (src / "pages.lsyn").read_text()
     for expression, status, uart in [
         ("address >> 13", 1, b")\n"),  # wrong page, valid byte
