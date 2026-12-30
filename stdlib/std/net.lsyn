@@ -154,6 +154,21 @@ public function serve_local(port: UInt[16] = 0, timeout_ms: UInt[32] = 0) -> Res
     check_status(status)?
     return Ok(Server(token))
 
+## Bind a specific unicast IPv4 address. Wildcard binds are rejected.
+public function serve_ipv4(address: UInt[32], port: UInt[16], timeout_ms: UInt[32] = 0) -> Result[Server, Error]:
+    val settings = ((timeout_ms as UInt[64]) << 16) + (port as UInt[64])
+    val (status, token, _) = exchange(address.to_be_bytes(), 36, settings)
+    check_status(status)?
+    return Ok(Server(token))
+
+## Obtain 32 fresh bytes from the operating system for network protocols.
+public function random_bytes32() -> Result[Bytes, Error]:
+    val (status, _, data) = exchange(b"", 38, 0)
+    check_status(status)?
+    if data.byte_length() != 32:
+        return Err(Error.IoFailure)
+    return Ok(data)
+
 ## Take ownership of the nonblocking TCP listener on 127.0.0.1 passed by
 ## the launcher through SYNTREL_LISTEN_FD. Never bind a fallback port.
 public function serve_inherited_local(timeout_ms: UInt[32] = 0) -> Result[Server, Error]:
@@ -380,6 +395,13 @@ extend Client:
     function connect(borrow self: Self, port: UInt[16], timeout_ms: UInt[32] = 3000) -> Result[Peer, Error]:
         val op = ((timeout_ms as UInt[64]) << 24) + ((port as UInt[64]) << 8) + 29
         val (status, id, _) = client_exchange(b"", op, self.token)
+        check_status(status)?
+        return Ok(Peer(self.token, id))
+
+    ## Connect to an explicit IPv4 address. No DNS or wildcard resolution.
+    function connect_ipv4(borrow self: Self, address: UInt[32], port: UInt[16], timeout_ms: UInt[32] = 3000) -> Result[Peer, Error]:
+        val op = ((timeout_ms as UInt[64]) << 24) + ((port as UInt[64]) << 8) + 37
+        val (status, id, _) = exchange(address.to_be_bytes(), op, self.token)
         check_status(status)?
         return Ok(Peer(self.token, id))
 

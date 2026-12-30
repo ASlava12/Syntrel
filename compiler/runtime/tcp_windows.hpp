@@ -28,12 +28,12 @@ inline bool no_delay(SOCKET fd) {
 }
 
 // Failed connects signal exceptfds. WSAPoll on older systems may miss them.
-inline bool connect_local_socket(SOCKET fd,uint16_t port,uint32_t timeout) {
+inline bool connect_ipv4_socket(SOCKET fd,uint32_t address,uint16_t port,uint32_t timeout) {
     if (!port || fd==INVALID_SOCKET || !nonblocking(fd) || !no_delay(fd)) return false;
     sockaddr_in addr{};
     addr.sin_family=AF_INET;
     addr.sin_port=htons(port);
-    addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    addr.sin_addr.s_addr=htonl(address);
     if (::connect(fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0) return true;
     if (WSAGetLastError()!=WSAEWOULDBLOCK) return false;
     using namespace std::chrono;

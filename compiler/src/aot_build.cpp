@@ -317,7 +317,7 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed,
         source("file_tasks.cpp");
         if (windows) args.emplace_back("-ladvapi32");
         if (!windows || artifact.tcp_runtime) source("tcp.cpp");
-        if (windows && artifact.tcp_runtime) args.emplace_back("-lws2_32");
+        if (windows && artifact.tcp_runtime) {args.emplace_back("-lws2_32");args.emplace_back("-lbcrypt");}
     }
     if (openbsd) args.insert(args.end(),{"-lc++abi","-lpthread"});
     args.insert(args.end(),{"-o",linked.string()});

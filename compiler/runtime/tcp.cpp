@@ -4,6 +4,7 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#include <bcrypt.h>
 #endif
 #include "lang/tcp.hpp"
 #include "lang/files.hpp"
@@ -456,9 +457,9 @@ struct Socket:Descriptor {
 };
 
 #ifdef _WIN32
-Socket connect_local(uint16_t port,uint32_t timeout,int) {
+Socket connect_ipv4(uint32_t address,uint16_t port,uint32_t timeout,int) {
     Socket s(open_socket(),false);
-    if (!connect_local_socket(s.fd,port,timeout)) return Socket(invalid_socket,false);
+    if (!connect_ipv4_socket(s.fd,address,port,timeout)) return Socket(invalid_socket,false);
     return s;
 }
 Socket accept_client(NativeSocket fd,bool async) {
@@ -477,7 +478,7 @@ bool nonblocking(int fd) {
     return flags>=0 && fcntl(fd,F_SETFL,flags|O_NONBLOCK)>=0;
 }
 
-Socket connect_local(uint16_t port,uint32_t timeout,int cancel_fd) {
+Socket connect_ipv4(uint32_t address,uint16_t port,uint32_t timeout,int cancel_fd) {
     auto failed=[] { return Socket(-1,false); };
 #ifdef __linux__
     Socket s(::socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC,0),false);
@@ -494,7 +495,7 @@ Socket connect_local(uint16_t port,uint32_t timeout,int cancel_fd) {
     sockaddr_in addr{};
     addr.sin_family=AF_INET;
     addr.sin_port=htons(port);
-    addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+    addr.sin_addr.s_addr=htonl(address);
     if (::connect(s.fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))==0) return s;
     if (errno!=EINPROGRESS) return failed();
     auto until=Clock::now()+std::chrono::milliseconds(timeout);
@@ -923,6 +924,36 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         return {0,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(ticks).count())};
     }
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+    // Fresh OS entropy for protocol challenges. Never fall back to a PRNG.
+    if (op==38) {
+        std::string random(32,'\0');
+#ifdef _WIN32
+        if (BCryptGenRandom(nullptr,reinterpret_cast<PUCHAR>(random.data()),32,
+                            BCRYPT_USE_SYSTEM_PREFERRED_RNG)!=0) return {2};
+#else
+        int fd=::open("/dev/urandom",O_RDONLY|O_CLOEXEC);
+        if (fd<0) return {2};
+        size_t pos=0;
+        while (pos<random.size()) {
+            auto n=::read(fd,random.data()+pos,random.size()-pos);
+            if (n<0 && errno==EINTR) continue;
+            if (n<=0) break;
+            pos+=static_cast<size_t>(n);
+        }
+        ::close(fd);
+        if (pos!=random.size()) return {2};
+#endif
+        return {0,0,std::move(random)};
+    }
+    // Address-bearing operations are distinct from the existing local API.
+    uint32_t address=INADDR_LOOPBACK;
+    if (op==36 || (op&255)==37) {
+        if (bytes.size()!=4) return {2};
+        address=0;
+        for (unsigned char octet:bytes) address=(address<<8)|octet;
+        if (!(address>>24) || (address>>24)>=224) return {2};
+        op-=op==36?30:8;
+    }
     if (op==33 || op==34) {
 #ifdef _WIN32
         return cpu_time(op==33);
@@ -999,7 +1030,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         sockaddr_in addr{};
         addr.sin_family=AF_INET;
         addr.sin_port=htons(static_cast<uint16_t>(token));
-        addr.sin_addr.s_addr=htonl(INADDR_LOOPBACK);
+        addr.sin_addr.s_addr=htonl(address);
         if (::bind(s.fd,reinterpret_cast<sockaddr*>(&addr),sizeof(addr))<0) {
 #ifdef _WIN32
             auto error=WSAGetLastError();
@@ -1048,7 +1079,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
                 return {0,*tick};
             }
             if ((op&255)==29 && fd==invalid_socket && (op>>24)<=UINT32_MAX) {
-                auto peer=connect_local(static_cast<uint16_t>(op>>8),op>>24,r.cancel_fd);
+                auto peer=connect_ipv4(address,static_cast<uint16_t>(op>>8),op>>24,r.cancel_fd);
                 if (peer.fd==invalid_socket) return {2};
                 return ctx->attach(it->second,token,std::move(peer));
             }

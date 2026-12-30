@@ -20,6 +20,13 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", source, app], check=True, timeout=60)
     exercise([app])
 
+    ipv4 = source.with_name("tcp_ipv4.lsyn")
+    for mode in ("start", "start-jit"):
+        subprocess.run([cli, mode, ipv4], check=True, timeout=15)
+    probe = Path(work) / "ipv4"
+    subprocess.run([cli, "build", ipv4, probe], check=True, timeout=60)
+    subprocess.run([probe], check=True, timeout=15)
+
     tutorial = Path(__file__).resolve().parents[2] / "docs/tutorial/examples/tcp_echo.lsyn"
     for mode in ("start", "start-jit"):
         exercise([cli, mode, tutorial], tutorial=True)

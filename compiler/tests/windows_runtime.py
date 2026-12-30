@@ -11,7 +11,7 @@ def main():
             binary = Path(work) / (name + ".exe")
             sources = [compiler / "runtime" / (part + ".cpp") for part in units]
             test = compiler / "tests" / (name + ".cpp")
-            libraries = ["-lws2_32", "-ladvapi32"] if "tcp" in units else []
+            libraries = ["-lws2_32", "-ladvapi32", "-lbcrypt"] if "tcp" in units else []
             subprocess.run(["clang++", "-std=c++20", "-I", compiler / "include",
                             *sources, test, *libraries, "-o", binary], cwd=work, check=True)
             subprocess.run([binary], cwd=work, check=True, timeout=180)

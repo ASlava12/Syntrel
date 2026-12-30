@@ -1,0 +1,32 @@
+from std import net
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus]:
+    val first = net.random_bytes32()?
+    assert first.byte_length() == 32
+    assert first != net.random_bytes32()?
+    val address: UInt[32] = 0x7f000001
+    val server = net.serve_ipv4(address, 0, 3000)?
+    defer:
+        net.Server.close(take server)
+    val client = net.client_local(3000)?
+    defer:
+        net.Client.close(take client)
+    val peer = client.connect_ipv4(address, server.port()?)?
+    client.send(peer, b"\x01", true)?
+    match client.wait_for(3000)?:
+        case Some(net.Event.Sent(_)):
+            ignore 0
+        case _:
+            return Ok(ExitStatus(6))
+    match server.wait_for(3000)?:
+        case Some(net.Event.Data(_, data)):
+            assert data == b"\x01"
+        case _:
+            return Ok(ExitStatus(7))
+    match net.serve_ipv4(0, 0):
+        case Ok(unexpected):
+            net.Server.close(take unexpected)
+            return Ok(ExitStatus(8))
+        case Err(_):
+            return Ok(ExitStatus(0))
