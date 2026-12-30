@@ -4831,6 +4831,29 @@ class Resolver {
         }
     };
     std::map<LocalId,GenericAlias> aliases_;
+    std::map<LocalId,unsigned> masked_locals_;
+    std::optional<unsigned> masked_bits(Expression& source) const {
+        if (source.kind==ExprKind::Name && source.local) {
+            auto found=masked_locals_.find(*source.local);
+            if (found!=masked_locals_.end()) return found->second;
+        }
+        auto mask=[](const Expression& e) -> std::optional<unsigned> {
+            if (e.kind==ExprKind::Literal && e.literal) return numeric::mask_bits(*e.literal);
+            return std::nullopt;
+        };
+        if (source.kind==ExprKind::BitAnd) {
+            auto left=mask(source.args[0]),right=mask(source.args[1]);
+            // Emit the pure mask in the AND's block even if the other operand branches.
+            if (left && (!right || *left<*right)) {
+                std::swap(source.args[0],source.args[1]);
+                return left;
+            }
+            return right;
+        }
+        if (source.kind==ExprKind::Chain && source.steps.back().kind==ExprKind::BitAnd)
+            return mask(source.args.back());
+        return std::nullopt;
+    }
     const GenericAlias* generic_alias(const std::string& name) const {
         if (aliases_.empty()) return nullptr;
         auto binding=bindings_.find(name);
@@ -4949,6 +4972,7 @@ class Resolver {
             auto& requests=owner_.speculative_specializations_;
             for (auto i=requests.size();i>start_;--i) owner_.output_.specializations.erase(requests[i-1]);
             requests.resize(start_);
+            owner_.masked_locals_.erase(owner_.masked_locals_.lower_bound(locals_),owner_.masked_locals_.end());
             owner_.aliases_.erase(owner_.aliases_.lower_bound(locals_),owner_.aliases_.end());
             owner_.output_.locals.erase(owner_.output_.locals.begin()+locals_,owner_.output_.locals.end());
             owner_.origin_nodes_.resize(origins_);
@@ -9891,22 +9915,7 @@ private:
             if (numeric::domain_included(out.args[0].type,out.type)) break;
             {
                 auto& source=out.args[0];
-                // Only the final AND bounds the value consumed by this cast.
-                // Keep a pure literal on the right so it is defined in the
-                // same MIR block as the AND even if the other operand branches.
-                auto mask=[&](const Expression& e) {
-                    return e.kind==ExprKind::Literal && e.literal &&
-                           numeric::mask_fits(*e.literal,out.type);
-                };
-                if (source.kind==ExprKind::BitAnd) {
-                    if (mask(source.args[1])) break;
-                    if (mask(source.args[0])) {
-                        std::swap(source.args[0],source.args[1]);
-                        break;
-                    }
-                }
-                if (source.kind==ExprKind::Chain && source.steps.back().kind==ExprKind::BitAnd &&
-                    mask(source.args.back())) break;
+                if (auto bits=masked_bits(source);bits && numeric::mask_fits(*bits,out.type)) break;
                 std::optional<Value> known;
                 if (source.kind==ExprKind::Literal) known=source.literal;
                 else if (source.kind==ExprKind::Pos && source.args[0].kind==ExprKind::Literal)
@@ -11109,6 +11118,9 @@ private:
             }
             if (input.pattern) out.pattern=bind_pattern(*input.pattern,type,input.kind==StmtKind::Var,nesting+1);
             else out.local = bind(input.name, type, input.kind == StmtKind::Var, s);
+            if (input.kind==StmtKind::Val && out.local && type.is_fixed_integer()) {
+                if (auto bits=masked_bits(out.expressions[0])) masked_locals_.emplace(*out.local,*bits);
+            }
             remember_origin(out,input.annotation.has_value());
             break;
         }

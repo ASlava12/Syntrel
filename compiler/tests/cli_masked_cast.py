@@ -9,7 +9,9 @@ source = """
 const MASK = 255 as UInt[64]
 function low(x: UInt[64]) -> UInt[8]:
     ensures (result as UInt[64]) == (x & 255)
-    return (x & 255) as UInt[8]
+    val bits = x & 255
+    val copy = bits
+    return copy as UInt[8]
 function left(x: UInt[64]) -> UInt[8]:
     return (255 & x) as UInt[8]
 function signed(x: Int[32]) -> UInt[8]:
@@ -37,14 +39,33 @@ function next_word(inout calls: UInt[64]) -> UInt[64]:
     return 1027
 
 function extract(x: UInt[16]) -> UInt[8]:
-    return ((x >> 4) & 0xff) as UInt[8]
+    val bits = (x >> 4) & 0xff
+    return bits as UInt[8]
+
+function forwarded(x: UInt[64], n: UInt[64]) -> UInt[8]:
+    val bits = MASK & x
+    var i: UInt[64] = 0
+    if n > 1:
+        i += 1
+    while i < n:
+        val copy = bits
+        assert (copy as UInt[8]) == low(x)
+        i += 1
+    return bits as UInt[8]
 
 @test
 function edges():
+    assert forwarded(511, 0) == 255
+    assert forwarded(512, 1) == 0
+    assert forwarded(1027, 5) == 3
     var calls: UInt[64] = 0
     assert (255 & next_word(inout calls)) as UInt[8] == 3
-    assert calls == 1
+    val once = MASK & next_word(inout calls)
+    assert once as UInt[8] == 3
+    assert calls == 2
     val negative: Int[32] = -1
+    val zero = negative & 0
+    assert zero as Int[1] == 0
     assert (negative & 0) as UInt[1] == 0
     assert (negative & 1) as UInt[1] == 1
     assert (negative & 127) as Saturating[Int[8]] == 127
@@ -81,3 +102,16 @@ with tempfile.TemporaryDirectory() as work:
                        f"    return ({expr}) as {target}\n")
         p = subprocess.run([cli, "check", src], capture_output=True)
         assert p.returncode and b"E_CONVERSION" in p.stderr, (expr, p)
+
+    for binding in [
+        "var bits = x & 255",
+        "val bits = x & 255\n    val later: () -> UInt[8] effects [] = () => bits as UInt[8]",
+        "val bits = x & 256",
+        "val masked = x & 255\n    val bits = x",
+        "val masked = x & 255\n    val bits = masked + 1",
+        "if x == 0:\n        val bits = x & 255\n    val bits = x",
+    ]:
+        src.write_text(f"function bad(x: UInt[64]) -> UInt[8]:\n    {binding}\n"
+                       "    return bits as UInt[8]\n")
+        p = subprocess.run([cli, "check", src], capture_output=True)
+        assert p.returncode and b"E_CONVERSION" in p.stderr, (binding, p)

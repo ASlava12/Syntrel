@@ -9,7 +9,8 @@ namespace lang::numeric {
 bool domain_included(Type source,Type target);
 bool representable(const Value& source,Type target);
 // A nonnegative fixed mask bounds x & mask in [0, mask].
-bool mask_fits(const Value& mask,const Type& target);
+std::optional<unsigned> mask_bits(const Value& mask);
+bool mask_fits(unsigned bits,const Type& target);
 // Compare the original integer to distinct bounds, without materializing
 // a converted value (including when the successful type would be BigInt).
 bool satisfies_range(const Value& source,const Type& target);

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <bit>
 #include <numeric>
+#include <queue>
 #include <ranges>
 #include <limits>
 #include <unordered_map>
@@ -849,11 +850,7 @@ std::string Value::format(const DisplayOverride& display) const {
 namespace {
 // The module owns all bindings throughout verification. Tables describe
 // visibility only, including the block-local copy after a transfer.
-struct Definition {
-    const Type* type;
-    const Instruction* instruction; // null for parameters
-};
-using Types = std::unordered_map<Reg, Definition>;
+using Types = std::unordered_map<Reg, const Type*>;
 using Functions = std::unordered_map<std::string, const Function*>;
 [[noreturn]] void fail(std::string message, const Span& span) {
     throw Diagnostic("E_MIR", std::move(message), span);
@@ -889,33 +886,72 @@ void expect(const Type& actual, const Type& expected, const Span& span) {
 }
 const Type& lookup(const Types& global, const Types& scope, Reg id, const Span& span) {
     auto found = scope.find(id);
-    if (found != scope.end()) return *found->second.type;
+    if (found != scope.end()) return *found->second;
     auto parameter = global.find(id);
-    if (parameter != global.end()) return *parameter->second.type;
+    if (parameter != global.end()) return *parameter->second;
     fail("register %" + std::to_string(id) + " is not available in this block at this point", span);
 }
-void define(Types& scope, std::unordered_set<Reg>& ids, const Binding& binding, const Span& span,
-            const Instruction* instruction=nullptr) {
+void define(Types& scope, std::unordered_set<Reg>& ids, const Binding& binding, const Span& span) {
     if (!ids.insert(binding.id).second) fail("duplicate register %" + std::to_string(binding.id), span);
-    scope.emplace(binding.id,Definition{&binding.type,instruction});
+    scope.emplace(binding.id, &binding.type);
 }
-// Only earlier, verified definitions in this block can justify a narrowing.
-// Do not trust a source-level annotation or infer facts across incoming edges.
-bool masked_conversion(const Types& scope,Reg source,const Type& target) {
-    auto definition=[&](Reg reg) -> const Instruction* {
-        auto it=scope.find(reg);
-        return it==scope.end()?nullptr:it->second.instruction;
-    };
-    const auto* op=definition(source);
-    if (!op || op->op!=Op::BitAnd) return false;
-    for (auto operand:op->operands) {
-        const auto* mask=definition(operand);
-        if (mask && mask->op==Op::Constant && numeric::mask_fits(*mask->literal,target)) return true;
+// Called only after checking SSA visibility, edge arities and types. Each
+// parameter inherits the largest width of all incoming masks, including
+// backedges. Function inputs and unrelated instructions have no bound.
+void verify_masks(const Function& f,const std::vector<const Instruction*>& casts) {
+    if (casts.empty()) return;
+    constexpr unsigned unknown=std::numeric_limits<unsigned>::max();
+    std::unordered_map<Reg,unsigned> bounds;
+    std::unordered_map<Reg,std::vector<Reg>> users;
+    for (const auto& block:f.blocks) {
+        std::unordered_map<Reg,unsigned> literals;
+        for (const auto& inst:block.instructions) {
+            if (inst.op==Op::Constant) {
+                if (auto bits=numeric::mask_bits(*inst.literal)) literals.emplace(inst.result.id,*bits);
+            } else if (inst.op==Op::BitAnd) {
+                unsigned bits=unknown;
+                for (auto r:inst.operands)
+                    if (auto it=literals.find(r);it!=literals.end()) bits=std::min(bits,it->second);
+                if (bits!=unknown) bounds.emplace(inst.result.id,bits);
+            }
+        }
+        for (const auto& param:block.parameters)
+            if (param.type.is_fixed_integer()) users.try_emplace(param.id);
     }
-    return false;
+    std::priority_queue<std::pair<unsigned,Reg>> pending;
+    for (const auto& block:f.blocks) for (const auto& edge:block.exit.edges) {
+        const auto& params=f.blocks[edge.target].parameters;
+        for (std::size_t i=0;i<params.size();++i) {
+            if (!params[i].type.is_fixed_integer()) continue;
+            auto arg=edge.arguments[i],dest=params[i].id;
+            if (auto it=users.find(arg);it!=users.end()) it->second.push_back(dest);
+            else pending.emplace(bounds.contains(arg)?bounds.at(arg):unknown,dest);
+        }
+    }
+    // Worst first, so even cyclic forwarding needs just one visit per parameter.
+    while (!pending.empty()) {
+        auto [bits,id]=pending.top();
+        pending.pop();
+        if (!bounds.emplace(id,bits).second) continue;
+        for (auto dest:users.at(id)) pending.emplace(bits,dest);
+    }
+    // A disconnected cycle cannot itself establish a proof, even at a
+    // join where another incoming edge supplies a valid mask.
+    std::vector<Reg> missing;
+    for (const auto& [id,_]:users) if (!bounds.contains(id)) missing.push_back(id);
+    while (!missing.empty()) {
+        auto id=missing.back();
+        missing.pop_back();
+        for (auto dest:users.at(id)) if (bounds.erase(dest)) missing.push_back(dest);
+    }
+    for (auto cast:casts) {
+        auto it=bounds.find(cast->operands[0]);
+        if (it==bounds.end() || !numeric::mask_fits(it->second,cast->result.type))
+            fail("exact conversion is not proven by the source type or mask",cast->span);
+    }
 }
 void instruction(const Instruction& inst, const Types& global, const Types& scope, const Functions& functions,VerifyLimits limits,
-                 const std::unordered_set<Reg>& terminal_owned_inputs) {
+                 const std::unordered_set<Reg>& terminal_owned_inputs,std::vector<const Instruction*>& casts) {
     const auto& s = inst.span;
     if (inst.op==Op::TaskGroup || inst.op==Op::ReadGroup) {
         const auto count=inst.op==Op::TaskGroup?inst.task_callees.size():inst.operands.size();
@@ -1191,9 +1227,11 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::ConvertExact:
         arity(1);
-        if (!numeric::domain_included(args[0],inst.result.type) &&
-            !masked_conversion(scope,inst.operands[0],inst.result.type))
-            fail("exact conversion is not proven by the source type or mask",s);
+        if (!numeric::domain_included(args[0],inst.result.type)) {
+            if (!args[0].is_fixed_integer() || !inst.result.type.is_fixed_integer())
+                fail("exact conversion is not proven by the source type",s);
+            casts.push_back(&inst);
+        }
         break;
     case Op::CodePoint:
         arity(1);expect(args[0],Type::character(),s);expect(inst.result.type,Type::natural(32),s);break;
@@ -1657,7 +1695,7 @@ void schedule_releases(Block& block,Types& scope) {
     auto last=[&](Reg r) {
         auto it=scope.find(r);
         if (it==scope.end()) return;
-        const auto& t=*it->second.type;
+        const auto& t=*it->second;
         if (next<block.instructions.size() && owns(t) && !t.contains_reader())
             block.releases.emplace_back(next,r);
         scope.erase(it);
@@ -1775,7 +1813,7 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
     for (auto& f : module.functions) {
         if (f.blocks.empty() || !f.blocks[0].parameters.empty())
             fail("function needs an entry block without block parameters", f.span);
-        std::vector<const Instruction*> appends;
+        std::vector<const Instruction*> appends,casts;
         Types global,entry_locals;
         std::unordered_set<Reg> ids;
         std::unordered_set<Reg> owned_inputs,none;
@@ -1806,7 +1844,7 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
             }
             for (const auto& inst : block.instructions) {
                 verify_type(inst.result.type,inst.span);
-                instruction(inst, remaining_globals?*remaining_globals:global, scope, functions,limits,allowed_inputs);
+                instruction(inst, remaining_globals?*remaining_globals:global, scope, functions,limits,allowed_inputs,casts);
                 if (inst.op==Op::ListAppend && !inst.transferred.empty()) appends.push_back(&inst);
                 for (auto position:inst.transferred) {
                     auto reg=inst.operands[position];
@@ -1815,11 +1853,12 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
                         remaining_globals->erase(reg);
                     }
                 }
-                define(scope, ids, inst.result, inst.span,&inst);
+                define(scope, ids, inst.result, inst.span);
             }
             terminator(block.exit, f, remaining_globals?*remaining_globals:global, scope);
             schedule_releases(block,scope);
         }
+        verify_masks(f,casts);
         // Stack nodes are identified by their unique begin register.
         // Every reachable join must have exactly the same active readers.
         auto factory=[&](const Instruction& i) {

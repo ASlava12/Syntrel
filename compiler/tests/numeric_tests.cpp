@@ -176,6 +176,27 @@ void conversion() {
     reject("E_MIR",[&]{masked(Op::BitAnd,128,2,Type::integer(8));});
     reject("E_MIR",[&]{masked(Op::BitOr,255,2,source);});
     reject("E_MIR",[&]{masked(Op::BitAnd,255,0,source);});
+    // The loop can forward its parameter, a fresh mask or unchecked input.
+    auto loop_mask=[&](Reg back,int mask,bool disconnected=false) {
+        auto from=Type::integer(16);
+        Function f{"loop_mask",{{0,from},{1,Type::boolean()}},source,{
+            {{},{{{2,from},Op::Constant,{},number(from,255),{},site},
+                 {{3,from},Op::BitAnd,{0,2},{},{},site}},
+                {ExitKind::Jump,{},{{1,{3}}},site}},
+            {{{4,from}},{{{5,from},Op::Constant,{},number(from,mask),{},site},
+                         {{6,from},Op::BitAnd,{0,5},{},{},site}},
+                {ExitKind::Branch,1,{{1,{back}},{2,{4}}},site}},
+            {{{7,from}},{{{8,source},Op::ConvertExact,{7},{},{},site}},
+                {ExitKind::Return,8,{},site}}},site};
+        if (disconnected)
+            f.blocks.push_back({{{9,from}},{},{ExitKind::Branch,1,{{3,{9}},{2,{9}}},site}});
+        return VerifiedModule::verify({{f}});
+    };
+    (void)loop_mask(4,256);
+    (void)loop_mask(6,127);
+    reject("E_MIR",[&]{loop_mask(6,256);});
+    reject("E_MIR",[&]{loop_mask(0,255);});
+    reject("E_MIR",[&]{loop_mask(4,255,true);});
     auto invalid=Type{TypeKind::Bool,1,OverflowPolicy::Saturating};
     reject("E_MIR",[&]{VerifiedModule::verify({{operation(invalid,Op::Equal)}});});
 }

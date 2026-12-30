@@ -137,7 +137,8 @@ public function user_fill[Storage](inout buffer: ring.Queue[UInt[8], Storage]) -
             break
         var remaining = count
         while remaining > 0:
-            ignore buffer.push((batch & 255) as UInt[8])
+            val low = batch & 255
+            ignore buffer.push(low as UInt[8])
             batch >>= 8
             remaining -= 1
         if count < limit:
