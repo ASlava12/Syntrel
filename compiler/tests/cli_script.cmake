@@ -79,6 +79,13 @@ val step = x => x + 1
 val keep = x => x % 2 == 0
 val piped = 4 |> range |> iter.filter(it, keep) |> iter.map(it, step) |> list.collect
 assert piped == numbers
+function keep_function[T](f: (T) -> T effects []) -> (T) -> T effects []:
+    return f
+function next_value() -> (Int) -> Int effects []:
+    val add = x => x + 1
+    return keep_function(add)
+val advance = next_value()
+assert advance(numbers[0]) == 2
 stdout.write_line(f"{numbers[0]} {numbers[1]}")?
 ]=])
 foreach(mode start start-jit)

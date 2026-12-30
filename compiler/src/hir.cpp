@@ -10756,6 +10756,7 @@ private:
     // the resolver's (earlier) environment.
     struct CallbackCall {
         const Expr* call;
+        const Type* expected{};
         struct Argument {
             const Expr* value;
             std::size_t depth;
@@ -10772,6 +10773,7 @@ private:
     struct LambdaUses {
         std::vector<LambdaArgument> direct;
         std::vector<CallbackSite> passed;
+        std::vector<const Type*> contextual;
     };
     using LambdaCalls=std::map<const Stmt*,LambdaUses>;
     // Each binding has a position on the active lexical path. Positions
@@ -10905,11 +10907,23 @@ private:
                 }
             }
         }
-        void block(const std::vector<Stmt>& body) {
+        void block(const std::vector<Stmt>& body,const Type* result) {
             auto base=path.size();
             for (const auto& stmt:body) {
                 for (const auto& step:stmt.target_path) if (step.index) expression(*step.index);
                 for (const auto& e:stmt.expressions) expression(e);
+                // Only the root receives the statement's expected type. In a
+                // pipeline this is the last stage, never the input producer.
+                const Type* expected=stmt.kind==StmtKind::Return?result:
+                    (stmt.kind==StmtKind::Val || stmt.kind==StmtKind::Var) && stmt.annotation?&*stmt.annotation:nullptr;
+                if (expected && stmt.expressions.size()==1 && !calls.empty()) {
+                    const auto& root=stmt.expressions.front();
+                    if (root.kind==ExprKind::Name && expected->is_callable()) {
+                        if (auto it=calls.find(lookup(root.name).declaration);it!=calls.end())
+                            it->second.contextual.push_back(expected);
+                    } else if (auto it=producers.find(&hint_stage(root));it!=producers.end())
+                        it->second.expected=expected;
+                }
                 if (!stmt.body.empty()) {
                     auto outer=path.size();
                     if (stmt.kind==StmtKind::For && stmt.pattern && !stmt.pattern->name.empty() &&
@@ -10921,15 +10935,15 @@ private:
                         if (stmt.pattern) pattern(*stmt.pattern);
                         else bind(stmt.name,nullptr);
                     }
-                    block(stmt.body);
+                    block(stmt.body,stmt.kind==StmtKind::LocalBlock && stmt.annotation?&*stmt.annotation:result);
                     restore(outer);
                 }
-                if (!stmt.alternate.empty()) block(stmt.alternate);
+                if (!stmt.alternate.empty()) block(stmt.alternate,result);
                 for (const auto& arm:stmt.cases) {
                     auto outer=path.size();
                     arm_bindings(stmt,arm.pattern);
                     if (arm.guard) expression(*arm.guard);
-                    block(arm.body);
+                    block(arm.body,result);
                     restore(outer);
                 }
                 if (stmt.kind!=StmtKind::Val && stmt.kind!=StmtKind::Var &&
@@ -11075,11 +11089,18 @@ private:
             return sig.parameters[positions.empty()?i:positions[i]];
         };
         const auto& wanted=position?parameter(*position):sig.result;
-        if (position && !wanted.is_callable()) return {};
+        // An identity-like adapter can carry the entire callable in T.
+        if (position && !wanted.is_callable() && wanted.kind!=TypeKind::GenericParam) return {};
         consult(name,sig,!call.labels.empty());
         if (!symbolic(wanted)) return wanted;
         std::vector<InferenceSlot> slots(sig.type_parameters.size());
-        bind_type_prefix(call,sig,slots);
+        if (bind_type_prefix(call,sig,slots) && input.expected && !symbolic(*input.expected) &&
+            !pending_result(*input.expected) && !pending_result(sig.result) &&
+            !infer_type(sig.result,*input.expected,slots)) return {};
+        if (position && wanted.kind==TypeKind::GenericParam) {
+            if (wanted.bits>=slots.size() || !slots[wanted.bits]) return {};
+            return *slots[wanted.bits];
+        }
         // Prefer known local types over numeric defaults. No speculative
         // expressions, specialization requests or new closure captures here.
         for (bool defaults:{false,true}) {
@@ -11170,19 +11191,26 @@ private:
             if (hints[i].type && !hints[i].flexible) annotation=*hints[i].type;
             if (!annotation) ++missing;
         }
+        auto apply=[&](const Type& target) {
+            if (!target.is_callable() || target.parameter_count()!=hints.size()) return;
+            for (std::size_t i=0;i<hints.size();++i) {
+                auto& annotation=lambda.lambda_parameters[i].annotation;
+                const auto& type=target.elements[i];
+                if (annotation || symbolic(type) || target.parameter_mode(i)!=ParameterMode::Value) continue;
+                if (auto* literal=hints[i].type;literal && !(literal->is_integer()?type.is_integer():type.is_float())) continue;
+                annotation=type;
+                --missing;
+            }
+        };
+        for (auto* type:uses.contextual) {
+            if (!missing) break;
+            apply(*type);
+        }
         SourceHints sources;
         for (const auto& site:uses.passed) {
             if (!missing) break;
-            auto target=generic_call_hint(*site.source,site.depth,site.position,sources,0);
-            if (!target || !target->is_callable() || target->parameter_count()!=hints.size()) continue;
-            for (std::size_t i=0;i<hints.size();++i) {
-                auto& annotation=lambda.lambda_parameters[i].annotation;
-                auto& type=target->elements[i];
-                if (annotation || symbolic(type) || target->parameter_mode(i)!=ParameterMode::Value) continue;
-                if (auto* literal=hints[i].type;literal && !(literal->is_integer()?type.is_integer():type.is_float())) continue;
-                annotation=std::move(type);
-                --missing;
-            }
+            if (auto target=generic_call_hint(*site.source,site.depth,site.position,sources,0))
+                apply(*target);
         }
         for (std::size_t i=0;i<hints.size();++i)
             if (hints[i].flexible && !lambda.lambda_parameters[i].annotation)
@@ -11200,7 +11228,7 @@ private:
             if (needs_lambda_inputs(stmt)) {
                 if (!lambda_index_ || !lambda_index_->calls.contains(&stmt)) {
                     index=std::make_unique<LambdaIndex>();
-                    index->block(body);
+                    index->block(body,&return_type());
                     lambda_index_=index.get();
                 }
                 inferred=std::make_unique<Stmt>(stmt);
