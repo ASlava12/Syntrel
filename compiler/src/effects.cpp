@@ -31,6 +31,48 @@ EffectMask intrinsic_effects(Op op) {
         op==Op::ProcessCapture || op==Op::ProcessPipeline) return effect_io;
     return 0;
 }
+// Trace SSA values backwards from actual invocations only. The session
+// uses these edges for lower bounds; cold inference also uses them to
+// propagate permissions before rebuilding provisional callable types.
+class InvokedReferences {
+    std::unordered_map<Reg,const Instruction*> producers;
+    std::vector<std::pair<Reg,const Span*>> pending;
+public:
+    void observe(const Instruction& inst) {
+        switch (inst.op) {
+        case Op::CallIndirect:
+            pending.emplace_back(inst.operands.at(0),&inst.span);
+            break;
+        case Op::FunctionRef: case Op::FunctionWiden: case Op::Index:
+        case Op::ArrayFill: case Op::Array: case Op::List:
+            if (inst.result.type.is_callable() || inst.result.type.is_array() || inst.result.type.is_list())
+                producers.emplace(inst.result.id,&inst);
+            break;
+        default: break;
+        }
+    }
+
+    void visit(auto call,auto tick) {
+        while (!pending.empty()) {
+            auto [reg,site]=pending.back();
+            pending.pop_back();
+            auto entry=producers.extract(reg);
+            if (entry.empty()) continue;
+            const auto& inst=*entry.mapped();
+            auto follow=[&](Reg operand) {
+                tick(inst.span);
+                pending.emplace_back(operand,site);
+            };
+            if (inst.op==Op::FunctionRef) call(inst.callee,*site);
+            else if (inst.op==Op::FunctionWiden || inst.op==Op::Index || inst.op==Op::ArrayFill)
+                follow(inst.operands.at(0));
+            else if ((inst.op==Op::Array || inst.op==Op::List) && !inst.index)
+                // A constant index still calls through the common element
+                // contract, which must cover every explicit operand.
+                for (auto operand:inst.operands) follow(operand);
+        }
+    }
+};
 struct Cause {
     const Span* span;
     std::optional<std::size_t> callee;
@@ -70,31 +112,14 @@ std::vector<EffectMask> detail::grounded_effects(const Module& module) {
         auto call=[&](std::string_view name) {
             if (auto found=ids.find(name);found!=ids.end()) callers[found->second].push_back(i);
         };
-        std::unordered_map<Reg,const Instruction*> producers;
-        std::vector<Reg> invoked;
+        InvokedReferences invoked;
         for (const auto& block:functions[i].blocks) for (const auto& inst:block.instructions) {
             masks[i]|=intrinsic_effects(inst.op);
             for (const auto& task:inst.task_callees) call(task);
             if (inst.op==Op::Call) call(inst.callee);
-            if (inst.op==Op::CallIndirect) invoked.push_back(inst.operands.at(0));
-            if (inst.result.type.is_callable() || inst.result.type.is_array() || inst.result.type.is_list())
-                producers.emplace(inst.result.id,&inst);
+            invoked.observe(inst);
         }
-        // Walk backwards only from invocations. Merely storing an
-        // effectful reference in a table grants no evidence of a call.
-        while (!invoked.empty()) {
-            auto entry=producers.extract(invoked.back());
-            invoked.pop_back();
-            if (entry.empty()) continue;
-            const auto& inst=*entry.mapped();
-            if (inst.op==Op::FunctionRef) call(inst.callee);
-            else if (inst.op==Op::FunctionWiden || inst.op==Op::Index || inst.op==Op::ArrayFill)
-                invoked.push_back(inst.operands.at(0));
-            else if ((inst.op==Op::Array || inst.op==Op::List) && !inst.index)
-                // Even a constant index calls through the common element
-                // contract, which must cover every explicit operand.
-                invoked.insert(invoked.end(),inst.operands.begin(),inst.operands.end());
-        }
+        invoked.visit([&](const auto& name,const Span&){call(name);},[](const Span&){});
         if (masks[i]) pending.push_back(i);
     }
     while (!pending.empty()) {
@@ -150,7 +175,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
     for (std::size_t i=0;i<functions.size();++i) {
         const auto& f=functions[i];
         std::unordered_map<Reg,EffectMask> callables;
-        std::unordered_map<Reg,std::size_t> named;
+        InvokedReferences invoked;
         const bool refining=std::any_of(f.reference_effects.begin(),f.reference_effects.end(),
             [](const auto& ref){return ref.infer_callback;});
         auto register_callable=[&](const Binding& binding) {
@@ -169,15 +194,10 @@ void verify_effects(Module& module,std::size_t work_limit) {
                     for (auto [name,bit]:vocabulary) if (mask&bit)
                         add(i,bit,{&inst.span,{},false});
                 if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) references.push_back({find(inst.callee,inst.span),&inst});
-                // Propagate along directly invoked function references in
-                // the same worklist as ordinary calls. Taking a reference
-                // alone has no effect. Keep the callable contract as well.
-                if (refining && inst.op==Op::FunctionRef)
-                    named.emplace(inst.result.id,references.back().target);
+                if (refining) invoked.observe(inst);
                 if (inst.op==Op::CallIndirect) {
-                    auto known=named.find(inst.operands[0]);
-                    if (known!=named.end() && !functions[known->second].effect_upper)
-                        nodes[known->second].callers.push_back({i,&inst.span});
+                    // Always enforce the callable contract, including
+                    // declared bounds and unresolved producers.
                     auto mask=callables.at(inst.operands[0])&effect_ambient;
                     for (auto [name,bit]:vocabulary) if (mask&bit)
                         add(i,bit,{&inst.span,{},false,true});
@@ -197,6 +217,10 @@ void verify_effects(Module& module,std::size_t work_limit) {
                 }
             }
         }
+        if (refining) invoked.visit([&](const auto& name,const Span& site) {
+            auto target=find(name,site);
+            if (!functions[target].effect_upper) nodes[target].callers.push_back({i,&site});
+        },tick);
     }
     while (!pending.empty()) {
         auto [callee,bit]=pending.front();pending.pop_front();

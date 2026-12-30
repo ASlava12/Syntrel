@@ -3414,6 +3414,45 @@ function main() -> Int:
         chain+="function f"+std::to_string(i)+"(x: Int) -> Int:\n    val cb = f"+std::to_string(i-1)+"\n    return cb(x)\n";
     check(compile(chain).function("f12").inferred_effects==effect_identity,
         "long indirect chain propagates leaf permission");
+    // A round per table would exhaust this budget. Use a constant
+    // index as well: the element contract must include the other slot.
+    std::string ring=R"LANG(function leaf(n: Int) -> Int:
+    return Shared(n).get()
+function pure(n: Int) -> Int:
+    return n
+function stored() -> Int:
+    effects []
+    val table = Array(leaf, pure)
+    return 0
+)LANG";
+    constexpr int count=32;
+    for (int i=0;i<count;++i) {
+        ring+="function h"+std::to_string(i)+"(n: Int) -> Int:\n";
+        if (!i) ring+="    if n == 0:\n        return leaf(n)\n";
+        auto next="h"+std::to_string((i+1)%count);
+        if (i%3==0) ring+="    val table = Array("+next+", pure)\n";
+        if (i%3==1) ring+="    val table = ["+next+", pure]\n";
+        if (i%3==2) ring+="    val table = array.fill("+next+", 2)\n";
+        ring+="    return table[0](n - 1)\n";
+    }
+    ring+="function select() -> Int:\n    val table = Array(pure, h1)\n    return table[0](1)\n";
+    auto program=frontend::parse(ring,"ring.lsyn");
+    hir::Limits budget;
+    budget.mir.effect_work=2048;
+    auto checked_ring=hir::compile(program,budget);
+    for (int i=0;i<count;++i)
+        check(checked_ring.function("h"+std::to_string(i)).inferred_effects==effect_identity,
+            "cold table ring infers all permissions within a linear work budget");
+    check(checked_ring.function("select").inferred_effects==effect_identity &&
+        !checked_ring.function("stored").inferred_effects && interpret(checked_ring,"select").str()=="1",
+        "constant read uses the common contract, storage alone does not");
+    rejects("E_EFFECT",[&]{compile(ring+R"LANG(function limited(n: Int) -> Int:
+    effects []
+    val table = Array(h1, pure)
+    return table[0](n)
+)LANG");});
+    budget.mir.effect_work=16;
+    rejects("E_LIMIT",[&]{hir::compile(program,budget);});
     auto aliases=compile(R"LANG(function first[T, U](x: T, y: U) -> T:
     return x
 function main() -> Int:

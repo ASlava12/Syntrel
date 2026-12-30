@@ -11,13 +11,17 @@ import time
 CHECK = runpy.run_path(str(Path(__file__).with_name("benchmark-session.py")))["CHECK"]
 
 
-def measure(cli, source, repeats, count):
+def measure(cli, source, repeats, count, *, cold=False):
+    limits = ["--cache-bytes", "0"] if cold else []
     start = time.monotonic()
-    proc = subprocess.run([cli, "check", "--session", source], input="\n" * repeats + ":quit\n",
+    proc = subprocess.run([cli, "check", "--session", *limits, source], input="\n" * repeats + ":quit\n",
                           capture_output=True, text=True, timeout=120, check=True)
     elapsed = time.monotonic() - start
     rows = [tuple(map(int, row.groups())) for row in CHECK.finditer(proc.stdout)]
-    return elapsed, check_rows(cli, rows, repeats, count, proc.stderr)
+    row = check_rows(cli, rows, repeats, count, proc.stderr)
+    if cold and row != (count, 0, count, 0):
+        raise RuntimeError(f"Unexpected cache reuse with disabled cache: {row}")
+    return elapsed, row
 
 
 def check_rows(cli, rows, repeats, count, stderr=""):
@@ -27,7 +31,7 @@ def check_rows(cli, rows, repeats, count, stderr=""):
     return rows[-1]
 
 
-def measure_cycle(cli, source, repeats, count):
+def cycle_sources(count):
     handlers = count - 1
     bodies = []
     for i in range(handlers):
@@ -36,8 +40,17 @@ def measure_cycle(cli, source, repeats, count):
         if not i:
             bodies.append("    if n == 0:\n        return leaf(n)\n")
         bodies.append(f"    val calls = Array({name}, {name})\n    return calls[0](n - 1)\n")
-    versions = [f"function leaf(n: Int) -> Int:\n    return Shared(n + {n}).get()\n" +
-                "".join(bodies) for n in (1, 2)]
+    return [f"function leaf(n: Int) -> Int:\n    return Shared(n + {n}).get()\n" +
+            "".join(bodies) for n in (1, 2)]
+
+
+def measure_cold_cycle(cli, source, repeats, count):
+    source.write_text(cycle_sources(count)[0])
+    return measure(cli, source, repeats, count, cold=True)
+
+
+def measure_cycle(cli, source, repeats, count):
+    versions = cycle_sources(count)
     source.write_text(versions[0])
     rows = []
     start = time.monotonic()
@@ -71,15 +84,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--cli", required=True)
     parser.add_argument("--baseline")
-    parser.add_argument("--cycle-edits", action="store_true",
-                        help="edit a leaf called by a recursive ring of handlers")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--cycle-edits", action="store_true",
+                      help="edit a leaf called by a recursive ring of handlers")
+    mode.add_argument("--cold-cycle", action="store_true",
+                      help="check the recursive ring repeatedly with the session cache disabled")
     parser.add_argument("--handlers", type=int, default=100)
     parser.add_argument("--repeats", type=int, default=100)
     parser.add_argument("--rounds", type=int, default=4)
     args = parser.parse_args()
     if min(args.handlers, args.repeats, args.rounds) < 1:
         parser.error("handlers, repeats and rounds must be positive")
-    run = measure_cycle if args.cycle_edits else measure
+    run = measure_cycle if args.cycle_edits else measure_cold_cycle if args.cold_cycle else measure
     commands = {"current": args.cli}
     if args.baseline:
         commands = {"baseline": args.baseline, **commands}
@@ -87,7 +103,7 @@ def main():
     observations = {}
     with tempfile.TemporaryDirectory() as work:
         source = Path(work) / "tables.lsyn"
-        if not args.cycle_edits:
+        if run is measure:
             source.write_text("function leaf(n: Int) -> Int:\n    return Shared(n).get()\n" + "".join(
                 f"function handler{i}(n: Int) -> Int:\n    val calls = Array(leaf, leaf)\n    return calls[0](n)\n"
                 for i in range(args.handlers)))
@@ -102,6 +118,8 @@ def main():
     report = {"handlers": args.handlers, "repeats": args.repeats, "rounds": args.rounds}
     if args.cycle_edits:
         report["cycle_edits"] = True
+    if args.cold_cycle:
+        report["cold_cycle"] = True
     for key, times in samples.items():
         _, reused, checked, cache_bytes = observations[key]
         report[key] = dict(reused=reused, checked=checked, cache_bytes=cache_bytes,
