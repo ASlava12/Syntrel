@@ -1,0 +1,9 @@
+# Сколько байтов занимает число без ведущих нулей.
+function significant_bytes(value: UInt[64]) -> Int:
+    var bits = value
+    var count = 0
+    while true:
+        if bits == 0:
+            return count
+        bits = bits >> 8
+        count += 1

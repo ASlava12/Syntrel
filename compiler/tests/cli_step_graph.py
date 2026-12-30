@@ -842,6 +842,29 @@ function scatter(flag: Bool) -> UInt[64]:
                                                    "compound", str(a).lower(), str(b).lower()], timeout=10)
                     assert int(out) == (10 if guard(a, b, True) else 0), (expr, a, b, out)
 
+        # Mirror the test as an early exit. It must hold on every
+        # assignment once the counter reaches its limit, even across joins.
+        for stop in (expr.replace("i < 9", "i >= 9"), f"not ({expr})"):
+            path.write_text(f"""function guarded(a: Bool, b: Bool) -> Int:
+    var i = 0
+    while true:
+        if {stop}:
+            break
+        i += 2
+    return i
+""")
+            functions = graph("guarded")
+            inverted = stop.startswith("not")
+            bounded = required if inverted else all(guard(a, b, True) for a, b in flags)
+            assert list(functions[0][2].values()) == ([6] if bounded else []), (stop, functions)
+            if bounded:
+                budget = automatic("guarded", functions)
+                for a, b in flags:
+                    breaks = not guard(a, b, True) if inverted else guard(a, b, False)
+                    out = subprocess.check_output([cli, "run", "--steps", str(budget), path,
+                                                   "guarded", str(a).lower(), str(b).lower()], timeout=10)
+                    assert int(out) == (0 if breaks else 10), (stop, a, b, out)
+
     path.write_text("""function triangle(flag: Bool) -> Int:
     var i = 0
     while flag and i < 10:
@@ -879,6 +902,179 @@ function unknown(flag: Bool, n: Int) -> Int:
         functions = graph(name)
         assert list(functions[0][2].values()) == total, functions
         assert list(functions[0][3].values()) == local, functions
+
+    # A mandatory early exit is another form of the same guard. Check
+    # every polarity and operand order, including a final empty pass.
+    definitions, calls, expected = [], [], {}
+    for direction, reverse, inclusive, limit, action in product(
+            (-1, 1), (False, True), (False, True), (-1, 0, 7, 8), ("break", "return i")):
+        name = f"exit_{len(expected)}"
+        op = ">" if (direction > 0) != reverse else "<"
+        op += "=" if inclusive else ""
+        stop = limit * direction
+        guard = f"{stop} {op} i" if reverse else f"i {op} {stop}"
+        update = "+" if direction > 0 else "-"
+        count = len(range(0, limit + int(not inclusive), 2))
+        expected[name] = [count+1]
+        definitions.append(f"""function {name}() -> Int:
+    var i = 0
+    while true:
+        if {guard}:
+            {action}
+        i {update}= 2
+    return i
+""")
+        calls.append(f"    assert {name}() == {direction * count * 2}")
+    verify_batch(definitions, calls, expected)
+
+    path.write_text("""function countdown() -> Int:
+    var i = 12
+    while true:
+        if 3 >= i:
+            return i
+        i -= 2
+    return i
+
+function shift(input: UInt[8]) -> Int:
+    var bits = input
+    var i = 0
+    while true:
+        if bits == 0:
+            break
+        bits = bits >> 2
+        i += 1
+    return i
+
+function skipped(flag: Bool) -> Int:
+    var i = 0
+    while true:
+        if flag:
+            i += 1
+            continue
+        if i >= 10:
+            break
+        i += 1
+    return i
+
+function early(flag: Bool) -> Int:
+    var i = 0
+    while true:
+        if flag or i >= 10:
+            break
+        i += 1
+    return i
+
+function late() -> Int:
+    var i = 0
+    while true:
+        var j = 0
+        while j < 5:
+            j += 1
+        if i >= 10:
+            break
+        i += 1
+    return i
+
+function nested() -> Int:
+    var i = 0
+    var n = 0
+    while true:
+        if i >= 10:
+            break
+        var j = 0
+        while true:
+            if j >= i:
+                break
+            j += 1
+            n += 1
+        i += 1
+    return n
+
+function missed(flag: Bool) -> Int:
+    var i = 0
+    while true:
+        if flag and i >= 10:
+            break
+        i += 1
+    return i
+
+function stalled(flag: Bool) -> Int:
+    var i = 0
+    while true:
+        if i >= 10:
+            break
+        if flag:
+            continue
+        i += 1
+    return i
+
+function repeat() -> Int:
+    var i = 0
+    while true:
+        if i >= 10:
+            break
+        i += 1
+        i = 0
+    return i
+
+function negated() -> Int:
+    var i = 0
+    while true:
+        if not (i < 9):
+            break
+        i += 2
+    return i
+
+function shrink() -> Int:
+    var low = 0
+    var high = 20
+    while true:
+        if low >= high:
+            break
+        low += 1
+        high -= 1
+    return low
+
+function unsafe_join(flag: Bool) -> Int:
+    var i = 0
+    while true:
+        var stop = i >= 10
+        if flag:
+            stop = false
+        if stop:
+            break
+        i += 1
+    return i
+""")
+    for name, visits, args, expected_value in (
+        ("countdown", [6], [], 2), ("negated", [6], [], 10), ("shrink", [11], [], 10),
+        ("shift", [5], ["255"], 4), ("nested", [11, 55], [], 45),
+        ("early", [11], ["false"], 10), ("early", [11], ["true"], 0),
+    ):
+        functions = graph(name)
+        assert list(functions[0][2].values()) == visits, functions
+        budget = automatic(name, functions)
+        for mode in ("run", "jit"):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path, name, *args],
+                                          timeout=10)
+            assert int(out) == expected_value, (name, args, out)
+    for name in ("skipped", "stalled", "repeat", "missed", "unsafe_join", "late"):
+        functions = graph(name)
+        assert not functions[0][2], functions
+        # The nested loop precedes the exit test and runs on the final
+        # pass as well. A per-entry estimate is still available.
+        assert list(functions[0][3].values()) == ([6] if name == "late" else []), functions
+        unsupported(name, b"unknown loop visit bound", b"while true")
+
+    path.write_text((examples / "significant_bytes.lsyn").read_text())
+    functions = graph("significant_bytes")
+    assert list(functions[0][2].values()) == [9], functions
+    budget = automatic("significant_bytes", functions)
+    for mode in ("run", "jit"):
+        for value in (0, 1, 255, 256, 65536, 2**64-1):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path,
+                                           "significant_bytes", str(value)], timeout=10)
+            assert int(out) == (value.bit_length()+7)//8
 
     # Correlated updates: the two smallest independent advances can both
     # be zero, even though no real path leaves both endpoints unchanged.

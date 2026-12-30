@@ -624,9 +624,9 @@ inline LoopVisits loop_visits(const Function& f,
         if (!loop) loop=shrinking(h,outer,test,origins);
         return loop;
     };
-    // Short-circuit operands rejoin through Boolean block parameters.
-    // Prove that assuming a comparison false excludes *every* path to
-    // the body, even paths that skipped the comparison altogether.
+    // A continuation condition can occur in the header or in the body
+    // (an early break/return). Its failure must force every path out of
+    // this component before any nested loop can even start.
     auto compound=[&](BlockId h,const Loop* outer,const std::vector<BlockId>& component)
             ->std::optional<Loop> {
         std::vector<BlockId> prefix;
@@ -651,54 +651,77 @@ inline LoopVisits loop_visits(const Function& f,
                 if (source) origins.emplace(p.id,*source);
             }
             prefix.push_back(id);
-            if (std::any_of(block.exit.edges.begin(),block.exit.edges.end(),
-                    [&](const Edge& e){return owner[e.target]!=h;})) break;
         }
-        auto required=[&](Reg comparison) {
+        auto forces_exit=[&](Reg comparison,bool assumed) {
             std::unordered_set<BlockId> reached{h};
-            std::unordered_set<Reg> negative{comparison};
+            std::unordered_map<Reg,bool> known{{comparison,assumed}};
             for (auto id:prefix) {
                 if (!reached.erase(id)) continue;
                 const auto& block=f.blocks[id];
-                for (const auto& inst:block.instructions)
-                    if (inst.op==Op::Constant && inst.result.type.kind==TypeKind::Bool &&
-                        inst.literal->bits.isZero()) negative.insert(inst.result.id);
+                for (const auto& inst:block.instructions) {
+                    if (inst.result.type.kind!=TypeKind::Bool) continue;
+                    if (inst.op==Op::Constant) known.emplace(inst.result.id,!inst.literal->bits.isZero());
+                    if (inst.op==Op::Not && known.contains(inst.operands[0]))
+                        known.emplace(inst.result.id,!known.at(inst.operands[0]));
+                }
                 const auto& exit=block.exit;
                 for (std::size_t k=0;k<exit.edges.size();++k) {
                     const auto& edge=exit.edges[k];
                     if (owner[edge.target]!=h) continue;
-                    if (exit.kind==ExitKind::Branch && k==0 && negative.contains(*exit.value)) continue;
+                    if (exit.kind==ExitKind::Branch && known.contains(*exit.value) &&
+                        known.at(*exit.value)!=(k==0)) continue;
                     if (rank[edge.target]>=rank[id]) return false;
-                    // A join keeps false only if every feasible incoming
-                    // argument is false, including parallel branch edges.
+                    // Keep a fact at a join only if all feasible incoming
+                    // arguments agree, including parallel branch edges.
                     const bool first=reached.insert(edge.target).second;
                     const auto& params=f.blocks[edge.target].parameters;
                     for (std::size_t j=0;j<params.size();++j) {
                         if (params[j].type.kind!=TypeKind::Bool) continue;
-                        const Reg arg=edge.arguments[j];
-                        const bool known=negative.contains(arg) || (k==1 && exit.value==arg);
-                        if (!known) negative.erase(params[j].id);
-                        else if (first) negative.insert(params[j].id);
+                        const Reg arg=edge.arguments[j],dest=params[j].id;
+                        std::optional<bool> fact;
+                        if (exit.kind==ExitKind::Branch && exit.value==arg) fact=k==0;
+                        else if (known.contains(arg)) fact=known.at(arg);
+                        if (!fact || (!first && known.contains(dest) && known.at(dest)!=*fact))
+                            known.erase(dest);
+                        else if (first) known.emplace(dest,*fact);
                     }
                 }
             }
-            // Any pending successor could still enter the body.
             return reached.empty();
         };
-        // Shortlist comparisons on the path taking each true edge. This
-        // skips alternatives in a long OR chain. Only required() can
-        // certify a candidate, and it still examines both branches.
-        BlockId next=h;
-        for (auto id:prefix) {
-            if (id!=next) continue;
-            const auto& block=f.blocks[id];
-            for (const auto& inst:block.instructions) {
-                if (!is_ordering(inst.op) && inst.op!=Op::NotEqual) continue;
-                auto loop=infer(h,outer,inst,origins);
-                if (loop && required(inst.result.id)) return loop;
+        // Shortlist comparisons along the true path of an AND guard and
+        // the false path of an OR exit. Only forces_exit certifies them.
+        for (bool inverted:{false,true}) {
+            BlockId next=h;
+            for (auto id:prefix) {
+                if (id!=next) continue;
+                const auto& block=f.blocks[id];
+                for (const auto& inst:block.instructions) {
+                    if (!is_ordering(inst.op) && inst.op!=Op::NotEqual && inst.op!=Op::Equal) continue;
+                    if (!inverted) {
+                        auto loop=infer(h,outer,inst,origins);
+                        if (loop && forces_exit(inst.result.id,false)) return loop;
+                        continue;
+                    }
+                    // Integer order is total. Only integer induction
+                    // variables can pass infer, including unsigned masks.
+                    auto test=inst;
+                    switch (inst.op) {
+                    case Op::Less: test.op=Op::GreaterEqual; break;
+                    case Op::LessEqual: test.op=Op::Greater; break;
+                    case Op::Greater: test.op=Op::LessEqual; break;
+                    case Op::GreaterEqual: test.op=Op::Less; break;
+                    case Op::Equal: test.op=Op::NotEqual; break;
+                    default: continue;
+                    }
+                    auto loop=infer(h,outer,test,origins);
+                    if (loop && forces_exit(inst.result.id,true)) return loop;
+                }
+                const auto& edges=block.exit.edges;
+                if (edges.empty()) break;
+                next=(inverted?edges.back():edges.front()).target;
+                if (owner[next]!=h) next=(inverted?edges.front():edges.back()).target;
             }
-            if (block.exit.edges.empty()) break;
-            next=block.exit.edges.front().target;
         }
         return {};
     };
@@ -718,18 +741,22 @@ inline LoopVisits loop_visits(const Function& f,
             }
         }
         const auto& exit=f.blocks[h].exit;
-        if (!single || exit.kind!=ExitKind::Branch || owner[exit.edges[0].target]!=h) continue;
+        // A constant true header can lower to a jump when the only
+        // terminating path returns directly from the function.
+        if (!single || std::none_of(exit.edges.begin(),exit.edges.end(),
+                [&](const Edge& e){return owner[e.target]==h;})) continue;
         // Descending DFS finish order is topological before any backedge.
         std::sort(component.begin()+1,component.end(),[&](BlockId a,BlockId b){
             return rank[a]>rank[b];
         });
         const Loop* outer=parent[h] && loops.contains(*parent[h])?&loops.at(*parent[h]):nullptr;
         std::optional<Loop> loop;
-        if (owner[exit.edges[1].target]==h) loop=compound(h,outer,component);
-        else if (defs.contains(*exit.value)) {
+        if (exit.kind==ExitKind::Branch && owner[exit.edges[1].target]!=h &&
+            defs.contains(*exit.value)) {
             const auto& test=*defs.at(*exit.value);
             loop=test.op==Op::IsVariant?range_loop(h,outer,test):infer(h,outer,test,{});
         }
+        if (!loop) loop=compound(h,outer,component);
         if (loop) {
             const U visits=loop->starts+loop->bodies;
             if (parent[h] && !outer) result.per_entry[h]=visits;
