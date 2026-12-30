@@ -2,6 +2,7 @@
 #include "lang/child_process.h"
 #include <functional>
 #include <optional>
+#include <memory>
 #include <span>
 #include <vector>
 #include <string>
@@ -32,6 +33,30 @@ struct Command {
     const void* arguments;
     std::size_t count;
     ArgumentAt argument_at;
+};
+// A single owner drives the child without a worker thread. Closing early
+// cancels the group and reaps its leader. No argument views survive open().
+struct Read {
+    enum class Kind { Pending, Data, Finished, Failed };
+    Kind kind;
+    std::string bytes{};
+    Termination exit{};
+    syntrel_child_status error{SYNTREL_CHILD_OK};
+};
+class Reader {
+    struct State;
+    std::unique_ptr<State> state_;
+public:
+    Reader();
+    ~Reader();
+    Reader(const Reader&)=delete;
+    Reader& operator=(const Reader&)=delete;
+    Capture open(const Command&,std::string input,std::optional<uint32_t> timeout_ms={},
+                 uint64_t max_output_bytes=UINT64_MAX);
+    // A zero wait makes one nonblocking poll. The overall timeout is
+    // independent of this wait and is checked whenever the reader runs.
+    Read next(std::optional<uint32_t> wait_ms={});
+    void close();
 };
 // Internal streaming consumer. Drain stderr without retaining it and
 // deliver stdout synchronously while continuing to feed stdin.

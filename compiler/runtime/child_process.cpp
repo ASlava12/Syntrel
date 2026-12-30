@@ -238,7 +238,8 @@ syntrel_child_status prepare(SpawnActions& actions,SpawnAttributes& attributes,c
 }
 
 syntrel_child_status collect(Fd& source,std::string& stream,const std::string& other,
-                              uint64_t maximum_blob,uint64_t headroom,const OutputSink* sink,bool discard=false) {
+                              uint64_t maximum_blob,uint64_t headroom,const OutputSink* sink,bool discard=false,
+                              uint64_t* remaining=nullptr) {
     char buffer[8192];
     auto got=::read(source.value,buffer,sizeof(buffer));
     if (got<0) return errno==EAGAIN || errno==EWOULDBLOCK || errno==EINTR?
@@ -246,6 +247,10 @@ syntrel_child_status collect(Fd& source,std::string& stream,const std::string& o
     if (!got) {
         source.reset();
         return SYNTREL_CHILD_OK;
+    }
+    if (remaining) {
+        if (static_cast<uint64_t>(got)>*remaining) return SYNTREL_CHILD_OUTPUT_LIMIT;
+        *remaining-=static_cast<uint64_t>(got);
     }
     if (discard) return SYNTREL_CHILD_OK;
     if (sink) {
@@ -278,12 +283,25 @@ bool feed(Fd& destination,std::string_view& input) {
     if (input.empty()) destination.reset();
     return true;
 }
-Capture read_child(Children& children,Pipe& in,std::string_view input,Pipe& out,Pipe& err,Clock::time_point deadline,
-                   uint64_t maximum_blob,uint64_t headroom,const OutputSink* sink) {
+struct Running {
+    Children children;
+    Pipe in,out,err;
+    Clock::time_point deadline{};
+    explicit Running(std::size_t count):children(count) {}
+};
+struct Pull {
+    uint64_t output_left,error_left;
+    Clock::time_point until;
+};
+Capture read_child(Running& job,std::string_view& input,uint64_t maximum_blob,uint64_t headroom,
+                   const OutputSink* sink,Pull* pull=nullptr) {
+    auto& [children,in,out,err,deadline]=job;
+    bool polled=false;
     Capture result{SYNTREL_CHILD_OK};
-    result.statuses.reserve(children.pids.size());
+    if (!pull) result.statuses.reserve(children.pids.size());
     while (true) {
-        auto remaining=deadline-Clock::now();
+        auto now=Clock::now();
+        auto remaining=deadline-now;
         std::array<pollfd,3> pollset{{{out.read.value,POLLIN,0},{err.read.value,POLLIN,0},{in.write.value,POLLOUT,0}}};
         auto wait=std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
         if (in.write.value<0 && out.read.value<0 && err.read.value<0) {
@@ -295,24 +313,33 @@ Capture read_child(Children& children,Pipe& in,std::string_view input,Pipe& out,
         // A child can close its streams before exiting. Check for completion
         // after the last timed sleep, even if it ended at the deadline.
         if (remaining<=Clock::duration::zero()) return {SYNTREL_CHILD_TIMED_OUT};
+        if (pull && pull->until<=now) {
+            if (polled) return result;
+            wait=0;
+        } else if (pull) {
+            wait=std::min<int64_t>(wait,std::chrono::ceil<std::chrono::milliseconds>(pull->until-now).count());
+        }
+        polled=true;
         auto ready=::poll(pollset.data(),pollset.size(),static_cast<int>(std::min<int64_t>(wait,INT32_MAX)));
         if (ready<0 && errno!=EINTR) return {SYNTREL_CHILD_IO_FAILURE};
         if (ready<=0) continue;
         if (pollset[2].revents && !feed(in.write,input)) return {SYNTREL_CHILD_IO_FAILURE};
         if (pollset[0].revents) {
-            auto code=collect(out.read,result.standard_output,result.standard_error,maximum_blob,headroom,sink);
+            auto code=collect(out.read,result.standard_output,result.standard_error,maximum_blob,headroom,sink,
+                              false,pull?&pull->output_left:nullptr);
             if (code!=SYNTREL_CHILD_OK) return {code};
         }
         if (pollset[1].revents) {
-            auto code=collect(err.read,result.standard_error,result.standard_output,maximum_blob,headroom,nullptr,sink!=nullptr);
+            auto code=collect(err.read,result.standard_error,result.standard_output,maximum_blob,headroom,nullptr,
+                              sink || pull,pull?&pull->error_left:nullptr);
             if (code!=SYNTREL_CHILD_OK) return {code};
         }
+        if (pull && !result.standard_output.empty()) return result;
     }
 }
-}
 
-static Capture run_pipeline(std::span<const Command> commands,std::optional<uint32_t> timeout_ms,uint64_t maximum_blob,
-                            uint64_t headroom,std::string_view input,const OutputSink* sink) {
+Capture launch(Running& job,std::span<const Command> commands,std::optional<uint32_t> timeout_ms,
+               uint64_t headroom,std::string_view input) {
     auto stage_error=[](std::size_t index,syntrel_child_status status,uint64_t argument=0) {
         Capture result{status};
         result.stage=index;
@@ -346,8 +373,7 @@ static Capture run_pipeline(std::span<const Command> commands,std::optional<uint
         struct sigaction action{};
         if (::sigaction(SIGCHLD,nullptr,&action)<0) return {SYNTREL_CHILD_IO_FAILURE};
         if (action.sa_handler!=SIG_DFL || (action.sa_flags&SA_NOCLDWAIT)) return {SYNTREL_CHILD_UNAVAILABLE};
-        Children children(commands.size());
-        Pipe in,out,err;
+        auto& [children,in,out,err,deadline]=job;
         if (!input.empty() && !in.open_input()) return {SYNTREL_CHILD_IO_FAILURE};
         if (!out.open() || !err.open()) return {SYNTREL_CHILD_IO_FAILURE};
         std::vector<Pipe> links(commands.size()-1);
@@ -356,7 +382,7 @@ static Capture run_pipeline(std::span<const Command> commands,std::optional<uint
 #else
         auto environment=environ;
 #endif
-        const auto deadline=timeout_ms?Clock::now()+std::chrono::milliseconds(*timeout_ms):Clock::time_point::max();
+        deadline=timeout_ms?Clock::now()+std::chrono::milliseconds(*timeout_ms):Clock::time_point::max();
         for (std::size_t i=0;i<commands.size();++i) {
             auto& source=i?links[i-1]:in;
             auto& destination=i<links.size()?links[i]:out;
@@ -394,13 +420,76 @@ static Capture run_pipeline(std::span<const Command> commands,std::optional<uint
             destination.write.reset();
         }
         err.write.reset();
-        return read_child(children,in,input,out,err,deadline,maximum_blob,headroom,sink);
+        return {SYNTREL_CHILD_OK};
     } catch (const std::bad_alloc&) {return {SYNTREL_CHILD_MEMORY};}
       catch (const std::length_error&) {return {SYNTREL_CHILD_MEMORY};}
 }
+}
+
+static Capture run_pipeline(std::span<const Command> commands,std::optional<uint32_t> timeout_ms,uint64_t maximum_blob,
+                            uint64_t headroom,std::string_view input,const OutputSink* sink) {
+    try {
+        Running job(commands.size());
+        auto started=launch(job,commands,timeout_ms,headroom,input);
+        if (started.status!=SYNTREL_CHILD_OK) return started;
+        return read_child(job,input,maximum_blob,headroom,sink);
+    } catch (const std::bad_alloc&) {return {SYNTREL_CHILD_MEMORY};}
+      catch (const std::length_error&) {return {SYNTREL_CHILD_MEMORY};}
+}
+
+struct Reader::State {
+    Running job{1};
+    std::string storage;
+    std::string_view input;
+    Pull pull;
+    State(std::string bytes,uint64_t limit):storage(std::move(bytes)),input(storage),pull{limit,limit,{}} {}
+};
+
+Capture Reader::open(const Command& command,std::string input,std::optional<uint32_t> timeout_ms,uint64_t limit) {
+    if (state_) return {SYNTREL_CHILD_IO_FAILURE};
+    try {
+        auto state=std::make_unique<State>(std::move(input),limit);
+        auto result=launch(state->job,{&command,1},timeout_ms,UINT64_MAX,state->input);
+        if (result.status==SYNTREL_CHILD_OK) state_=std::move(state);
+        return result;
+    } catch (const std::bad_alloc&) {return {SYNTREL_CHILD_MEMORY};}
+}
+
+Read Reader::next(std::optional<uint32_t> wait_ms) {
+    if (!state_) return {Read::Kind::Failed,{},{},SYNTREL_CHILD_UNAVAILABLE};
+    auto& s=*state_;
+    s.pull.until=wait_ms?Clock::now()+std::chrono::milliseconds(*wait_ms):Clock::time_point::max();
+    try {
+        auto result=read_child(s.job,s.input,UINT64_MAX,UINT64_MAX,nullptr,&s.pull);
+        if (s.input.empty() && !s.storage.empty()) {
+            s.input={};
+            std::string{}.swap(s.storage);
+        }
+        if (result.status!=SYNTREL_CHILD_OK) {
+            close();
+            return {Read::Kind::Failed,{},{},result.status};
+        }
+        if (!result.statuses.empty()) {
+            close();
+            return {Read::Kind::Finished,{},result.statuses.front()};
+        }
+        if (result.standard_output.empty()) return {Read::Kind::Pending};
+        return {Read::Kind::Data,std::move(result.standard_output)};
+    } catch (const std::bad_alloc&) {
+        close();
+        return {Read::Kind::Failed,{},{},SYNTREL_CHILD_MEMORY};
+    }
+}
 #else
+struct Reader::State {};
+Capture Reader::open(const Command&,std::string,std::optional<uint32_t>,uint64_t) {return {};}
+Read Reader::next(std::optional<uint32_t>) {return {Read::Kind::Failed,{},{},SYNTREL_CHILD_UNAVAILABLE};}
 static Capture run_pipeline(std::span<const Command>,std::optional<uint32_t>,uint64_t,uint64_t,std::string_view,const OutputSink*) {return {};}
 #endif
+
+Reader::Reader()=default;
+Reader::~Reader()=default;
+void Reader::close() {state_.reset();}
 
 Capture pipeline(std::span<const Command> commands,std::optional<uint32_t> timeout_ms,uint64_t maximum_blob,
                  uint64_t headroom,std::string_view input) {
