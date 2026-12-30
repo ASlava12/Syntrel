@@ -136,6 +136,9 @@ struct CodeContext {
         throw Diagnostic("E_REPL_STATE","missing module for function value");
     }
 };
+bool library_site(const Span& span) {
+    return span.file.starts_with("<std.") || span.file==detail::iteration_file;
+}
 struct Frame {
     const Function* function;
     BlockId block{};
@@ -145,6 +148,7 @@ struct Frame {
     Charge retained{};
     std::uint32_t slot{};
     std::size_t release_index{};
+    const Span* cost_caller{}; // points into immutable MIR, independent of stack growth
     Charge root_loans{}; // host-owned inputs kept alive through root return
 };
 Charge charge(const Value& value) {
@@ -171,6 +175,10 @@ struct Budget {
     Charge limit,used{};
     ExecutionMetrics* metrics;
     DataCosts* costs;
+    const Span* cost_caller{};
+    void record(const Span& at,std::string_view operation,std::string_view mode,std::size_t bytes) {
+        costs->record(at,operation,mode,bytes,cost_caller);
+    }
     void verify_bits(const Value& v,const Span& span) const {
         auto r=v.resources();
         if (r.max_list>list_elements) throw Diagnostic("E_LIMIT","List exceeds element budget",span);
@@ -202,7 +210,7 @@ struct Budget {
             }
             remaining-=n;
         }
-        if (costs) costs->record(inst.span,list_operation(inst.op),mode,list_work-remaining);
+        if (costs) record(inst.span,list_operation(inst.op),mode,list_work-remaining);
         if (metrics) metrics->list_work_bytes+=list_work-remaining;
         list_work=remaining;
     }
@@ -272,6 +280,8 @@ Frame make_frame(const Function& f,std::span<const Value* const> args,std::optio
     if (args.size()!=f.parameters.size()) throw Diagnostic("E_ARGUMENT","wrong argument count for "+f.name,f.span);
     Frame frame{&f,0,0,{},dest,{}};
     if (caller) frame.slot=caller->slot;
+    if (budget.costs && caller && call)
+        frame.cost_caller=library_site(call->span)?caller->cost_caller:&call->span;
     const auto offset=call?call_argument_offset(call->op):0u;
     std::vector<bool> transferred;
     if (call && !call->transferred.empty()) {
@@ -485,6 +495,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     stack.push_back(make_frame(target,actual,inst.result.id,budget,&frame,&inst));
                     stack.back().slot=slot;
                 }
+                if (costs) budget.cost_caller=stack.back().cost_caller;
             } else if (inst.op==Op::TryConvert) {
                 const auto& target=inst.result.type.type_arguments[0];
                 const auto& base=target.is_distinct()?target.elements[0]:target;
@@ -1027,7 +1038,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     auto spent=propagated?(limits.list_work_bytes==SIZE_MAX?0:job.limits.list_work_bytes)
                                          :job.metrics.list_work_bytes;
                     budget.list_work-=std::min(budget.list_work,spent);
-                    if (costs && spent) costs->record(inst.span,"task group","worker budget",spent);
+                    if (costs && spent) budget.record(inst.span,"task group","worker budget",spent);
                     if (metrics) metrics->list_work_bytes+=spent;
                     if (propagated) continue;
                     if (job.failure) std::rethrow_exception(job.failure);
@@ -1275,7 +1286,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     } catch (const std::bad_alloc&) {
                         throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
                     }
-                    if (costs) costs->record(inst.span,inst.result.type.is_text()?"Text join":"Bytes join","output",output.size());
+                    if (costs) budget.record(inst.span,inst.result.type.is_text()?"Text join":"Bytes join","output",output.size());
                     bind(frame,inst.result.id,Value::blob(inst.result.type,std::move(output)),budget,inst.span);
                     break;
                 }
@@ -1284,7 +1295,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     if (a.data.size()>budget.blob_bytes || b.data.size()>budget.blob_bytes-a.data.size())
                         throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
                     budget.ensure({0,std::max<std::size_t>(1,a.data.size()+b.data.size())},budget.used,inst.span);
-                    if (costs) costs->record(inst.span,a.type.is_text()?"Text concat":"Bytes concat","output",a.data.size()+b.data.size());
+                    if (costs) budget.record(inst.span,a.type.is_text()?"Text concat":"Bytes concat","output",a.data.size()+b.data.size());
                     bind(frame,inst.result.id,Value::blob(a.type,a.data.bytes()+b.data.bytes()),budget,inst.span);break;
                 }
                 case Op::Index: case Op::GetIndex: {
@@ -1320,7 +1331,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         budget.ensure({0,std::max<std::size_t>(1,size)},budget.used,inst.span);
                         std::string data;data.reserve(size);
                         sequence::walk(a.data,unicode,p,[&](auto piece){data.append(piece);});
-                        if (costs) costs->record(inst.span,a.type.is_text()?"Text slice":"Bytes slice","output",size);
+                        if (costs) budget.record(inst.span,a.type.is_text()?"Text slice":"Bytes slice","output",size);
                         auto value=Value::blob(a.type,std::move(data));
                         if (inst.op==Op::TrySlice) value=Value::variant(inst.result.type,0,{std::move(value)});
                         bind(frame,inst.result.id,std::move(value),budget,inst.span);
@@ -1765,6 +1776,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 if (unused) {unused->steps=limits.steps;unused->file_io_bytes=file_remaining;}
                 return std::move(value.value);
             }
+            if (costs) budget.cost_caller=stack.back().cost_caller;
             value.local_list=false;
             bind_register(stack.back(),*destination,std::move(value),budget,exit.span);
         } else {
@@ -1839,7 +1851,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 related.insert(related.end(),uses.begin(),uses.end());
             }
         }
-        if (!core && !limits.trace_calls) {
+        if (!core && !limits.trace_calls && !library_site(primary)) {
             if (related.size()!=failure.related.size())
                 throw Diagnostic(failure.code,failure.what(),std::move(primary),std::move(related));
             throw;
@@ -1857,8 +1869,13 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             if (core) {
                 primary=call.span;
                 core=false;
-                if (!limits.trace_calls) break;
+                if (!limits.trace_calls && !library_site(primary)) break;
                 continue;
+            }
+            if (!limits.trace_calls) {
+                if (library_site(call.span) || call.span.file.empty()) continue;
+                related.push_back({"called from",call.span});
+                break;
             }
             if (it==stack.rbegin() && primary==call.span) continue;
             if (frames==detail::CallTrace::limit) {
@@ -1874,8 +1891,12 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     }
     throw Diagnostic("E_INTERNAL","interpreter stack unexpectedly empty");
 }
-void DataCosts::record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes) {
-    auto& row=sites[{span.file,span.begin,span.end,std::string(operation),std::string(mode)}];
+void DataCosts::record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,
+                       const Span* caller) {
+    const bool internal=caller && library_site(span) && !caller->file.empty();
+    const auto& at=internal?*caller:span;
+    auto& row=sites[{at.file,at.begin,at.end,std::string(operation),std::string(mode),
+                     internal?span.file:std::string{},internal?span.begin:0,internal?span.end:0}];
     if (row.calls!=SIZE_MAX) ++row.calls;
     row.bytes+=std::min(bytes,SIZE_MAX-row.bytes);
     row.largest=std::max(row.largest,bytes);

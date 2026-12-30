@@ -139,3 +139,54 @@ change(12)
     for report in (run("check", "--data-cost", source)[1],
                    run("start", "--list-work-bytes", "152", source, error="E_LIMIT")[1]):
         assert report.count("assert before.length() == 2") == 1 and "save length()" in report, report
+
+    calls = lesson.with_name("data_cost_calls.lsyn")
+    assert run("start", calls) == ("", "")
+    report = run("start", "--data-cost", calls)[1]
+    assert "list work: 624" in report and report.count("inside: <std.list>") == 4, report
+    for charge, pos in (("480 bytes | calls 12", "4:13"), ("80 bytes | calls 2", "3:13")):
+        row = report.split("append (reuse) | " + charge)[1].split("inside:")[0]
+        assert "data_cost_calls.lsyn:" + pos in row, report
+    err = run("start", "--list-work-bytes", "224", calls, error="E_LIMIT")[1]
+    assert "here: <std.list>" in err and "data_cost_calls.lsyn:4:13" in err and "val small" not in err, err
+    partial = run("start", "--data-cost", "--list-work-bytes", "224", calls, error="E_LIMIT")[1]
+    assert partial.count("append (reuse) | 80 bytes | calls 2") == 2 and "list work: 224" in partial, partial
+
+    source.write_text("""from std import list
+
+function count(n: Int) -> UInt[64]:
+    val inner = list.collect(range(0, n))
+    return inner.length()
+
+val outer = list.map([2, 3], count)
+assert outer[0] == 2 and outer[1] == 3
+""")
+    report = run("start", "--data-cost", source)[1]
+    for charge, line in ((200, "val inner"), (80, "val outer")):
+        row = report.split(f"append (reuse) | {charge} bytes")[1].split("inside:")[0]
+        assert line in row, report
+
+    source.write_text("""from std import text
+
+val first = text.join(["a", "b"], "-")
+val second = text.join(["я", "bb"], ".")
+assert first == "a-b" and second == "я.bb"
+""")
+    report = run("start", "--data-cost", source)[1]
+    assert report.count("inside: <std.text>") == 2, report
+    for size, line in ((5, "val second"), (3, "val first")):
+        row = report.split(f"Text join (output) | {size} bytes")[1].split("inside:")[0]
+        assert line in row, report
+
+    # rolling_min delegates to rolling_best_with, which updates two different arrays.
+    source.write_text("""from std import list
+
+val window = list.rolling_min(range(0, 7), 3)
+assert window.length() == 5
+""")
+    report = run("start", "--data-cost", source)[1]
+    assert report.count("index update (reuse)") == 2 and "at: <std." not in report, report
+    err = run("start", "--list-work-bytes", "256", source, error="E_LIMIT")[1]
+    assert err.count("called from:") == 1 and "val window" in err, err
+    trace = run("start", "--trace", "--list-work-bytes", "256", source, error="E_LIMIT")[1]
+    assert "rolling_best_with" in trace and trace.count("val window") == 1, trace

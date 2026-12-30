@@ -200,13 +200,17 @@ void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,cons
     std::stable_sort(rows.begin(),rows.end(),[](auto a,auto b){return a->second.bytes>b->second.bytes;});
     if (rows.size()>10) std::cerr<<"  showing 10 of "<<rows.size()<<" sites\n";
     for (std::size_t i=0;i<std::min<std::size_t>(10,rows.size());++i) {
-        const auto& [file,begin,end,operation,mode]=rows[i]->first;
+        const auto& [file,begin,end,operation,mode,lib,first,last]=rows[i]->first;
         const auto& row=rows[i]->second;
         std::cerr<<"  "<<operation<<" ("<<mode<<") | "<<row.bytes<<" bytes | calls "<<row.calls
                  <<" | max "<<row.largest<<"\n";
-        auto source=project.sources().find(file);
-        if (source==project.sources().end()) location({file,begin,end},{},{},"at");
-        else location({file,begin,end},source->first,source->second,"at");
+        auto show=[&](const Span& span,std::string_view label) {
+            auto source=project.sources().find(span.file);
+            if (source==project.sources().end()) location(span,{},{},label);
+            else location(span,source->first,source->second,label);
+        };
+        show({file,begin,end},"at");
+        if (!lib.empty()) show({lib,first,last},"inside");
     }
 }
 void project_diagnostic(const Diagnostic& error,const SourceProject& project) {

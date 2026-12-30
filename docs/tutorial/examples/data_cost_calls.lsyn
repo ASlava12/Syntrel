@@ -1,0 +1,5 @@
+from std import list
+
+val small = list.collect(range(0, 2))
+val large = list.collect(range(0, 12))
+assert small.length() == 2 and large.length() == 12

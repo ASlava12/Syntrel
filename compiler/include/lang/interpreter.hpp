@@ -22,12 +22,15 @@ struct ExecutionMetrics {
 
 // Only populated on request. Keys are source ranges, not runtime values.
 struct DataCosts {
-    using Site=std::tuple<std::string,std::uint64_t,std::uint64_t,std::string,std::string>;
+    // Group by caller first, then by the precise operation inside the library.
+    using Site=std::tuple<std::string,std::uint64_t,std::uint64_t,std::string,std::string,
+                          std::string,std::uint64_t,std::uint64_t>;
     struct Row {
         std::size_t calls{},bytes{},largest{};
     };
     std::map<Site,Row> sites;
-    void record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes);
+    void record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,
+                const Span* caller=nullptr);
 };
 
 enum class FileAccess {Unavailable,Local,LocalWithStdin};
