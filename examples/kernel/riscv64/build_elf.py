@@ -21,7 +21,6 @@ KERNEL = {
     "tasks": ("schedule", "report", "completion", "console"),
     "memory": ("descriptors", "write_source"),
     "loader": ("validate", "retire"),
-    "stacks": ("stacks",),
     "trap": ("fault",),
 }
 

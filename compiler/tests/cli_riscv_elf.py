@@ -149,8 +149,7 @@ with tempfile.TemporaryDirectory() as work:
     # accidentally pass simply because QEMU started with empty RAM.
     dirty = (src / "elf.S").read_text().replace("load_programs:", """load_programs:
     la t0, program_pool
-    li t1, 98304
-    add t1, t1, t0
+    la t1, program_limit
     li t2, -1
 dirty_next:
     sd t2, 0(t0)
@@ -234,16 +233,10 @@ done:
     la t0, program_limit
     bne t2, t0, fail
 peer_live:
-    la a0, tables_base
-    li a1, 12288
-    mul t0, s0, a1
-    add a0, a0, t0
-    call check_clean
     la a0, task_bounds
     slli t1, s0, 4
     add a0, a0, t1
-    ld a0, 0(a0)
-    li a1, 65536
+    li a1, 16
     call check_clean
     la a0, trap_stack_top
     addi a0, a0, -272
@@ -363,7 +356,9 @@ clean:
     # really belongs to this task even as the peer uses the adjacent pages.
     build_elf.build(out, src / "sum.lsyn", src / "squares.lsyn", sys.argv[1], results=True)
     def large_image(pages):
-        source = start.replace("_user:", f"""    .zero {(pages - 18) * 4096}
+        text_extra = min(15, pages - 18)
+        data_extra = pages - 18 - text_extra
+        source = start.replace("_user:", f"""    .zero {text_extra * 4096}
 _user:
     li s1, 0x8012ffff
     lbu t0, 0(s1)
@@ -374,12 +369,13 @@ _user:
     bne t0, t1, invalid_tail
     li a7, 1
 """).replace("    unimp", "invalid_tail:\n    unimp")
+        source += f'\n.section .rodata,"a"\n.zero {data_extra * 4096}\n.section .bss,"aw",@nobits\n'
         image = variant("large", source + "\n    .zero 65520\n")
         lengths = [struct.unpack_from("<Q", image, pos)[0] for pos in (104, 160, 216)]
         assert sum((size + 4095) // 4096 for size in lengths) == pages, lengths
         return image
 
-    large, full, oversize = [large_image(n) for n in (21, 24, 25)]
+    large, full, oversize = [large_image(n) for n in (21, 43, 44)]
     # Exactly 21 + 3 pages, in either direction, with real timer switches.
     queued(large, two)
     boot((total, squares))
@@ -408,12 +404,27 @@ _user:
     report_images(two, full)
     boot((total, 0), markers=(b"QS",), records=[
         (0, b"E", squares), (0, b"E", total)], solo=(1, 2))
-    # Temporary pressure must not consume the queue entry. The 24-page
+    # Temporary pressure must not consume the queue entry. The 43-page
     # successor runs once after the peer exits, then returns all pages.
     report_images(one, two, full, identity)
     boot((total, 4), markers=(b"SQS",), records=[
         (0, b"E", total), (1, b"E", squares), (1, b"E", total), (1, b"E", 4)],
         solo=(3, 4))
+    # Refill the suspended context as well as the live trap frame.
+    report_images(full, two, identity)
+    boot((squares, 3), markers=(b"SQ",), records=[
+        (0, b"E", total), (0, b"E", squares), (1, b"E", 3)], solo=(1,))
+    report_images(one, two, full, identity, one)
+    boot((total, 4), markers=(b"SQSS",), records=[
+        (0, b"E", total), (1, b"E", squares), (1, b"E", total),
+        (1, b"E", 4), (0, b"E", total)], solo=(3,))
+    report_images(full, two, full, identity, one)
+    boot((4, total), markers=(b"SQSS",), records=[
+        (0, b"E", total), (0, b"E", squares), (0, b"E", total),
+        (0, b"E", 4), (1, b"E", total)], solo=(1, 2, 3))
+    report_images(full, two, one[:32], identity)
+    boot((squares, 4), 10, (b"SQ",), records=[
+        (0, b"E", total), (0, b"E", squares), (1, b"R", 13), (1, b"E", 4)], solo=(1,))
     # Permanent exhaustion is reported separately from malformed ELF.
     report_images(one, two, oversize, identity)
     boot((4, squares), 9, records=[

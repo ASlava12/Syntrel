@@ -10,8 +10,9 @@ function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UIn
     if plan[0] == 0:
         return (0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     val immutable = frames.page_count(plan[2]) + frames.page_count(plan[4])
-    val pages = immutable + frames.page_count(plan[7])
-    if pages > 24:
+    # Reserve one extent for the image, its stack and all three Sv39 levels.
+    val pages = immutable + frames.page_count(plan[7]) + 16 + 3
+    if pages > 62:
         return (0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     val base = frames.place(low, high, pages, slot == 1).value_or(0)
     if base == 0:

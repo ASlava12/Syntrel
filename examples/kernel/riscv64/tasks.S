@@ -2,20 +2,39 @@
 .set MULTITASK, 1
 .include "start.S"
 
+    .ifndef ELF_TASKS
 .section .task_pool,"aw",@nobits
 .balign 4096
 pool_base:
     .zero 33 * 4096
 pool_limit:
+    .endif
 
 # Both tasks use the same virtual stack and unmapped adjacent pages.
 .equ USER_BOTTOM, 0x801e0000
 .equ USER_TOP, 0x801f0000
+    .ifndef ELF_TASKS
 .section .tables,"aw",@nobits
 .balign 4096
 tables_base:
     .zero 6 * 4096
 tables_end:
+    .endif
+
+# In the ELF layout the root immediately follows the physical stack.
+.macro root_address dst, slot, tmp
+    .ifdef ELF_TASKS
+    la \dst, task_bounds
+    slli \tmp, \slot, 4
+    add \dst, \dst, \tmp
+    ld \dst, 8(\dst)
+    .else
+    la \dst, tables_base
+    li \tmp, 12288
+    mul \tmp, \tmp, \slot
+    add \dst, \dst, \tmp
+    .endif
+.endm
 
 .section .bss
 .balign 16
@@ -39,6 +58,9 @@ failed_slots:
 .option push
 .option norelax
 tasks_start:
+    .ifdef ELF_TASKS
+    call load_programs
+    .else
     # Run the allocator on the bootstrap stack before enabling interrupts.
     addi sp, sp, -32
     la t0, pool_base
@@ -81,9 +103,6 @@ tasks_start:
     bne t5, t6, allocation_failed
     addi sp, sp, 32
 
-    .ifdef ELF_TASKS
-    call load_programs
-    .endif
     # Build immutable Sv39 tables on the bootstrap stack before the first mret.
     la t0, tables_base
     la t1, tables_end
@@ -91,6 +110,7 @@ clear_tables:
     sd zero, 0(t0)
     addi t0, t0, 8
     bltu t0, t1, clear_tables
+    .endif
     li s0, 0
     call build_root
     .ifdef ELF_TASKS
@@ -106,10 +126,7 @@ clear_tables:
 build_root:
     addi sp, sp, -96
     sd ra, 88(sp)
-    la s1, tables_base
-    li t0, 12288
-    mul t0, t0, s0
-    add s1, s1, t0
+    root_address s1, s0, t0
     sd s1, 0(sp)
     .ifdef ELF_TASKS
     la s2, programs
@@ -370,9 +387,7 @@ no_rw:
     la a1, state
     ld a1, 0(a1)
     li a2, 12288
-    mul a3, a1, a2
-    la a4, tables_base
-    add a4, a4, a3
+    root_address a4, a1, a3
     add a5, a4, a2
     srli a4, a4, 2
     srli a5, a5, 2
@@ -462,10 +477,7 @@ user_write:
     sd a1, 24(sp)
     # Untrusted addresses only select bounded slots in the trusted leaf.
     # A request of at most 64 bytes spans at most two pages.
-    li t2, 12288
-    mul t2, t2, t1
-    la t3, tables_base
-    add t2, t2, t3
+    root_address t2, t1, t3
     # Check both parent entries without following a pointer from memory.
     ld t3, 16(t2)
     li t4, 4096

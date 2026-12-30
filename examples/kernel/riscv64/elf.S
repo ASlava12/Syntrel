@@ -35,7 +35,7 @@ process_records:
 .section .program_pool,"aw",@nobits
 .balign 4096
 program_pool:
-    .zero 24 * 4096
+    .zero 62 * 4096
 program_limit:
 
 .section .text.start,"ax"
@@ -44,15 +44,6 @@ program_limit:
 load_programs:
     addi sp, sp, -384
     sd ra, 376(sp)
-    # Give the first occupants the same clean stacks as their successors.
-    la t0, task_bounds
-    ld a0, 0(t0)
-    li a1, 65536
-    call scrub
-    la t0, task_bounds
-    ld a0, 16(t0)
-    li a1, 65536
-    call scrub
     la t0, free_bounds
     la t1, program_pool
     sd t1, 0(t0)
@@ -148,6 +139,10 @@ copy_header:
 check_low:
     bne s3, t1, allocation_failed
 copy_image:
+    # s9 is the exclusive segment limit, s8 includes stack and page tables.
+    li t1, 19 * 4096
+    sub s9, s8, t1
+    bleu s9, s3, allocation_failed
     sd t0, 0(s2)
     sd s3, 8(s2)
     mv a0, s3
@@ -176,7 +171,16 @@ copy_image:
     call copy_segment
     sd a0, 48(s2)
 loaded:
-    bne a0, s8, allocation_failed
+    bne a0, s9, allocation_failed
+    li a1, 19 * 4096
+    call scrub
+    la t0, task_bounds
+    slli t1, s0, 4
+    add t0, t0, t1
+    sd s9, 0(t0)
+    li t1, 65536
+    add t1, t1, s9
+    sd t1, 8(t0)
     la t0, free_bounds
     bnez s0, commit_high
     sd s8, 0(t0)
@@ -205,7 +209,7 @@ boot_rejected:
 # Only kernel-selected physical destinations are used. Pad the last page
 # with zeroes, and leave all unused pages outside both PMP and Sv39.
 copy_segment:
-    sub t0, s8, a0
+    sub t0, s9, a0
     bgtu a3, t0, allocation_failed
     bgtu a2, a3, allocation_failed
     add a3, a0, a3              # memory end, including BSS
@@ -296,17 +300,6 @@ retire_program:
     add t0, t0, t1
     sd zero, 0(t0)
 
-    la a0, task_bounds
-    slli t0, s0, 4
-    add a0, a0, t0
-    ld a0, 0(a0)
-    li a1, 65536
-    call scrub
-    la a0, tables_base
-    li a1, 12288
-    mul t0, s0, a1
-    add a0, a0, t0
-    call scrub
     la s2, programs
     slli t0, s0, 6
     add s2, s2, t0
@@ -324,8 +317,21 @@ check_extent:
     bnez t1, check_end
     ld t1, 32(s2)
 check_end:
-    bne t1, s8, allocation_failed
+    la t0, task_bounds
+    slli t2, s0, 4
+    add t0, t0, t2
+    ld t2, 0(t0)
+    bne t1, t2, allocation_failed
+    li t3, 65536
+    add t2, t2, t3
+    ld t3, 8(t0)
+    bne t2, t3, allocation_failed
+    li t3, 12288
+    add t2, t2, t3
+    bne t2, s8, allocation_failed
     bgeu s3, s8, allocation_failed
+    sd zero, 0(t0)
+    sd zero, 8(t0)
     mv a0, s3
     sub a1, s8, s3
     call scrub
@@ -407,21 +413,52 @@ publish_image:
     call build_root
     addi t0, s6, 2
     sd t0, 0(s7)
+    # Only the current slot uses the live trap frame. An idle peer needs
+    # an independent saved frame, including x2 instead of mscratch.
+    la t0, state
+    ld t0, 0(t0)
+    bne s0, t0, publish_peer
     la t0, trap_stack_top
     addi t0, t0, -272
+    li t1, USER_TOP
+    csrw mscratch, t1
+    j set_entry
+publish_peer:
+    la a0, other_context
+    li a1, 272
+    call scrub
+    la t0, other_context
+    li t1, USER_TOP
+    sd t1, 16(t0)
+set_entry:
     ld t1, 0(s2)
     sd t1, 256(t0)
     sd s0, 64(t0)
     li t1, 128
     sd t1, 264(t0)
-    li t1, USER_TOP
-    csrw mscratch, t1
     la t0, state
     ld t1, 8(t0)
     li t2, 1
     sll t2, t2, s0
     or t1, t1, t2
     sd t1, 8(t0)
+    # After pressure subsides there may be two empty slots to refill.
+    li t2, 3
+    beq t1, t2, slot_idle
+    la t0, queue_count
+    ld t0, 0(t0)
+    bgeu s6, t0, slot_idle
+    xori s0, s0, 1
+    la s7, active_processes
+    slli t0, s0, 4
+    add s7, s7, t0
+    ld t0, 0(s7)
+    bnez t0, timer_failed
+    la s2, programs
+    slli t0, s0, 6
+    add s2, s2, t0
+    addi s6, s6, 1
+    j next_image
 slot_idle:
     la t0, state
     ld t1, 8(t0)
