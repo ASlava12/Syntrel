@@ -9218,6 +9218,13 @@ private:
             out.type=Type::natural(64);
             return out;
         }
+        if (input.kind==ExprKind::VirtUserBatch) {
+            arity(1);
+            out.type=Type::natural(64);
+            out.args.push_back(expr(input.args[0],nesting+1,&out.type));
+            expect(out.args.front().type,out.type,out.args.front().span);
+            return out;
+        }
         if (input.kind==ExprKind::VirtUserWrite) {
             arity(2);
             for (auto type:{Type::array(Type::natural(8),64),Type::natural(64)}) {

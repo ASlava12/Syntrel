@@ -1166,3 +1166,70 @@ peer_read:
     for payload in (b"", b"\x00", b"ABCD", b"\xff\x00\x80\x01", b"123456"):
         expected = (len(payload[:4]) << 32) | int.from_bytes(payload[:4], "big")
         smp_boot(2, [(0, b"E", 0), (1, b"E", 0), (None, b"E", expected)], serial=payload)
+
+    # Invalid requests consume nothing. A one-byte batch has zero padding,
+    # even with all other user registers left uncontrolled by the caller.
+    raw = variant("batch", start.replace("_user:", """_user:
+    li a7, 5
+    li a0, 0
+    ecall
+    bnez a0, 1f
+    li a0, 8
+    ecall
+    bnez a0, 1f
+    li a0, -1
+    ecall
+    bnez a0, 1f
+    li a0, 1
+    ecall
+    mv a1, a0
+    li a0, 0
+    li a7, 1
+    ecall
+1:  unimp"""))
+    smp_images(2, raw, raw)
+    smp_boot(2, [(0, b"E", (1 << 56) | 255), (1, b"E", 0)], serial=b"\xff")
+    smp_images(2, raw, raw, reader=None)
+    smp_boot(2, [(0, b"E", 0), (1, b"E", 0)], serial=b"A")
+
+    # Supply a deterministic always-ready device. Each request restarts
+    # at byte zero. A 10-slot ring must issue exactly two calls (7 + 3).
+    driver = out / "ready.lsyn"
+    impl = (src / "tasks.lsyn").read_text()
+    read = "        match riscv_virt.try_read_byte():"
+    pos = impl.rindex(read)
+    driver.write_text(impl[:pos] + impl[pos:].replace(read, """        val data = Array::[UInt[8], 7](0, 255, 128, 1, 2, 3, 254)
+        match data.get(count):""", 1))
+    subprocess.run([sys.argv[1], "emit-object", driver, "console_input", out / "console_input.o",
+                    "riscv64-virt", "--stack-guard", "--export", "console_input"], check=True)
+    buffered.write_text("""from std import ring, riscv_virt
+
+function program() -> UInt[64]:
+    effects [io]
+    var buffer = ring.queue(array.fill(0 as UInt[8], 10))
+    if riscv_virt.user_fill(inout buffer) != 10 or riscv_virt.user_fill(inout buffer) != 0:
+        return 0
+    val expected = Array::[UInt[8], 10](0, 255, 128, 1, 2, 3, 254, 0, 255, 128)
+    var i: UInt[64] = 0
+    while i < 10:
+        if buffer.pop() != Some(expected[i]):
+            return 0
+        i += 1
+    return i
+""")
+    subprocess.run([sys.argv[1], "emit-object", buffered, "program", out / "batch.o",
+                    "riscv64-virt", "--stack-guard", "--export", "program"], check=True)
+    packed = variant("packed", start, "batch.o")
+    smp_images(2, packed, identity)
+    counted = gate.replace("    call user_read", """    li t1, 5
+    bne a7, t1, corrupt
+    la t1, batches
+    li t2, 1
+    amoadd.d zero, t2, (t1)
+    call user_read""").replace("drained:", """drained:
+    la t1, batches
+    ld t1, 0(t1)
+    li t2, 2
+    bne t1, t2, corrupt""")
+    link_probe(counted + "\n.section .bss\n.balign 8\nbatches: .zero 8\n")
+    smp_boot(2, [(0, b"E", 10), (1, b"E", 2)])

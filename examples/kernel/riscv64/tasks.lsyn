@@ -78,15 +78,29 @@ function console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
 
 # Zero disables input. A PID identifies one submission even after its
 # slot or hart has been reused. Reject before touching the UART.
-function console_input(pid: UInt[64], reader: UInt[64]) -> UInt[64]:
+function console_input(pid: UInt[64], reader: UInt[64], syscall: UInt[64], limit: UInt[64]) -> UInt[64]:
     effects [io]
-    if reader == 0 or pid != reader:
+    val allowed = reader != 0 and pid == reader
+    if syscall == 4:
+        if allowed:
+            match riscv_virt.try_read_byte():
+                case Some(value):
+                    return value as UInt[64]
+                case None:
+                    pass
         return 256
-    match riscv_virt.try_read_byte():
-        case Some(value):
-            return value as UInt[64]
-        case None:
-            return 256
+    if syscall != 5 or not allowed or limit == 0 or limit > 7:
+        return 0
+    var count: UInt[64] = 0
+    var payload: UInt[64] = 0
+    while count < limit:
+        match riscv_virt.try_read_byte():
+            case Some(value):
+                payload = payload | ((value as UInt[64]) << (count * 8))
+                count += 1
+            case None:
+                break
+    return (count << 56) | payload
 
 enum Uart:
     Device

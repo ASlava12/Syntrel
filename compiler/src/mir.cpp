@@ -1452,6 +1452,11 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         arity(0);
         expect(inst.result.type,Type::natural(64),s);
         break;
+    case Op::VirtUserBatch:
+        arity(1);
+        expect(args[0],Type::natural(64),s);
+        expect(inst.result.type,Type::natural(64),s);
+        break;
     case Op::VirtUserWrite:
         arity(2);
         expect(args[0],Type::array(Type::natural(8),64),s);

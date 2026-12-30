@@ -121,14 +121,32 @@ public function clear_ipi() -> Unit:
     effects [io]
     return clear_msip()
 
+# ecall 5 returns count in the high byte and the oldest byte in bits 0..7.
+function read_batch(limit: UInt[64]) -> UInt[64]:
+    effects [io]
+    return batch_ecall(limit)
+
 # U-mode. Stop before issuing a read when the queue has no room.
 public function user_fill[Storage](inout buffer: ring.Queue[UInt[8], Storage]) -> UInt[64]:
     effects [io, mutate]
     val before = buffer.length()
     while not buffer.full():
-        match user_try_read_byte():
-            case Some(value):
-                ignore buffer.push(value)
-            case None:
-                break
+        var limit = buffer.capacity() - buffer.length()
+        if limit > 7:
+            limit = 7
+        var batch = read_batch(limit)
+        val count = batch >> 56
+        if count > limit:
+            break
+        var remaining = count
+        while remaining > 0:
+            match (batch & 255).try_as::[UInt[8]]():
+                case Ok(value):
+                    ignore buffer.push(value)
+                case Err(_):
+                    return buffer.length() - before
+            batch >>= 8
+            remaining -= 1
+        if count < limit:
+            break
     return buffer.length() - before

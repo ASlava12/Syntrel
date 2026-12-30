@@ -286,6 +286,9 @@ function size(data: Bytes) -> UInt[64]:
         reader = board.with_name("input.lsyn")
         run("emit-object", reader, "program", obj, virt, "--stack-guard")
         assert struct.pack("<I", 0x73) in obj.read_bytes()
+        batch = board.with_name("buffered_input.lsyn")
+        run("emit-object", batch, "program", obj, virt, "--stack-guard")
+        assert struct.pack("<I", 0x73) in obj.read_bytes()
         run("emit-object", user, "console_input", obj, virt, "--stack-guard")
         assert obj.read_bytes().count(struct.pack("<I", 0x0ff0000f)) >= 4
         run("emit-object", user, "work", obj, virt, "--stack-guard")
@@ -299,7 +302,7 @@ function size(data: Bytes) -> UInt[64]:
             for fn in ("notify", "acknowledge"):
                 error = run("emit-object", ipi, fn, obj, target, fail=True)
                 assert "requires riscv64-virt" in error and obj.read_bytes() == original
-            for device_source, fn in ((reader, "program"), (user, "console_input")):
+            for device_source, fn in ((reader, "program"), (batch, "program"), (user, "console_input")):
                 error = run("emit-object", device_source, fn, obj, target, fail=True)
                 assert "requires riscv64-virt" in error and obj.read_bytes() == original
             error = run("emit-object", identity, "program", obj, target, fail=True)
@@ -313,8 +316,9 @@ function size(data: Bytes) -> UInt[64]:
         for mode in ("jit", "run"):
             assert "requires riscv64-virt" in run(mode, ipi, "notify", "1", "2", fail=True)
             assert "requires riscv64-virt" in run(mode, ipi, "acknowledge", fail=True)
+            assert "requires riscv64-virt" in run(mode, batch, "program", fail=True)
             assert "requires riscv64-virt" in run(mode, reader, "program", fail=True)
-            assert "requires riscv64-virt" in run(mode, user, "console_input", "1", "1", fail=True)
+            assert "requires riscv64-virt" in run(mode, user, "console_input", "1", "1", "5", "7", fail=True)
             assert "requires riscv64-virt" in run(mode, identity, "program", fail=True)
             assert "requires riscv64-virt" in run(mode, user, "work", "17", "5", fail=True)
             assert "requires riscv64-virt" in run(mode, timer, "tick", "0", "0", fail=True)
@@ -330,6 +334,9 @@ function size(data: Bytes) -> UInt[64]:
             ("from std import riscv_virt\nfunction f() -> Bool:\n"
              "    requires riscv_virt.user_put_byte(65)\n    return true\n", b"E_EFFECT"),
             (reader.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
+            (batch.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
+            ("from std import riscv_virt\nfunction f() -> UInt[64]:\n"
+             "    return riscv_virt.read_batch(7)\n", b"E_VISIBILITY"),
             (reader.read_text().replace("user_try_read_byte", "try_read_byte").replace(
                 "effects [io]", "effects []"), b"E_EFFECT"),
             ("from std import riscv_virt\nfunction f() -> UInt[8]:\n"

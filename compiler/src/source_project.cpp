@@ -270,6 +270,7 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
             static constexpr Bridge devices[]={
                 {"line_status","uart_status",hir::ExprKind::VirtUartStatus},
                 {"receive","uart_read",hir::ExprKind::VirtUartRead},
+                {"read_batch","batch_ecall",hir::ExprKind::VirtUserBatch},
                 {"read_console","read_ecall",hir::ExprKind::VirtUserRead},
                 {"transmit","uart_write",hir::ExprKind::VirtUartWrite},
                 {"process_id","pid_ecall",hir::ExprKind::VirtProcessId},

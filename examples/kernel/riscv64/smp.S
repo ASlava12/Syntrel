@@ -170,6 +170,8 @@ elf_syscall:
     call user_write
     j resume_irq
 check_pid:
+    li t1, 5
+    beq a7, t1, task_identity
     li t1, 4
     beq a7, t1, task_identity
     li t1, 3
@@ -181,8 +183,8 @@ task_identity:
     add t0, t0, t1
     ld t0, 0(t0)
     beqz t0, corrupt
-    li t1, 4
-    bne a7, t1, return_pid
+    li t1, 3
+    beq a7, t1, return_pid
     call user_read
     j resume_irq
 return_pid:

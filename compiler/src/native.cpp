@@ -3493,6 +3493,11 @@ class Generator {
                         "ecall","={x10},{x17},~{memory}",true);
                     value=b_.CreateCall(syscall,{b_.getInt64(inst.op==Op::VirtProcessId?3:4)});
                 }
+                else if (inst.op==Op::VirtUserBatch) {
+                    auto* read=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),{i64(),i64()},false),
+                        "ecall","={x10},{x10},{x17},~{memory}",true);
+                    value=b_.CreateCall(read,{args.at(0),b_.getInt64(5)});
+                }
                 else if (inst.op==Op::VirtUserWrite) {
                     // Materialize the user's array in this guarded stack frame.
                     // The example kernel restores every GPR except a0.

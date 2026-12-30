@@ -227,7 +227,8 @@ public:
             if (atomic_op(expression.kind))
                 throw Diagnostic("E_EFFECT","requires/ensures cannot access shared atomic words",expression.span);
             if (virt_register(expression.kind) || expression.kind==ExprKind::VirtUserWrite ||
-                expression.kind==ExprKind::VirtProcessId || expression.kind==ExprKind::VirtUserRead)
+                expression.kind==ExprKind::VirtProcessId || expression.kind==ExprKind::VirtUserRead ||
+                expression.kind==ExprKind::VirtUserBatch)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform device I/O",expression.span);
             if (expression.kind==ExprKind::Tcp || expression.kind==ExprKind::TcpClient)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform network I/O",expression.span);
@@ -437,6 +438,7 @@ private:
         case ExprKind::FindBytes: return Op::FindBytes;
         case ExprKind::AtomicLoad: case ExprKind::AtomicStore: case ExprKind::AtomicAdd:
         case ExprKind::AtomicSwap: case ExprKind::AtomicCas: return *atomic_op(kind);
+        case ExprKind::VirtUserBatch: return Op::VirtUserBatch;
         case ExprKind::VirtUserRead: return Op::VirtUserRead;
         case ExprKind::VirtProcessId: return Op::VirtProcessId;
         case ExprKind::VirtUserWrite: return Op::VirtUserWrite;

@@ -408,6 +408,8 @@ user_trap:
     bne t0, t1, check_timer
     li t1, 2
     beq a7, t1, user_write
+    li t1, 5
+    beq a7, t1, task_identity
     li t1, 4
     beq a7, t1, task_identity
     li t1, 3
@@ -425,8 +427,8 @@ task_identity:
     .else
     addi t0, t0, 1
     .endif
-    li t1, 4
-    beq a7, t1, user_read
+    li t1, 3
+    bne a7, t1, user_read
     j syscall_return
 check_timer:
     li t1, 0x8000000000000007
@@ -454,26 +456,30 @@ check_timer:
     la a7, trap_stack_bottom
     .endif
 .endm
-# ecall 4: read a byte, or return 256. t0 holds the trusted PID.
+# ecall 4 (single) and 5 (batch). Only the requested length comes from
+# saved user a0. The PID in t0 and the configured owner are trusted.
 user_read:
-    addi sp, sp, -48
-    sd ra, 32(sp)
+    addi sp, sp, -64
+    sd ra, 48(sp)
     sd t0, 0(sp)
-    li t1, STDIN_PID            # trusted build policy, never a user argument
+    li t1, STDIN_PID
     sd t1, 8(sp)
+    sd a7, 16(sp)
+    ld t1, 144(sp)              # saved a0 at 80 + 64
+    sd t1, 24(sp)
     mv a0, sp
-    li a1, 16
-    addi a2, sp, 16
+    li a1, 32
+    addi a2, sp, 32
     li a3, 8
     li a4, 4096
     li a5, 16
-    addi a6, sp, 24
+    addi a6, sp, 40
     console_floor
     call syntrel_entry_stack_as_console_input
     bnez a0, error
-    ld t0, 16(sp)
-    ld ra, 32(sp)
-    addi sp, sp, 48
+    ld t0, 32(sp)
+    ld ra, 48(sp)
+    addi sp, sp, 64
     j syscall_return
 
 # ecall 2: write(a0=buffer, a1=count) -> a0=bytes written.
