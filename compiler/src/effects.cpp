@@ -46,13 +46,29 @@ class InvokedReferences {
         std::vector<const Instruction*> invocations;
         std::vector<std::size_t> selectors;
 
-        static bool factory(const Type& type) {
+        // A callback that takes other callbacks can choose which one to
+        // invoke, just as a factory can choose which one to return.
+        static bool selector(const Type& type) {
             if (!type.is_callable())
-                return std::any_of(type.elements.begin(),type.elements.end(),factory);
-            if (type.callable_result().contains_callable()) return true;
-            for (std::size_t i=0;i<type.parameter_count();++i)
-                if (type.parameter_mode(i)==ParameterMode::Inout && type.elements[i].contains_callable())
-                    return true;
+                return std::any_of(type.elements.begin(),type.elements.end(),selector);
+            return std::any_of(type.elements.begin(),type.elements.end(),
+                [](const Type& part){return part.contains_callable();});
+        }
+
+        bool carries_callback(Reg arg) const {
+            return producers.contains(arg) || parameters.contains(arg) || incoming.contains(arg);
+        }
+
+        // A forwarding wrapper can return another callback without
+        // supplying one of its own. Expand it only from a caller, or a
+        // chain of such wrappers would rescan every suffix on cache replay.
+        bool has_local_input() const {
+            if (producers.empty() || invocations.empty()) return false;
+            auto local=[&](Reg value){return producers.contains(value);};
+            for (auto inst:invocations)
+                if (std::any_of(inst->operands.begin(),inst->operands.end(),local)) return true;
+            for (const auto& [reg,args]:incoming)
+                if (std::any_of(args.begin(),args.end(),local)) return true;
             return false;
         }
 
@@ -60,11 +76,11 @@ class InvokedReferences {
             for (std::size_t i=0;i<function.parameters.size();++i) {
                 if (function.parameters[i].type.contains_callable())
                     parameters.emplace(function.parameters[i].id,i);
-                if (factory(function.parameters[i].type)) selectors.push_back(i);
+                if (selector(function.parameters[i].type)) selectors.push_back(i);
             }
             for (const auto& block:function.blocks) {
                 for (const auto& inst:block.instructions) {
-                    if (inst.op==Op::CallIndirect) invocations.push_back(&inst);
+                    if (inst.op==Op::CallIndirect || inst.op==Op::Call) invocations.push_back(&inst);
                     if (inst.result.type.contains_callable())
                         producers.emplace(inst.result.id,&inst);
                 }
@@ -77,6 +93,11 @@ class InvokedReferences {
                             incoming[params[i].id].push_back(edge.arguments.at(i));
                 }
             }
+            // Definitions need not appear before uses in block order.
+            std::erase_if(invocations,[&](const Instruction* inst) {
+                return inst->op==Op::Call && std::none_of(inst->operands.begin(),inst->operands.end(),
+                    [&](Reg arg){return carries_callback(arg);});
+            });
         }
     };
     const Module& module;
@@ -85,12 +106,24 @@ class InvokedReferences {
     const Sources* sources(std::size_t id) {
         return &indexed.try_emplace(id,module.functions[id]).first->second;
     }
-    struct Use { Reg reg; const Span* site; std::size_t path,context; };
+    struct Use {
+        Reg reg;
+        const Span* site;
+        std::size_t path,context;
+        const Instruction* direct{};
+    };
 public:
     InvokedReferences(const Module& m,const std::unordered_map<std::string_view,std::size_t>& names)
         :module(m),ids(names) {}
 
+    static bool starts_trace(const Instruction& inst) {
+        return inst.op==Op::CallIndirect || inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate ||
+               (inst.op==Op::Call && inst.result.type.contains_callable());
+    }
+
     void visit(std::size_t root,auto call,auto tick) {
+        const auto* entry_sources=sources(root);
+        if (!entry_sources->has_local_input()) return;
         std::vector<Use> work;
         using Origin=std::pair<std::size_t,Reg>;
         using Origins=std::vector<Origin>;
@@ -114,7 +147,7 @@ public:
             std::vector<Caller> callers{};
             std::vector<std::pair<std::size_t,std::size_t>> arguments{};
         };
-        std::deque<Summary> summaries{{sources(root)}};
+        std::deque<Summary> summaries{{entry_sources}};
         std::map<std::tuple<std::size_t,std::size_t,Origins>,std::size_t> results;
         // An indirect call is a step in the projection stack. Resolve its
         // operand first, then resume at the selected function's returns.
@@ -136,9 +169,15 @@ public:
         // A terminal call requests execution, never the returned value.
         // Inner calls preserve the remaining projection instead.
         auto invoke=[&](std::size_t context,const Instruction& inst,const Span* site,std::size_t path) {
+            if (inst.op==Op::Call) {
+                // Path zero asks what the callee invokes. Its result may
+                // also be traced independently, with a nonempty path.
+                work.push_back({inst.result.id,site,0,context,&inst});
+                return;
+            }
             const auto& source=*summaries[context].source;
             if (!path && std::none_of(inst.operands.begin()+1,inst.operands.end(),[&](Reg arg) {
-                return source.producers.contains(arg) || source.parameters.contains(arg) || source.incoming.contains(arg);
+                return source.carries_callback(arg);
             })) {
                 work.push_back({inst.operands.at(0),site,terminal,context});
                 return;
@@ -150,7 +189,7 @@ public:
         for (auto inst:summaries.front().source->invocations) invoke(0,*inst,&inst->span,0);
         std::set<std::tuple<std::size_t,Reg,std::size_t>> visited;
         while (!work.empty()) {
-            auto [reg,site,path,context]=work.back();
+            auto [reg,site,path,context,direct]=work.back();
             work.pop_back();
             if (!visited.emplace(context,reg,path).second) continue;
             auto& summary=summaries[context];
@@ -162,7 +201,7 @@ public:
                 return true;
             };
             auto entry=source.producers.find(reg);
-            if (entry==source.producers.end()) {
+            if (!direct && entry==source.producers.end()) {
                 if (auto args=source.incoming.find(reg);args!=source.incoming.end()) {
                     for (auto operand:args->second) {
                         if (!tick(*site)) return;
@@ -177,7 +216,7 @@ public:
                 }
                 continue;
             }
-            const auto& inst=*entry->second;
+            const auto& inst=direct?*direct:*entry->second;
             auto follow=[&](Reg operand,std::size_t next) {
                 if (!tick(inst.span)) return false;
                 work.push_back({operand,site,next,context});
@@ -193,7 +232,9 @@ public:
                     path=fields[path-1].first;
                     if (!path) {
                         call(inst.callee,*site);
-                        if (inst.op==Op::FunctionRef) continue;
+                        // Terminal calls without callable arguments need
+                        // only the normal edge, unless captures are present.
+                        if (inst.op==Op::FunctionRef && caller.inst==&inst) continue;
                     }
                     if (inst.op==Op::ClosureCreate) {
                         caller.capture_context=context;
@@ -343,16 +384,16 @@ std::vector<EffectMask> detail::grounded_effects(const Module& module,std::size_
         auto call=[&](std::string_view name) {
             if (auto found=ids.find(name);found!=ids.end()) callers[found->second].push_back(i);
         };
-        bool indirect=false;
+        bool trace=false;
         for (const auto& block:functions[i].blocks) for (const auto& inst:block.instructions) {
             masks[i]|=intrinsic_effects(inst.op);
             for (const auto& task:inst.task_callees) call(task);
             if (inst.op==Op::Call) call(inst.callee);
-            indirect|=inst.op==Op::CallIndirect;
+            trace|=InvokedReferences::starts_trace(inst);
         }
         // An incomplete lower bound is safe: the session rechecks any
         // permission without a witness. Never expand paths indefinitely.
-        if (remaining && indirect) invoked.visit(i,[&](const auto& name,const Span&){call(name);},[&](const Span&) {
+        if (remaining && trace) invoked.visit(i,[&](const auto& name,const Span&){call(name);},[&](const Span&) {
             if (!remaining) return false;
             --remaining;
             return true;
@@ -413,7 +454,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
     for (std::size_t i=0;i<functions.size();++i) {
         const auto& f=functions[i];
         std::unordered_map<Reg,EffectMask> callables;
-        bool indirect=false;
+        bool trace=false;
         const bool refining=std::any_of(f.reference_effects.begin(),f.reference_effects.end(),
             [](const auto& ref){return ref.infer_callback;});
         auto register_callable=[&](const Binding& binding) {
@@ -432,8 +473,8 @@ void verify_effects(Module& module,std::size_t work_limit) {
                     for (auto [name,bit]:vocabulary) if (mask&bit)
                         add(i,bit,{&inst.span,{},false});
                 if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) references.push_back({find(inst.callee,inst.span),&inst});
+                if (refining) trace|=InvokedReferences::starts_trace(inst);
                 if (inst.op==Op::CallIndirect) {
-                    indirect=true;
                     // Always enforce the callable contract, including
                     // declared bounds and unresolved producers.
                     auto mask=callables.at(inst.operands[0])&effect_ambient;
@@ -455,7 +496,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
                 }
             }
         }
-        if (refining && indirect) invoked.visit(i,[&](const auto& name,const Span& site) {
+        if (refining && trace) invoked.visit(i,[&](const auto& name,const Span& site) {
             auto target=find(name,site);
             if (!functions[target].effect_upper) nodes[target].callers.push_back({i,&site});
         },[&](const Span& site){tick(site);return true;});

@@ -1858,6 +1858,21 @@ function b(n: Int) -> Int:
     val pair = dispatch((other, a))
     return pair[1](n)
 )LANG","captured.lsyn"),5);
+    check_projection(frontend::parse(R"LANG(function leaf(n: Int) -> Int:
+    return Shared(n).get()
+function other(n: Int) -> Int:
+    return Shared(n).get()
+function invoke[T,U](f: T, g: U, n: Int) -> Int:
+    return f(n)
+function forward[T,U](f: T, g: U, n: Int) -> Int:
+    return invoke(f, g, n)
+function a(n: Int) -> Int:
+    if n == 0:
+        return leaf(n)
+    return forward(b, other, n - 1)
+function b(n: Int) -> Int:
+    return forward(a, other, n)
+)LANG","forward.lsyn"),5);
 }
 
 void callable_queries() {

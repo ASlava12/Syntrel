@@ -34,17 +34,21 @@ def check_rows(cli, rows, repeats, count, stderr="", *, closures=0):
     return rows[-1]
 
 
-def cycle_sources(count, fields, variants, factories):
+def cycle_sources(count, shape):
     handlers = count - 1
-    bodies = ["struct Box[T]:\n    value: T\n"] if fields else []
-    if variants:
+    factories = shape in ("factories", "captures", "indirect")
+    bodies = ["struct Box[T]:\n    value: T\n"] if shape == "fields" else []
+    if shape == "variants":
         bodies.append("enum Route[T]:\n    Empty\n    Ready(handler: T)\n")
+    if shape == "forward":
+        bodies.append("function invoke[T](f: T, n: Int) -> Int:\n    return f(n)\n"
+                      "function forward[T](f: T, n: Int) -> Int:\n    return invoke(f, n)\n")
     if factories:
         bodies.append("function relay[T](item: T) -> T:\n    return item\n"
                       "function pair[T](item: T) -> (Int, T):\n")
-        if factories == "captures":
+        if shape == "captures":
             bodies.append("    val make: () -> T effects [] = () => relay(item)\n    return (0, make())\n")
-        elif factories == "indirect":
+        elif shape == "indirect":
             bodies.append("    val make = relay::[T]\n    return (0, make(item))\n")
         else:
             bodies.append("    return (0, relay(item))\n")
@@ -53,9 +57,11 @@ def cycle_sources(count, fields, variants, factories):
         bodies.append(f"function handler{i}(n: Int) -> Int:\n")
         if not i:
             bodies.append("    if n == 0:\n        return leaf(n)\n")
-        if factories:
+        if shape == "forward":
+            bodies.append(f"    return forward({name}, n - 1)\n")
+        elif factories:
             bodies.append(f"    val next = pair({name})[1]\n    return next(n - 1)\n")
-        elif variants:
+        elif shape == "variants":
             bodies.append(f"    val item = Route.Ready({name})\n"
                           "    match Array(item, item).get(0):\n"
                           "        case Some(route):\n"
@@ -66,25 +72,26 @@ def cycle_sources(count, fields, variants, factories):
                           "                    return n\n"
                           "        case None:\n"
                           "            return n\n")
-        elif fields:
+        elif shape == "fields":
             bodies.append(f"    val pair = Box((n, {name}))\n"
                           "    val rows = Array(pair, pair)\n"
                           "    val next = rows[0].value[1]\n"
                           "    return next(n - 1)\n")
         else:
             bodies.append(f"    val calls = Array({name}, {name})\n    return calls[0](n - 1)\n")
-    return [f"function leaf(n: Int) -> Int:\n    return Shared(n + {n}).get()\n" +
-            "".join(bodies) for n in (1, 2)]
+    versions = [f"function leaf(n: Int) -> Int:\n    return Shared(n + {n}).get()\n" +
+                "".join(bodies) for n in (1, 2)]
+    return versions, count + (2 if factories or shape == "forward" else 0), int(shape == "captures")
 
 
-def measure_cold_cycle(cli, source, repeats, count, *, fields=False, variants=False, factories=False):
-    source.write_text(cycle_sources(count, fields, variants, factories)[0])
-    return measure(cli, source, repeats, count + (2 if factories else 0), cold=True,
-                   closures=int(factories == "captures"))
+def measure_cold_cycle(cli, source, repeats, count, *, shape=None):
+    versions, count, closures = cycle_sources(count, shape)
+    source.write_text(versions[0])
+    return measure(cli, source, repeats, count, cold=True, closures=closures)
 
 
-def measure_cycle(cli, source, repeats, count, *, fields=False, variants=False, factories=False):
-    versions = cycle_sources(count, fields, variants, factories)
+def measure_cycle(cli, source, repeats, count, *, shape=None):
+    versions, count, closures = cycle_sources(count, shape)
     source.write_text(versions[0])
     rows = []
     start = time.monotonic()
@@ -111,8 +118,7 @@ def measure_cycle(cli, source, repeats, count, *, fields=False, variants=False, 
         if proc.wait(timeout=10):
             raise RuntimeError(f"{cli} failed to finish the session")
     elapsed = time.monotonic() - start
-    return elapsed, check_rows(cli, rows, repeats, count + (2 if factories else 0),
-                               closures=int(factories == "captures"))
+    return elapsed, check_rows(cli, rows, repeats, count, closures=closures)
 
 
 def main():
@@ -125,16 +131,15 @@ def main():
     mode.add_argument("--cold-cycle", action="store_true",
                       help="check the recursive ring repeatedly with the session cache disabled")
     shape = parser.add_mutually_exclusive_group()
-    shape.add_argument("--captures", dest="factories", action="store_const", const="captures",
-                       help="extract callbacks returned through a captured generic value")
-    shape.add_argument("--indirect", dest="factories", action="store_const", const="indirect",
-                       help="extract callbacks returned through an indirect generic call")
-    shape.add_argument("--factories", action="store_const", const="direct",
-                       help="extract callbacks returned by nested generic functions")
-    shape.add_argument("--variants", action="store_true",
-                       help="unwrap each recursive callback through Option and a generic enum")
-    shape.add_argument("--fields", action="store_true",
-                        help="read each recursive callback from a tuple in a generic struct")
+    for name, description in (
+        ("forward", "invoke callbacks through two named generic functions"),
+        ("captures", "extract callbacks returned through a captured generic value"),
+        ("indirect", "extract callbacks returned through an indirect generic call"),
+        ("factories", "extract callbacks returned by nested generic functions"),
+        ("variants", "unwrap each recursive callback through Option and a generic enum"),
+        ("fields", "read each recursive callback from a tuple in a generic struct"),
+    ):
+        shape.add_argument("--" + name, dest="shape", action="store_const", const=name, help=description)
     parser.add_argument("--handlers", type=int, default=100)
     parser.add_argument("--repeats", type=int, default=100)
     parser.add_argument("--rounds", type=int, default=4)
@@ -143,10 +148,9 @@ def main():
         parser.error("handlers, repeats and rounds must be positive")
     run = measure
     if args.cycle_edits or args.cold_cycle:
-        run = partial(measure_cycle if args.cycle_edits else measure_cold_cycle, fields=args.fields,
-                      variants=args.variants, factories=args.factories)
-    elif args.fields or args.variants or args.factories:
-        parser.error("--fields, --variants, --captures, --indirect or --factories requires --cycle-edits or --cold-cycle")
+        run = partial(measure_cycle if args.cycle_edits else measure_cold_cycle, shape=args.shape)
+    elif args.shape:
+        parser.error(f"--{args.shape} requires --cycle-edits or --cold-cycle")
     commands = {"current": args.cli}
     if args.baseline:
         commands = {"baseline": args.baseline, **commands}
@@ -171,12 +175,8 @@ def main():
         report["cycle_edits"] = True
     if args.cold_cycle:
         report["cold_cycle"] = True
-    if args.fields:
-        report["fields"] = True
-    if args.variants:
-        report["variants"] = True
-    if args.factories:
-        report["factories" if args.factories == "direct" else args.factories] = True
+    if args.shape:
+        report[args.shape] = True
     for key, times in samples.items():
         _, reused, checked, cache_bytes = observations[key]
         report[key] = dict(reused=reused, checked=checked, cache_bytes=cache_bytes,
