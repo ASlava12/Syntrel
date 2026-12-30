@@ -58,6 +58,12 @@ function prepared(bottom: UInt[64], top: UInt[64]) -> Bool:
 
 @test
 function stack_windows():
+    val (_, middle, leaf, code, data, stack) = descriptors(0x801e0000, 0x801f0000, 4096, 16384, 20480, 24576)
+    assert sv39.decode_at(middle, 2) == Some(sv39.Entry(2, sv39.EntryKind.Table))
+    assert sv39.decode_at(leaf, 1) == Some(sv39.Entry(3, sv39.EntryKind.Table))
+    assert sv39.decode_at(code, 0) == Some(sv39.Entry(4, sv39.EntryKind.ReadExecute))
+    assert sv39.decode_at(data, 0) == Some(sv39.Entry(5, sv39.EntryKind.ReadOnly))
+    assert sv39.decode_at(stack, 0) == Some(sv39.Entry(6, sv39.EntryKind.ReadWrite))
     assert prepared(0x801e0000, 0x801f0000)
     assert prepared(0x801ec000, 0x801f0000)
     assert prepared(0x1f0000, 0x200000)
@@ -113,3 +119,52 @@ with tempfile.TemporaryDirectory() as work:
             report = subprocess.check_output([cli, "emit-object", contracts, name, Path(work) / f"{name}.o",
                                               "riscv64-none", "--stack-guard", "--report"])
             assert b"runtime" not in report and b"undefined" not in report, report
+
+    entries = contracts.with_name("sv39_entries.lsyn")
+    for mode in ("--both", "--aot"):
+        output = subprocess.check_output([cli, "test", mode, entries], timeout=30)
+        assert b"3 passed, 0 failed" in output, output
+    for name in ("rebuild", "reserved", "bad_level", "page_number"):
+        proof = subprocess.check_output([cli, "prove", entries, name], timeout=15)
+        assert b"PROVED:" in proof, proof
+    if b"riscv64-none\t" in subprocess.check_output([cli, "targets"]):
+        for name in ("rebuild", "bad_level"):
+            report = subprocess.check_output([cli, "emit-object", entries, name, Path(work) / f"{name}.o",
+                                              "riscv64-none", "--stack-guard", "--report"])
+            assert b"runtime" not in report and b"undefined" not in report, report
+
+    # Complement of the four accepted flags, for arbitrary PPNs.
+    allowed = (1, 83, 91, 215)
+    for lower, upper in zip((-1, *allowed), (*allowed, 1024)):
+        test.write_text(f"""from std import sv39
+function rejected(raw: UInt[64]) -> Bool:
+    requires (raw >> 54) == 0
+    requires (raw & 1023) >= {lower + 1}
+    requires (raw & 1023) <= {upper - 1}
+    ensures not result
+    match sv39.decode(raw):
+        case Some(_):
+            return true
+        case None:
+            return false
+""")
+        proof = subprocess.check_output([cli, "prove", test, "rejected"], timeout=15)
+        assert b"PROVED:" in proof, (lower, upper, proof)
+
+    # Keep the PPN symbolic for every supported kind and walk level.
+    for flags in allowed:
+        for level in range(3):
+            expect = "result" if (flags == 1) == (level > 0) else "not result"
+            test.write_text(f"""from std import sv39
+function level_check(raw: UInt[64]) -> Bool:
+    requires (raw >> 54) == 0
+    requires (raw & 1023) == {flags}
+    ensures {expect}
+    match sv39.decode_at(raw, {level}):
+        case Some(_):
+            return true
+        case None:
+            return false
+""")
+            proof = subprocess.check_output([cli, "prove", test, "level_check"], timeout=15)
+            assert b"PROVED:" in proof, (flags, level, proof)

@@ -10,9 +10,9 @@ function descriptors(bottom: UInt[64], top: UInt[64], root: UInt[64], code: UInt
     val satp = sv39.root(root).value_or(0)
     val middle = sv39.table(root + 4096).value_or(0)
     val leaf = sv39.table(root + 8192).value_or(0)
-    val text = sv39.user_page(code, false, true).value_or(0)
-    val constants = sv39.user_page(data).value_or(0)
-    val stack_page = sv39.user_page(stack, true).value_or(0)
+    val text = sv39.mapping(code, sv39.EntryKind.ReadExecute).value_or(0)
+    val constants = sv39.mapping(data, sv39.EntryKind.ReadOnly).value_or(0)
+    val stack_page = sv39.mapping(stack, sv39.EntryKind.ReadWrite).value_or(0)
     return (satp, middle, leaf, text, constants, stack_page)
 
 # The trusted base comes from the window checked by descriptors.

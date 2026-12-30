@@ -1,0 +1,97 @@
+from std import sv39
+
+# Rejecting a supported entry must also fail the round-trip contract.
+function rebuild(raw: UInt[64]) -> UInt[64]:
+    requires (raw >> 54) == 0
+    requires (raw & 1023) == 1 or (raw & 1023) == 83 or (raw & 1023) == 91 or (raw & 1023) == 215
+    ensures result == raw
+    match sv39.decode(raw):
+        case Some(entry):
+            return sv39.encode(entry)
+        case None:
+            return ~raw
+
+function reserved(raw: UInt[64]) -> Bool:
+    requires raw >= 0x40000000000000
+    ensures not result
+    match sv39.decode(raw):
+        case Some(_):
+            return true
+        case None:
+            return false
+
+function bad_level(raw: UInt[64], level: UInt[64]) -> Bool:
+    requires level > 2
+    ensures not result
+    match sv39.decode_at(raw, level):
+        case Some(_):
+            return true
+        case None:
+            return false
+
+function page_number(raw: UInt[64]) -> UInt[64]:
+    requires (raw >> 54) == 0
+    requires (raw & 1023) == 1 or (raw & 1023) == 83 or (raw & 1023) == 91 or (raw & 1023) == 215
+    ensures result == (raw >> 10)
+    match sv39.decode(raw):
+        case Some(entry):
+            return entry.ppn as UInt[64]
+        case None:
+            return ~raw
+
+function check_flags(ppn: UInt[44]):
+    val frame = (ppn as UInt[64]) << 12
+    var bits: UInt[64] = 0
+    while bits < 1024:
+        val raw = ((ppn as UInt[64]) << 10) | bits
+        var expected: Option[sv39.Entry] = None
+        if bits == 1:
+            expected = Some(sv39.Entry(ppn, sv39.EntryKind.Table))
+            assert sv39.table(frame) == Some(raw)
+        if bits == 83:
+            expected = Some(sv39.Entry(ppn, sv39.EntryKind.ReadOnly))
+            assert sv39.user_page(frame) == Some(raw)
+        if bits == 91:
+            expected = Some(sv39.Entry(ppn, sv39.EntryKind.ReadExecute))
+            assert sv39.user_page(frame, false, true) == Some(raw)
+        if bits == 215:
+            expected = Some(sv39.Entry(ppn, sv39.EntryKind.ReadWrite))
+            assert sv39.user_page(frame, true) == Some(raw)
+        assert sv39.decode(raw) == expected
+        assert sv39.matches(raw, frame) == (bits == 83)
+        assert sv39.matches(raw, frame, true) == (bits == 215)
+        assert sv39.matches(raw, frame, false, true) == (bits == 91)
+        if bits == 1:
+            assert sv39.decode_at(raw, 0) == None
+            assert sv39.decode_at(raw, 1) == expected
+            assert sv39.decode_at(raw, 2) == expected
+        else:
+            assert sv39.decode_at(raw, 0) == expected
+            assert sv39.decode_at(raw, 1) == None
+            assert sv39.decode_at(raw, 2) == None
+        assert sv39.decode_at(raw, 3) == None
+        match expected:
+            case Some(entry):
+                assert sv39.encode(entry) == raw
+                assert sv39.mapping(frame, entry.kind) == Some(raw)
+                assert sv39.mapping(frame + 1, entry.kind) == None
+                assert sv39.mapping(0x100000000000000, entry.kind) == None
+                var bit: UInt[64] = 54
+                while bit < 64:
+                    assert sv39.decode(raw | (1 << bit)) == None
+                    bit += 1
+            case None:
+                pass
+        bits += 1
+
+@test
+function first_frame():
+    check_flags(0)
+
+@test
+function mixed_frame():
+    check_flags(0xabc12345678)
+
+@test
+function last_frame():
+    check_flags(0xfffffffffff)

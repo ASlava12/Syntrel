@@ -49,21 +49,80 @@ public function root(address: UInt[64]) -> Option[UInt[64]]:
     val mode: UInt[64] = 8
     return Some((mode << 60) | (address >> 12))
 
-public function table(address: UInt[64]) -> Option[UInt[64]]:
+# Exact encodings used by this kernel. All user leaves have A, only RW has D.
+const LINK = 0x001 as UInt[64]
+const READ = 0x053 as UInt[64]
+const WRITE = 0x0d7 as UInt[64]
+const EXECUTE = 0x05b as UInt[64]
+
+public enum EntryKind:
+    Table
+    ReadOnly
+    ReadWrite
+    ReadExecute
+
+public struct Entry:
+    ppn: UInt[44]
+    kind: EntryKind
+
+function flags(kind: EntryKind) -> UInt[64]:
+    match kind:
+        case EntryKind.Table:
+            return LINK
+        case EntryKind.ReadOnly:
+            return READ
+        case EntryKind.ReadWrite:
+            return WRITE
+        case EntryKind.ReadExecute:
+            return EXECUTE
+
+public function encode(entry: Entry) -> UInt[64]:
+    return ((entry.ppn as UInt[64]) << 10) | flags(entry.kind)
+
+# Reject unsupported extensions, G and RSW rather than ignoring them.
+public function decode(raw: UInt[64]) -> Option[Entry]:
+    if (raw >> 54) != 0:
+        return None
+    val ppn = ((raw >> 10) & 0xfffffffffff) as UInt[44]
+    val bits = raw & 1023
+    if bits == LINK:
+        return Some(Entry(ppn, EntryKind.Table))
+    if bits == READ:
+        return Some(Entry(ppn, EntryKind.ReadOnly))
+    if bits == WRITE:
+        return Some(Entry(ppn, EntryKind.ReadWrite))
+    if bits == EXECUTE:
+        return Some(Entry(ppn, EntryKind.ReadExecute))
+    return None
+
+# Only 4 KiB leaves at level 0. Levels 1 and 2 hold table links.
+public function decode_at(raw: UInt[64], level: UInt[64]) -> Option[Entry]:
+    if level > 2:
+        return None
+    val entry = decode(raw)?
+    val link = entry.kind == EntryKind.Table
+    if link != (level > 0):
+        return None
+    return Some(entry)
+
+# Checked construction from a byte address instead of a page number.
+public function mapping(address: UInt[64], kind: EntryKind) -> Option[UInt[64]]:
     if not aligned(address):
         return None
-    return Some((address >> 2) | 1)
+    return Some((address >> 2) | flags(kind))
 
-# Preset A and, for writable pages, D. The walker only needs to read tables.
+public function table(address: UInt[64]) -> Option[UInt[64]]:
+    return mapping(address, EntryKind.Table)
+
 public function user_page(address: UInt[64], writable: Bool = false, executable: Bool = false) -> Option[UInt[64]]:
     if not aligned(address) or (writable and executable):
         return None
-    var entry = (address >> 2) | 83
+    val page = address >> 2
     if writable:
-        entry = entry | 132
+        return Some(page | WRITE)
     if executable:
-        entry = entry | 8
-    return Some(entry)
+        return Some(page | EXECUTE)
+    return Some(page | READ)
 
 # Match only a leaf produced by user_page for the expected physical frame.
 public function matches(entry: UInt[64], frame: UInt[64], writable: Bool = false, executable: Bool = false) -> Bool:

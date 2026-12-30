@@ -335,7 +335,8 @@ normal_work:
     split = "li a0, 4064; add a0, s1, a0"
     denied = "\n    bnez s0, normal_work\n" + request(split, 64, 0)
     denied += "\n    j normal_work\nbad_write:\n    unimp\nnormal_work:\n"
-    for index, mask in [(0, 1), (1, 1), (1, 16), (1, 1024)]:
+    # Exercise each flag, the PPN and reserved or extension bits.
+    for index, mask in [(0, 1)] + [(1, 1 << bit) for bit in (*range(11), 54, 61, 63)]:
         corrupt = short.replace("    addi sp, sp, -32\n    li t0, 17",
                                 denied + "    addi sp, sp, -32\n    li t0, 17")
         corrupt = corrupt.replace("roots_ready:", f"""
@@ -344,7 +345,8 @@ roots_ready:
     li t1, 8192 + ((USER_BOTTOM >> 12) & 511) * 8 + {index * 8}
     add t0, t0, t1
     ld t1, 0(t0)
-    xori t1, t1, {mask}
+    li t2, {mask}
+    xor t1, t1, t2
     sd t1, 0(t0)
 """)
         assert boot(corrupt)[:2] == [sum(i ^ 17 for i in range(30007)), totals[1]]

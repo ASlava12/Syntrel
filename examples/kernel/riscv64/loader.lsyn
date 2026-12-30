@@ -48,7 +48,7 @@ function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UIn
             return (0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     var page: UInt[64] = 0
     if rw_pages != 0:
-        page = sv39.user_page(starts[2], true).value_or(0)
+        page = sv39.mapping(starts[2], sv39.EntryKind.ReadWrite).value_or(0)
     return (plan[0], plan[1], plan[2], plan[3], plan[4], plan[5], plan[6], plan[7], page, starts[0], starts[1], starts[2], starts[3], starts[4])
 
 # Return ready mask, last consumed PID, next slot and next PID (0 = stop).
