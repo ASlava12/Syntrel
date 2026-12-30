@@ -183,6 +183,23 @@ run(0 "[]\n" "^$" "${CLI}" run "${src}" positives)
 file(APPEND "${src}" "function sibling() -> List[List[Int]]:\n    val keep = x => x > 0\n    val other = ${opens}[42]${closes}\n    val rows = [list.filter([], keep), other]\n    return rows\n")
 run(0 "[[], [42]]\n" "^$" "${CLI}" run "${src}" sibling)
 
+# Callback aliases retain the original lambda across later result hints.
+file(APPEND "${src}" [=[
+function aliases() -> List[List[Int]]:
+    val positive = x => x > 0
+    val predicate = positive
+    val again = predicate
+    val selected = [] |> list.filter(it, again)
+    val rows = [selected, [42]]
+    val above = v => v > 0
+    val test = above
+    assert list.filter([-1, 0, +1], test) == [1]
+    return rows
+]=])
+foreach(mode run jit)
+    run(0 "[[], [42]]\n" "^$" "${CLI}" "${mode}" "${src}" aliases)
+endforeach()
+
 # Carry context back across generic consumers, even without a return annotation.
 file(APPEND "${src}" "function backward():\n    val keep = x => x > 0\n    val first = list.filter([], keep)\n    val other = ${opens}first${closes}\n    val rows = [other, [42]]\n    assert rows == [[], [42]]\n")
 run(0 "()\n" "^$" "${CLI}" run "${src}" backward)

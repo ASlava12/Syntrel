@@ -5001,6 +5001,85 @@ function outer(n: Text) -> Int:
         interpret(m,"capture",{integer("42")}).str()=="42","match arm propagates callback effect");
 }
 
+void lambda_alias_inputs() {
+    auto m=compile(R"LANG(function retain[T](items: List[T], f: (T) -> Bool effects []) -> List[T]:
+    var out: List[T] = []
+    for item in items:
+        if f(item):
+            out.append(item)
+    return out
+function signed_items() -> Bool:
+    val positive = x => x > 0
+    val predicate = positive
+    val ints = retain([-1, 0, +3], predicate)
+    val above = x => x > 0.0
+    val check = above
+    val floats = retain([-1.0, 0.0, +3.0], check)
+    return ints == [3] and floats == [3.0]
+function snapshot() -> Int:
+    var offset = 1
+    val add = (a, b: Int) => offset + a + b
+    offset = 100
+    val copy = add
+    val again = copy
+    return 40 |> again(it, 1)
+function shadow(n: Text) -> Int:
+    val inc = x => x + 1
+    if true:
+        val n: Int = 41
+        val copy = inc
+        val inc = (x: Bool) => x
+        assert inc(true)
+        return copy(n)
+    return 0
+function exported() -> (Int) -> Int effects []:
+    val inc = x => x + 1
+    val alias = inc
+    return alias
+function effect() -> Int:
+    val read = x => Shared(x).get()
+    val alias = read
+    return alias(42)
+function narrow(n: UInt[8]) -> UInt[8]:
+    val id = x => x
+    val a = id
+    val b = id
+    ignore a(1)
+    return b(n)
+function typed() -> Int:
+    val id = x => x
+    val alias = id
+    val f: (Int) -> Int effects [] = alias
+    return f(42)
+)LANG");
+    check(interpret(m,"signed_items").str()=="true","signed integer and float lists supply alias inputs");
+    for (auto name:{"snapshot","effect","typed"})
+        check(interpret(m,name).str()=="42","alias preserves capture, effects and callable context");
+    check(m.function("effect").inferred_effects==effect_identity,"alias retains identity effect");
+    check(interpret(m,"shadow",{Value::blob(Type::text(),"outer")}).str()=="42",
+        "alias uses original declaration depth and survives shadowing");
+    check(interpret(m,"narrow",{Value::integer(Type::natural(8),llvm::APInt(8,42))}).str()=="42",
+        "different aliases share numeric constraints");
+    rejects("E_TYPE",[]{compile(R"LANG(function bad():
+    val id = x => x
+    val copy = id
+    ignore copy(true)
+    ignore id(42)
+)LANG");});
+    rejects("E_INFER",[]{compile(R"LANG(function bad():
+    val id = x => x
+    val copy = id
+    if true:
+        val copy = (n: Int) => n
+        ignore copy(42)
+)LANG");});
+    rejects("E_INFER",[]{compile(R"LANG(function bad():
+    val id = x => x
+    var copy = id
+    ignore copy(42)
+)LANG");});
+}
+
 void lambda_call_inputs() {
     auto m=compile(R"LANG(function inc() -> Int:
     val inc = x => x + 1
@@ -5587,7 +5666,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

@@ -1886,7 +1886,9 @@ function read():
     val fallback_items = fallback(42)
     val alias = fallback_items
     val other = x => true
-    val selected = retain([], other)
+    val predicate = other
+    val copy_predicate = predicate
+    val selected = retain([], copy_predicate)
     val copy = selected
     val rows = [copy, alias]
     val items = [retain([], keep), alias, fallback_items]
@@ -2168,6 +2170,16 @@ void lambda_call_queries() {
     check(changed.report.misses==1 && changed.module.get()==hir::compile(ast).get() &&
         changed.module.get()!=first.module.get(),"changing only a call changes the earlier lambda signature");
     check(session.compile(ast).report.hits==1,"unchanged implicit parameters hit session cache");
+    auto alias=[](std::string value) {
+        return frontend::parse("function main():\n    val id = x => x\n    val copy = id\n"
+            "    val again = copy\n    ignore again("+value+")\n","alias.lsyn");
+    };
+    auto before=session.compile(alias("true"));
+    auto edited=alias("\"ok\"");
+    auto after=session.compile(edited);
+    check(after.report.misses==1 && after.module.get()==hir::compile(edited).get() &&
+        after.module.get()!=before.module.get(),"editing an alias call invalidates the lambda signature");
+    check(session.compile(edited).report.hits==1,"alias call replays after changing its input");
 }
 
 void typed_lambda_queries() {

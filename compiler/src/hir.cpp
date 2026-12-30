@@ -10793,10 +10793,18 @@ private:
     // Each binding has a position on the active lexical path. Positions
     // are comparable across nested blocks, including siblings after unwind.
     struct LambdaIndex {
+        // Copies of an immutable function share its use list. Keep the
+        // original depth for inference and the actual binding for lookup.
+        struct Origin {
+            const Expr* lambda{};
+            LambdaUses* uses{};
+            std::size_t depth{};
+        };
         struct Binding {
             const Stmt* declaration{};
             std::size_t depth{},source_depth{};
             const MatchPattern* capture{};
+            Origin origin{};
         };
         struct Assignment {
             const Stmt* statement;
@@ -10830,10 +10838,11 @@ private:
             auto it=bindings.find(name);
             return it==bindings.end()?Binding{}:it->second.back();
         }
-        void bind(std::string_view name,const Stmt* declaration,std::size_t source_depth=0,const MatchPattern* capture=nullptr) {
+        void bind(std::string_view name,const Stmt* declaration,std::size_t source_depth=0,
+                  const MatchPattern* capture=nullptr,Origin origin={nullptr,nullptr,0}) {
             if (name.empty() || name=="_") return;
             path.push_back(name);
-            bindings[name].push_back({declaration,path.size(),source_depth,capture});
+            bindings[name].push_back({declaration,path.size(),source_depth,capture,origin});
         }
         void restore(std::size_t depth) {
             while (path.size()>depth) {
@@ -10912,11 +10921,9 @@ private:
                 }
                 auto local=arg->kind==ExprKind::Name?lookup(arg->name):Binding{};
                 auto* decl=local.declaration;
-                if (decl && target.depth<local.depth) {
-                    if (auto entry=calls.find(decl);entry!=calls.end()) {
-                        entry->second.passed.push_back({&source,i,local.depth});
-                        sites.push_back(&source);
-                    }
+                if (auto origin=local.origin;origin.uses && target.depth<origin.depth) {
+                    origin.uses->passed.push_back({&source,i,origin.depth});
+                    sites.push_back(&source);
                 }
                 if (auto* uses=consumers(local)) {
                     uses->passed.push_back({&source,i,0});
@@ -10952,11 +10959,9 @@ private:
                 }
                 if (e->kind==ExprKind::Call || aggregate(e->kind)) callbacks(*e,pipe);
                 if (e->kind!=ExprKind::Call) continue;
-                auto callee=lookup(e->name);
-                if (!callee.declaration) continue;
-                auto entry=calls.find(callee.declaration);
-                if (entry==calls.end()) continue;
-                const auto& params=entry->first->expressions.front().lambda_parameters;
+                auto callee=lookup(e->name).origin;
+                if (!callee.uses) continue;
+                const auto& params=callee.lambda->lambda_parameters;
                 if (params.size()!=e->args.size()) continue;
                 for (std::size_t i=0;i<params.size();++i) {
                     if (params[i].annotation) continue;
@@ -10970,7 +10975,7 @@ private:
                             later=local;
                         }
                     }
-                    entry->second.direct.push_back({i,arg,later.declaration,later.capture});
+                    callee.uses->direct.push_back({i,arg,later.declaration,later.capture});
                 }
             }
             if (!sites.empty()) collection_peers();
@@ -11191,9 +11196,8 @@ private:
                     peers.emplace(stage,context.peers);
                     if (auto type=evidence(root)) context.peers->add(std::move(*type));
                     if (root.kind==ExprKind::Name) {
-                        auto local=lookup(root.name);
-                        if (auto it=calls.find(local.declaration);it!=calls.end())
-                            it->second.contextual.push_back({nullptr,stage,local.depth});
+                        if (auto origin=lookup(root.name).origin;origin.uses)
+                            origin.uses->contextual.push_back({nullptr,stage,origin.depth});
                     }
                 }
                 if (stmt.kind!=StmtKind::Match && (context.type || context.write) &&
@@ -11202,9 +11206,8 @@ private:
                     const auto* stage=&hint_stage(root);
                     if (context.write) assignments.emplace(stage,*context.write);
                     if (root.kind==ExprKind::Name && (context.write || context.type->is_callable())) {
-                        auto local=lookup(root.name);
-                        if (auto it=calls.find(local.declaration);it!=calls.end())
-                            it->second.contextual.push_back({context.type,stage,local.depth});
+                        if (auto origin=lookup(root.name).origin;origin.uses)
+                            origin.uses->contextual.push_back({context.type,stage,origin.depth});
                     } else if (context.type) {
                         if (auto it=producers.find(stage);it!=producers.end() && !it->second.expected)
                             it->second.expected=context.type;
@@ -11256,8 +11259,13 @@ private:
                 if (stmt.pattern) pattern(*stmt.pattern);
                 else {
                     auto depth=!stmt.annotation && stmt.expressions.size()==1?source_depth(stmt.expressions.front()):0;
-                    bind(stmt.name,&stmt,depth);
-                    if (needs_lambda_inputs(stmt)) calls.try_emplace(&stmt);
+                    Origin origin;
+                    if (needs_lambda_inputs(stmt))
+                        origin={&stmt.expressions.front(),&calls[&stmt],path.size()+1};
+                    else if (stmt.kind==StmtKind::Val && !stmt.annotation && stmt.expressions.size()==1 &&
+                             stmt.expressions.front().kind==ExprKind::Name)
+                        origin=lookup(stmt.expressions.front().name).origin;
+                    bind(stmt.name,&stmt,depth,nullptr,origin);
                 }
             }
             restore(base);
@@ -11280,7 +11288,15 @@ private:
             if (type->nominal=="Range" && type->type_arguments.size()==2) return type->type_arguments[0];
         }
         if ((source.kind==ExprKind::List || source.kind==ExprKind::Array) && !source.target &&
-            !source.args.empty() && source.args.front().kind==ExprKind::Literal && source.args.front().literal) {
+            !source.args.empty()) {
+            // Signs are separate syntax nodes. Keep homogeneous numeric
+            // literal lists usable as hints without evaluating expressions.
+            if (std::all_of(source.args.begin(),source.args.end(),integer_literal_shape))
+                return Type::big_integer();
+            if (std::all_of(source.args.begin(),source.args.end(),[](const Expr& item) {
+                    return float_literal_shape(item,false);
+                })) return Type::floating(64);
+            if (source.args.front().kind!=ExprKind::Literal || !source.args.front().literal) return {};
             const auto& type=source.args.front().literal->type;
             if (std::all_of(source.args.begin(),source.args.end(),[&](const Expr& item) {
                     return item.kind==ExprKind::Literal && item.literal && item.literal->type==type;
