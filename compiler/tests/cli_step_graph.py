@@ -698,6 +698,41 @@ function boot(x: UInt[64]) -> UInt[64]:
                 out = subprocess.check_output([cli, mode, "--steps", str(budget), path, entry, str(arg)], timeout=10)
                 assert int(out) == 83, (entry, arg, out)
 
+    # Propagate the first visible argument through both alternatives.
+    # The unrestricted second argument must never be treated as the slot.
+    assert dispatch_targets(masked, "delegated") == limited
+    broader = masked.replace("return send(x & 5,", "return send(x & 7,")
+    assert dispatch_targets(broader, "delegated") == complete
+    # Another caller expands the set even if the indirect site is narrow.
+    direct = masked.replace("    return send(x & 5,", """    if x == 2:
+        return dispatch(x, x)
+    return send(x & 5,""")
+    assert dispatch_targets(direct, "delegated") == complete
+    # Hidden captures are separate from operands. Only the visible
+    # parameter has a proven mask, the captured input remains arbitrary.
+    explicit = masked.replace("        send = route", "        send = (slot, n) => dispatch(slot, x >> 12)")
+    hidden = masked.replace("        send = route", "        send = (slot, n) => dispatch(x & 7, n)")
+    assert dispatch_targets(explicit, "delegated") == limited
+    assert dispatch_targets(hidden, "delegated") == complete
+    predicate = masked + """
+function check_slot(slot: UInt[64]) -> Bool:
+    return dispatch(slot, 3) > 0
+
+function check_indirect(x: UInt[64]) -> Bool:
+    val check: (UInt[64]) -> Bool effects [] = check_slot
+    return check(x & 5)
+"""
+    assert dispatch_targets(predicate, "check_indirect") == limited
+    for source, args in [(masked, (0x53000, 0x51001, 0x53008, 0x5100d)),
+                         (broader, (0x52002, 0x5200a)),
+                         (explicit, (0x53008, 0x5100d)), (hidden, (0x5200a,))]:
+        path.write_text(source)
+        budget = automatic("delegated", graph("delegated"))
+        for mode in ("run", "jit"):
+            for arg in args:
+                out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "delegated", str(arg)], timeout=10)
+                assert int(out) == 83, (arg, out)
+
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.
     path.write_text("""function inc(x: Int) -> Int:

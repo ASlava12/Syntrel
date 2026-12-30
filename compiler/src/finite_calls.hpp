@@ -3,6 +3,7 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/Transforms/Utils/CallPromotionUtils.h>
 #include <map>
+#include <set>
 #include <unordered_map>
 #include <vector>
 
@@ -23,7 +24,7 @@ inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& t
         std::vector<Call> callers,calls;
         IndexDomains values;
         IndexDomain result;
-        bool external{},needed{},queued{};
+        bool external{},referenced{},needed{},queued{};
         unsigned visits{};
         IndexDomain get(Reg id) const {
             auto it=values.find(id);
@@ -32,6 +33,9 @@ inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& t
     };
     using array_bounds::u64;
     std::unordered_map<const Function*,State> states;
+    // Unknown sites may invoke any compatible function value. Group by
+    // necessary ABI properties only, including after effect widening.
+    std::set<std::pair<std::size_t,TypeKind>> unresolved;
     for (std::size_t i=0;i<code.discovered.size();++i) {
         auto* f=code.discovered[i];
         auto& state=states[f];
@@ -42,23 +46,24 @@ inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& t
             for (const auto& inst:f->blocks[b].instructions) {
                 for (const auto& task:inst.task_callees) states[code.definitions.at(task)].external=true;
                 if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate)
-                    states[code.definitions.at(inst.callee)].external=true;
+                    states[code.definitions.at(inst.callee)].referenced=true;
                 auto link=[&](const Function* target) {
                     state.calls.push_back({target,&inst});
                     states[target].callers.push_back({f,&inst});
                 };
                 if (inst.op==Op::Call) link(code.definitions.at(inst.callee));
-                else if (inst.op==Op::CallIndirect && u64(inst.result.type)) {
-                    // Only a completed analysis can supply an exhaustive
-                    // set. Captures and indirect arguments remain unknown.
-                    if (auto it=known.find(&inst);it!=known.end())
-                        for (auto* target:it->second) {
-                            states[target].external=true;
-                            link(target);
-                        }
+                else if (inst.op==Op::CallIndirect) {
+                    auto it=known.find(&inst);
+                    if (it==known.end() || it->second.empty())
+                        unresolved.emplace(inst.operands.size()-1,inst.result.type.kind);
+                    else
+                        for (auto* target:it->second) link(target);
                 }
             }
     }
+    for (auto& [f,state]:states)
+        if (state.referenced && unresolved.contains({f->visible_parameter_count(),f->result.kind}))
+            state.external=true;
     // Follow arguments upstream and known UInt64 returns downstream.
     std::vector<const Function*> dependencies;
     for (auto* f:code.discovered) if (tables.contains(f)) dependencies.push_back(f);
@@ -92,10 +97,13 @@ inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& t
         IndexDomains inputs;
         if (!state.external) for (auto [caller,site]:state.callers) {
             const auto& source=states.at(caller);
-            for (std::size_t j=0;j<f->parameters.size();++j) {
+            // Indirect calls start with the callable. Hidden captures
+            // are supplied by its environment, never by these operands.
+            const auto offset=call_argument_offset(site->op);
+            for (std::size_t j=0;j<f->visible_parameter_count();++j) {
                 const auto& p=f->parameters[j];
                 if (!u64(p.type)) continue;
-                const auto d=source.get(site->operands.at(j));
+                const auto d=source.get(site->operands.at(j+offset));
                 auto [it,first]=inputs.emplace(p.id,d);
                 if (!first) it->second=it->second.join(d);
             }
@@ -357,7 +365,7 @@ inline FiniteCalls finite_calls(const auto& code) {
             for (const auto& inst:b.instructions) remember(inst.result);
         }
     }
-    // Start with unrestricted indirect results. Each round consumes
+    // Start with unrestricted indirect arguments and results. Each round consumes
     // only complete target sets from the preceding round. A chain of
     // indexed selectors can expose another refinement at each step.
     FiniteCalls known;
@@ -367,7 +375,7 @@ inline FiniteCalls finite_calls(const auto& code) {
         if (tables.empty() || calls==known) return calls;
         if (round==0 && std::none_of(calls.begin(),calls.end(),[](const auto& entry) {
                 const auto* site=entry.first;
-                return site->op==Op::CallIndirect && array_bounds::u64(site->result.type);
+                return site->op==Op::CallIndirect;
             })) return calls;
         known=std::move(calls);
     }

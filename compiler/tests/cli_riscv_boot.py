@@ -482,8 +482,7 @@ function boot(x: UInt[64]) -> UInt[64]:
             execute(0, b"")
     assert max(limits[:2]) < limits[2], limits
 
-    # Taking dispatch's address adds an unrestricted source alongside
-    # the direct calls. The indirect branch needs audit's larger frame.
+    # The indirect branch passes 2, adding audit alongside the direct calls.
     callback.write_text(masked.read_text().replace("    return dispatch((x & 4) | 1, x >> 12)",
         """    val fn: (UInt[64], UInt[64]) -> UInt[64] effects [] = dispatch
     return fn(2, x >> 12)"""))
@@ -524,6 +523,47 @@ function boot(x: UInt[64]) -> UInt[64]:
                 link()
                 execute(0, b"")
         assert limits[0] < limits[1], limits
+
+    # Identical indirect targets, but only the wider argument admits audit.
+    callback.write_text(masked.read_text().replace("return send(x & 5,", "return send(x & 7,"))
+    limits = []
+    for source, args in [(masked, (0x53000, 0x51001, 0x53008, 0x5100d)),
+                         (callback, (0x52002, 0x5200a))]:
+        _, reserve = emit(source, "delegated", page)
+        limits.append(reserve)
+        for arg in args:
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {arg}"))
+            link()
+            execute(0, b"")
+    assert limits[0] < limits[1], limits
+
+    # An unresolved site can still reach dispatch with slot 2. Narrowing
+    # from the direct call alone would incorrectly remove audit.
+    source = masked.read_text()
+    callback.write_text(source[:source.index("function boot")] +
+                        source[source.index("function dispatch"):source.index("function route")] +
+                        """function other(slot: UInt[64], n: UInt[64]) -> UInt[64]:
+    return n + 1
+
+function forwarder(f: (UInt[64], UInt[64]) -> UInt[64] effects []) -> (UInt[64], UInt[64]) -> UInt[64] effects []:
+    return f
+
+function boot(x: UInt[64]) -> UInt[64]:
+    if (x & 8) == 0:
+        return dispatch(x & 5, x >> 12)
+    val forward: ((UInt[64], UInt[64]) -> UInt[64] effects []) -> (UInt[64], UInt[64]) -> UInt[64] effects [] effects [] = forwarder
+    var initial: (UInt[64], UInt[64]) -> UInt[64] effects [] = dispatch
+    if (x & 16) != 0:
+        initial = other
+    val send = forward(initial)
+    return send(x & 7, x >> 12)
+""")
+    emit(callback, "boot", page, unknown=b"indirect call")
+    for arg in (0x53000, 0x5200a, 0x5201a):
+        injected.write_text(template.replace("li t0, 0x53000", f"li t0, {arg}"))
+        assemble(injected)
+        link()
+        execute(0, b"")
 
     # The indirect forwarder's parameter is opaque. A dynamic read
     # must keep the indirect call even when the other slot is known.

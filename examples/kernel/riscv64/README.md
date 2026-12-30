@@ -3115,3 +3115,27 @@ syntrel jit --steps 73 "$src" chained 331784
 
 Если в ветке `if` присвоить `select = raw_slot`, индекс 2 снова
 станет возможным. Тест QEMU проверяет этот случай на входе `0x5200a`.
+
+### Индекс в аргументах косвенного вызова (ADR 1165)
+
+В [masked_table.lsyn](masked_table.lsyn) функция `delegated` присваивает
+переменной `send` одну из двух функций, `dispatch` или `route`.
+Обе получают индекс `x & 5`. По обоим путям диспетчер может вызвать
+только `inc` или `dec`.
+
+```sh
+src=examples/kernel/riscv64/masked_table.lsyn
+syntrel step-graph "$src" delegated
+syntrel step-bound "$src" delegated
+syntrel run --steps 48 "$src" delegated 339968
+syntrel jit --steps 48 "$src" delegated 331789
+syntrel emit-object "$src" delegated delegated.o riscv64-virt --stack-guard --report
+```
+
+Оба запуска возвращают 83. На том же исходном коде расчётная граница
+снизилась с 50 до 48 шагов при глубине 4, а запас стека с защитными
+кадрами — с 3568 до 2784 байт.
+
+Если передать `x & 7`, через обе функции станет доступна ячейка 2
+с обработчиком `audit`. Тест QEMU проверяет этот случай на входах
+`0x52002` и `0x5200a`.

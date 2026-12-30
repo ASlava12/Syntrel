@@ -99,3 +99,9 @@ function chained(x: UInt[64]) -> UInt[64]:
 
 function raw_slot(x: UInt[64]) -> UInt[64]:
     return x & 7
+
+function delegated(x: UInt[64]) -> UInt[64]:
+    var send: (UInt[64], UInt[64]) -> UInt[64] effects [] = dispatch
+    if (x & 8) != 0:
+        send = route
+    return send(x & 5, x >> 12)
