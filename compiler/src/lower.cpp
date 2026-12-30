@@ -224,7 +224,8 @@ public:
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform console I/O",expression.span);
             if (expression.kind==ExprKind::TaskScope)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot suspend for tasks",expression.span);
-            if (virt_register(expression.kind) || expression.kind==ExprKind::VirtUserWrite)
+            if (virt_register(expression.kind) || expression.kind==ExprKind::VirtUserWrite ||
+                expression.kind==ExprKind::VirtProcessId)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform device I/O",expression.span);
             if (expression.kind==ExprKind::Tcp || expression.kind==ExprKind::TcpClient)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform network I/O",expression.span);
@@ -432,6 +433,7 @@ private:
         case ExprKind::TryConvert: return Op::TryConvert;
         case ExprKind::TryConstruct: return Op::TryConstruct;
         case ExprKind::FindBytes: return Op::FindBytes;
+        case ExprKind::VirtProcessId: return Op::VirtProcessId;
         case ExprKind::VirtUserWrite: return Op::VirtUserWrite;
         case ExprKind::VirtUartStatus: case ExprKind::VirtUartWrite:
         case ExprKind::VirtTime: case ExprKind::VirtCompare:

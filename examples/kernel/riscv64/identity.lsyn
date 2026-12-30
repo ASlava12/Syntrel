@@ -1,0 +1,11 @@
+from std import riscv_virt
+
+function program() -> UInt[64]:
+    effects [io]
+    val pid = riscv_virt.process_id()
+    var i: UInt[64] = 0
+    while i < 300000:
+        i += 1
+    if pid != riscv_virt.process_id():
+        return 0
+    return pid

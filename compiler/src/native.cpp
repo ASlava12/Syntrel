@@ -3316,6 +3316,11 @@ class Generator {
                 llvm::Value* value=nullptr;
                 if (inst.op==Op::Constant)
                     value=literal(*inst.literal,error_site,location,f.result);
+                else if (inst.op==Op::VirtProcessId) {
+                    auto* pid=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),{i64()},false),
+                        "ecall","={x10},{x17},~{memory}",true);
+                    value=b_.CreateCall(pid,{b_.getInt64(3)});
+                }
                 else if (inst.op==Op::VirtUserWrite) {
                     // Materialize the user's array in this guarded stack frame.
                     // The example kernel restores every GPR except a0.

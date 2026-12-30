@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as work:
     total = n * (n + 1) // 2
     squares = m * (m + 1) * (2 * m + 1) // 6
 
-    def boot(expected=None, status=0, markers=(b"SQ", b"QS")):
+    def boot(expected=None, status=0, markers=(b"SQ", b"QS"), records=()):
         result = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", "1",
                                  "-icount", "shift=3", "-m", "128M", "-bios", "none", "-display",
                                  "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
@@ -46,8 +46,23 @@ with tempfile.TemporaryDirectory() as work:
         if status == 13:
             assert not result.stdout, result
             return
-        assert result.stdout[:-68] in markers and result.stdout.endswith(b"\n"), result
-        a, b, x, y = [int(value, 16) for value in result.stdout[-68:].split()]
+        summary, *rows = result.stdout.splitlines(keepends=True)
+        assert summary[:-68] in markers and summary.endswith(b"\n"), result
+        a, b, x, y = [int(value, 16) for value in summary[-68:].split()]
+        assert len(rows) == len(records), result
+        counts = [0, 0]
+        for pid, (row, record) in enumerate(zip(rows, records), 1):
+            tag, ident, slot, kind, value, switches = row.split()
+            assert tag == b"P" and int(ident, 16) == pid, row
+            slot, switches = int(slot, 16), int(switches, 16)
+            assert (slot, kind, int(value, 16)) == record, row
+            if kind == b"R":
+                assert switches == 0, row
+            elif kind == b"E":
+                assert switches >= 2, row
+            counts[slot] += switches
+        if records:
+            assert counts == [x, y], result
         assert (a, b) == expected, result
         if not status:
             assert min(x, y) >= 2, result
@@ -307,3 +322,26 @@ clean:
     subprocess.run([sys.executable, "-B", src / "build_elf.py", out, "--cli", sys.argv[1],
                     "--next", src / "squares.lsyn", "--next", src / "sum.lsyn"], check=True)
     boot((squares, total), markers=(b"SQSQ", b"SQQS"))
+
+    # The same binary must see a distinct stable ID for every launch, even
+    # when three consecutive programs run on the same physical pages.
+    subprocess.run([sys.executable, "-B", src / "build_elf.py", out, "--cli", sys.argv[1],
+                    "--results", "--first", src / "identity.lsyn",
+                    "--next", src / "identity.lsyn", "--next", src / "identity.lsyn"], check=True)
+    identity = first.read_bytes()
+    boot((4, squares), markers=(b"Q",), records=[
+        (0, b"E", 1), (1, b"E", squares), (0, b"E", 3), (0, b"E", 4)])
+    first.write_bytes(one)
+    second.write_bytes(identity)
+    build_elf.embed(out, results=True)
+    boot((total, 4), markers=(b"S",), records=[
+        (0, b"E", total), (1, b"E", 2), (1, b"E", 3), (1, b"E", 4)])
+
+    # A rejected image reserves its sequence number but never runs.
+    # A successful successor cannot erase either that error or the user fault.
+    first.write_bytes(crashed)
+    second.write_bytes(two)
+    (out / "queued_0.elf").write_bytes(one[:32])
+    build_elf.embed(out, results=True)
+    boot((4, squares), 9, (b"Q",), records=[
+        (0, b"F", 2), (1, b"E", squares), (0, b"R", 13), (0, b"E", 4)])

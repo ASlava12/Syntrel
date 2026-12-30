@@ -73,3 +73,8 @@ public function user_write(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64
 public function user_put_byte(value: UInt[8]) -> Bool:
     effects [io]
     return user_write(array.fill(value, 64), 1) == 1
+
+# U-mode only. Stable for this launch even when the kernel reuses a slot.
+public function process_id() -> UInt[64]:
+    effects [io]
+    return pid_ecall()

@@ -263,6 +263,9 @@ function size(data: Bytes) -> UInt[64]:
             check_header(virt, data)
             # fence iorw, iorw (0x0ff0000f) on each side of both MMIO operations.
             assert data.count(struct.pack("<I", 0x0ff0000f)) >= 4
+        identity = board.with_name("identity.lsyn")
+        run("emit-object", identity, "program", obj, virt, "--stack-guard")
+        assert struct.pack("<I", 0x73) in obj.read_bytes()
         user = board.with_name("tasks.lsyn")
         run("emit-object", user, "work", obj, virt, "--stack-guard")
         assert struct.pack("<I", 0x73) in obj.read_bytes()  # ecall
@@ -272,6 +275,8 @@ function size(data: Bytes) -> UInt[64]:
         assert not any(row.startswith(("runtime\t", "undefined\t")) for row in rows)
         original = obj.read_bytes()
         for target in (name, targets[name], "linux-riscv64", "linux-x64"):
+            error = run("emit-object", identity, "program", obj, target, fail=True)
+            assert "requires riscv64-virt" in error and obj.read_bytes() == original
             error = run("emit-object", user, "work", obj, target, fail=True)
             assert "requires riscv64-virt" in error and obj.read_bytes() == original
             error = run("emit-object", timer, "tick", obj, target, fail=True)
@@ -279,6 +284,7 @@ function size(data: Bytes) -> UInt[64]:
             error = run("emit-object", board, "boot", obj, target, fail=True)
             assert "requires riscv64-virt" in error and obj.read_bytes() == original
         for mode in ("jit", "run"):
+            assert "requires riscv64-virt" in run(mode, identity, "program", fail=True)
             assert "requires riscv64-virt" in run(mode, user, "work", "17", "5", fail=True)
             assert "requires riscv64-virt" in run(mode, timer, "tick", "0", "0", fail=True)
             assert "requires riscv64-virt" in run(mode, board, "boot", "339968", fail=True)
@@ -292,6 +298,9 @@ function size(data: Bytes) -> UInt[64]:
              "    effects []\n    return riscv_virt.user_put_byte(65)\n", b"E_EFFECT"),
             ("from std import riscv_virt\nfunction f() -> Bool:\n"
              "    requires riscv_virt.user_put_byte(65)\n    return true\n", b"E_EFFECT"),
+            (identity.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
+            ("from std import riscv_virt\nfunction f() -> UInt[64]:\n"
+             "    requires riscv_virt.process_id() > 0\n    return 0\n", b"E_EFFECT"),
             (board.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
             (timer.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
             ("from std import riscv_virt\nfunction f() -> UInt[64]:\n"

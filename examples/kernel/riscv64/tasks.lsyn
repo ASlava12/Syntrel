@@ -73,3 +73,27 @@ function console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
             break
         sent += 1
     return sent
+
+# One row per image in submission order, including rejected queue entries.
+function process_row(pid: UInt[64], outcome: UInt[64], slot: UInt[64], value: UInt[64], switches: UInt[64]) -> Bool:
+    effects [io]
+    var kind: UInt[8] = 69
+    if outcome == 2:
+        kind = 70
+    elif outcome == 3:
+        kind = 82
+    elif outcome != 1:
+        return false
+    if not riscv_virt.put_byte(80) or not riscv_virt.put_byte(32):
+        return false
+    if not riscv_virt.put_hex(pid) or not riscv_virt.put_byte(32):
+        return false
+    if not riscv_virt.put_hex(slot) or not riscv_virt.put_byte(32):
+        return false
+    if not riscv_virt.put_byte(kind) or not riscv_virt.put_byte(32):
+        return false
+    if not riscv_virt.put_hex(value) or not riscv_virt.put_byte(32):
+        return false
+    if not riscv_virt.put_hex(switches):
+        return false
+    return riscv_virt.put_byte(10)

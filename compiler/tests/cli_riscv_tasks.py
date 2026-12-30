@@ -227,6 +227,19 @@ checked_peer:""".replace("SLOT", str(slot)))
 """
 
     requests = """
+    # The two fixed tasks have PIDs 1 and 2, regardless of the user registers.
+    li a0, -1
+    li a1, 123
+    li a7, 3
+    xori s0, s0, 1
+    ecall
+    xori s0, s0, 1
+    addi t0, s0, 1
+    bne a0, t0, bad_write
+    li t0, 123
+    bne a1, t0, bad_write
+    li t0, 3
+    bne a7, t0, bad_write
     bnez s0, normal_work
     li t0, 90
     sb t0, 0(s1)

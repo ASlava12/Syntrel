@@ -23,6 +23,10 @@ programs:
     .zero 128
 consumed:
     .zero 8
+active_processes:
+    .zero 32                    # PID and timer switches for each slot
+process_records:
+    .zero 32 * IMAGE_COUNT      # outcome, slot, value, switches by PID - 1
 
 .section .program_pool,"aw",@nobits
 .balign 4096
@@ -58,6 +62,11 @@ load_programs:
     call load_image
     bnez a0, invalid_image
     fence.i
+    la t0, active_processes
+    li t1, 1
+    sd t1, 0(t0)
+    li t1, 2
+    sd t1, 16(t0)
     ld ra, 344(sp)
     addi sp, sp, 352
     ret
@@ -178,6 +187,14 @@ invalid_image:
 # other_context. Use the bootstrap stack for loading and leave that frame alone.
 retire_program:
     la sp, stack_top
+    la s7, active_processes
+    slli t0, s0, 4
+    add s7, s7, t0
+    ld a0, 0(s7)
+    ld a3, 8(s7)
+    call store_record
+    sd zero, 0(s7)
+    sd zero, 8(s7)
     addi sp, sp, -64
     sd s0, 0(sp)
     la t0, state
@@ -269,6 +286,11 @@ next_image:
     call load_image
     addi sp, sp, 352
     beqz a0, publish_image
+    addi a0, s6, 2
+    li a1, 3
+    li a2, 13
+    li a3, 0
+    call store_record
     # Malformed queued images never reach the copy step. Keep the peer alive
     # and remember the rejection even if another queued image succeeds.
     la t0, failed_slots
@@ -286,6 +308,8 @@ next_image:
 publish_image:
     fence.i
     call build_root
+    addi t0, s6, 2
+    sd t0, 0(s7)
     la t0, trap_stack_top
     addi t0, t0, -272
     ld t1, 0(s2)
@@ -318,5 +342,57 @@ scrub_word:
     sd zero, 0(a0)
     addi a0, a0, 8
     bltu a0, a1, scrub_word
+    ret
+.option pop
+
+.option push
+.option norelax
+# a0 = one-based launch ID. Commit the outcome last, exactly once.
+store_record:
+    addi t0, a0, -1
+    li t1, IMAGE_COUNT
+    bgeu t0, t1, timer_failed
+    slli t0, t0, 5
+    la t1, process_records
+    add t0, t0, t1
+    ld t1, 0(t0)
+    bnez t1, timer_failed
+    sd s0, 8(t0)
+    sd a2, 16(t0)
+    sd a3, 24(t0)
+    sd a1, 0(t0)
+    ret
+
+print_results:
+    .if PRINT_RESULTS
+    addi sp, sp, -80
+    sd ra, 72(sp)
+    li s2, 1
+    la s3, process_records
+report_next:
+    sd s2, 0(sp)
+    .irp offset,0,8,16,24
+    ld t0, \offset(s3)
+    sd t0, (8 + \offset)(sp)
+    .endr
+    mv a0, sp
+    li a1, 40
+    addi a2, sp, 40
+    li a3, 1
+    li a4, 1048576
+    li a5, 16
+    addi a6, sp, 48
+    la a7, trap_stack_bottom
+    call syntrel_entry_stack_as_process_row
+    bnez a0, report_failed
+    lbu t0, 40(sp)
+    beqz t0, report_failed
+    addi s3, s3, 32
+    addi s2, s2, 1
+    li t0, IMAGE_COUNT
+    bleu s2, t0, report_next
+    ld ra, 72(sp)
+    addi sp, sp, 80
+    .endif
     ret
 .option pop

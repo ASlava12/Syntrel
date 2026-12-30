@@ -403,7 +403,21 @@ user_trap:
     bne t0, t1, check_timer
     li t1, 2
     beq a7, t1, user_write
-    j complete_task
+    li t1, 3
+    bne a7, t1, complete_task
+    # getpid uses only trusted scheduler state, never a user-supplied slot.
+    la t0, state
+    ld t0, 0(t0)
+    .ifdef ELF_TASKS
+    slli t0, t0, 4
+    la t1, active_processes
+    add t0, t0, t1
+    ld t0, 0(t0)
+    beqz t0, timer_failed
+    .else
+    addi t0, t0, 1
+    .endif
+    j syscall_return
 check_timer:
     li t1, 0x8000000000000007
     bne t0, t1, complete_task
@@ -512,6 +526,7 @@ copy_buffer:
 write_return:
     ld ra, 88(sp)
     addi sp, sp, 96
+syscall_return:
     sd t0, 80(sp)
     ld t1, 256(sp)
     addi t1, t1, 4               # ecall always occupies four bytes
@@ -541,6 +556,10 @@ complete_task:
     addi sp, sp, 64
     la t0, state
     ld s0, 0(t0)
+    .ifdef ELF_TASKS
+    addi a1, t3, 1               # 1 = exit, 2 = user fault
+    mv a2, t2
+    .endif
     la t0, failed_slots
     ld t1, 0(t0)
     sll t3, t3, s0
@@ -584,6 +603,9 @@ all_done:
     bnez a0, report_failed
     lbu t1, 0(sp)
     beqz t1, report_failed
+    .ifdef ELF_TASKS
+    call print_results
+    .endif
     la t1, failed_slots
     ld t1, 0(t1)
     li t0, 0x5555
@@ -658,6 +680,14 @@ check_switch:
     la t4, work_end
     .endif
     bgeu t3, t4, swap_context
+    .ifdef ELF_TASKS
+    la t3, active_processes
+    slli t4, t2, 4
+    add t3, t3, t4
+    ld t4, 8(t3)
+    addi t4, t4, 1
+    sd t4, 8(t3)
+    .endif
     la t3, preemptions
     slli t2, t2, 3
     add t3, t3, t2

@@ -9152,6 +9152,11 @@ private:
             return chain(input,nesting,expected,origin);
         }
         if (!input.steps.empty()) fail("E_HIR","unexpected operator sequence",s);
+        if (input.kind==ExprKind::VirtProcessId) {
+            arity(0);
+            out.type=Type::natural(64);
+            return out;
+        }
         if (input.kind==ExprKind::VirtUserWrite) {
             arity(2);
             for (auto type:{Type::array(Type::natural(8),64),Type::natural(64)}) {

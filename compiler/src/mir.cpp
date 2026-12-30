@@ -1441,6 +1441,10 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::StreamEnd: case Op::StreamEndParent:
         arity(0);expect(inst.result.type,Type::unit(),s);break;
+    case Op::VirtProcessId:
+        arity(0);
+        expect(inst.result.type,Type::natural(64),s);
+        break;
     case Op::VirtUserWrite:
         arity(2);
         expect(args[0],Type::array(Type::natural(8),64),s);
