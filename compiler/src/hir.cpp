@@ -10754,9 +10754,9 @@ private:
     // A passing site shares its lexical environment between all callbacks.
     // An argument name introduced after the lambda must not be read from
     // the resolver's (earlier) environment.
-    struct CallbackCall {
-        const Expr* call{};
-        const CallbackCall* parent{};
+    struct HintNode {
+        const Expr* expression{};
+        const HintNode* parent{};
         std::size_t parent_slot{},callee_depth{};
         const Type* expected{};
         struct Argument {
@@ -10769,7 +10769,7 @@ private:
         std::vector<Argument> args;
     };
     struct CallbackSite {
-        const CallbackCall* source;
+        const HintNode* source;
         std::size_t position,depth;
     };
     struct LambdaUses {
@@ -10789,7 +10789,7 @@ private:
         LambdaCalls calls;
         // Nested producers need the same lexical snapshot as the consumer.
         // Map nodes keep passing-site pointers stable while indexing the block.
-        std::map<const Expr*,CallbackCall> producers;
+        std::map<const Expr*,HintNode> producers;
         std::map<std::string_view,std::vector<Binding>> bindings;
         std::vector<std::string_view> path;
         std::vector<std::pair<const Expr*,const Expr*>> pending;
@@ -10850,36 +10850,46 @@ private:
             }
             return depth;
         }
+        static bool aggregate(ExprKind kind) {
+            return kind==ExprKind::Tuple || kind==ExprKind::Record ||
+                   kind==ExprKind::List || kind==ExprKind::Array;
+        }
         void callbacks(const Expr& call,const Expr* pipe) {
             if (calls.empty() || !call.owner_specialization.empty()) return;
+            const bool literal=aggregate(call.kind);
             auto root=std::string_view(call.name).substr(0,call.name.find('.'));
-            auto target=lookup(root);
+            auto target=literal?Binding{}:lookup(root);
             auto argument=[&](const Expr& arg){return arg.kind==ExprKind::PipeInput?pipe:&arg;};
             auto& source=producers[&call];
-            source.call=&call;
+            source.expression=&call;
+            if (literal && call.target) source.expected=&*call.target;
             source.callee_depth=target.depth;
-            source.args.reserve(call.args.size());
-            for (const auto& item:call.args) {
-                auto* arg=argument(item);
+            // Only calls need sibling type snapshots. A large literal
+            // needs just a parent link for each relevant child.
+            if (!literal) source.args.reserve(call.args.size());
+            for (std::size_t i=0;i<call.args.size();++i) {
+                auto* arg=argument(call.args[i]);
                 if (!arg) return;
                 // Link only actual argument expressions. Following a name
                 // back to its initializer would cross a statement boundary.
                 const auto& child=hint_stage(*arg);
-                if (child.kind==ExprKind::Call && child.owner_specialization.empty()) {
+                if ((child.kind==ExprKind::Call || aggregate(child.kind)) && child.owner_specialization.empty()) {
                     auto& nested=producers[&child];
                     nested.parent=&source;
-                    nested.parent_slot=source.args.size();
+                    nested.parent_slot=i;
                 }
                 auto local=arg->kind==ExprKind::Name?lookup(arg->name):Binding{};
                 auto* decl=local.declaration;
+                if (decl && target.depth<local.depth) {
+                    if (auto entry=calls.find(decl);entry!=calls.end())
+                        entry->second.passed.push_back({&source,i,local.depth});
+                }
+                if (literal) continue;
                 auto* type=decl && !local.capture && decl->annotation?&*decl->annotation:nullptr;
                 const Expr* init=arg;
                 if (decl && !local.capture && (decl->kind==StmtKind::Val || decl->kind==StmtKind::Var) &&
                     decl->expressions.size()==1) init=&decl->expressions.front();
                 source.args.push_back({arg,local.depth,init,init==arg?source_depth(*arg):local.source_depth,type});
-                if (!decl || target.depth>=local.depth) continue;
-                if (auto entry=calls.find(decl);entry!=calls.end())
-                    entry->second.passed.push_back({&source,source.args.size()-1,local.depth});
             }
         }
         void expression(const Expr& root) {
@@ -10894,8 +10904,8 @@ private:
                 }
                 for (auto it=e->args.rbegin();it!=e->args.rend();++it)
                     pending.emplace_back(&*it,e->kind==ExprKind::Propagate?pipe:nullptr);
+                if (e->kind==ExprKind::Call || aggregate(e->kind)) callbacks(*e,pipe);
                 if (e->kind!=ExprKind::Call) continue;
-                callbacks(*e,pipe);
                 auto callee=lookup(e->name);
                 if (!callee.declaration) continue;
                 auto entry=calls.find(callee.declaration);
@@ -10932,7 +10942,7 @@ private:
                     if (root.kind==ExprKind::Name && expected->is_callable()) {
                         if (auto it=calls.find(lookup(root.name).declaration);it!=calls.end())
                             it->second.contextual.push_back(expected);
-                    } else if (auto it=producers.find(&hint_stage(root));it!=producers.end())
+                    } else if (auto it=producers.find(&hint_stage(root));it!=producers.end() && !it->second.expected)
                         it->second.expected=expected;
                 }
                 if (!stmt.body.empty()) {
@@ -11072,11 +11082,11 @@ private:
     // Request either an argument's expected type or the producer's result.
     // Only signatures participate. Actual evaluation and checking of
     // arguments, modes and effects remain at the original call sites.
-    std::optional<Type> generic_call_hint(const CallbackCall& input,std::size_t depth,
+    std::optional<Type> generic_call_hint(const HintNode& input,std::size_t depth,
                                   std::optional<std::size_t> position,SourceHints& hints,std::size_t nesting,
                                   const Type* context=nullptr,bool callback=false) {
-        if (!input.call || input.callee_depth>=depth) return {};
-        const auto& call=*input.call;
+        if (!input.expression || input.callee_depth>=depth) return {};
+        const auto& call=*input.expression;
         if (input.args.size()!=call.args.size()) return {};
         auto root=call.name.substr(0,call.name.find('.'));
         if (auto local=bindings_.find(root);local!=bindings_.end()) {
@@ -11163,23 +11173,41 @@ private:
         // Walk the argument path once, then solve it outside in. At each
         // step generic_call_hint skips the child on that path. Its sibling
         // queries run bottom up only, so they cannot re-enter this walk.
-        std::vector<const CallbackCall*> path;
+        std::vector<const HintNode*> path;
         for (auto* child=site.source;child->parent && !child->expected;child=child->parent) {
             // Each edge goes to an enclosing AST node, including a pipe's
             // next stage. This iterative path is bounded by the indexed calls.
             if (child->parent->callee_depth>=site.depth) break;
             path.push_back(child);
         }
-        std::optional<Type> context;
+        // A projected element borrows from the enclosing type. Keep the
+        // latest substitution alive until the next call consumes it.
+        std::optional<Type> owner;
+        const Type* context=nullptr;
+        auto project=[&](const HintNode& node,std::size_t slot,bool callback) -> const Type* {
+            if (!node.expression) return nullptr;
+            const auto& value=*node.expression;
+            if (value.kind==ExprKind::Call) {
+                owner=generic_call_hint(node,site.depth,slot,hints,0,context,callback);
+                return owner && (callback || !symbolic(*owner))?&*owner:nullptr;
+            }
+            const auto* type=node.expected?node.expected:context;
+            if (!type) return nullptr;
+            if (value.kind==ExprKind::List && type->is_list()) return &type->elements.front();
+            if (value.kind==ExprKind::Array && type->is_array() && value.args.size()==type->extent)
+                return &type->elements.front();
+            return product_element(value,*type,slot);
+        };
         while (!path.empty()) {
             auto* child=path.back();
             path.pop_back();
-            context=generic_call_hint(*child->parent,site.depth,child->parent_slot,hints,0,
-                                      context?&*context:nullptr);
-            if (context && symbolic(*context)) context.reset();
+            context=project(*child->parent,child->parent_slot,false);
         }
-        return generic_call_hint(*site.source,site.depth,site.position,hints,0,
-                                 context?&*context:nullptr,true);
+        if (auto* type=project(*site.source,site.position,true);type && type->is_callable()) {
+            if (owner && type==&*owner) return owner;
+            return *type;
+        }
+        return {};
     }
     void infer_lambda_inputs(Expr& lambda,const LambdaUses& uses) {
         std::map<const Stmt*,std::optional<Type>> items;

@@ -89,6 +89,14 @@ function pipeline() -> List[Int]:
 
 assert ordered() == []
 assert pipeline() == ordered()
+function grouped() -> List[(Bool, List[Int])]:
+    val positive = x => x > 0
+    return [(true, list.sorted(list.filter([], positive)))]
+assert grouped() == [(true, [])]
+val next_item = x => x + 1
+val operations: Array[(Int) -> Int effects [], 1] = Array(next_item)
+val operation = operations[0]
+assert operation(41) == 42
 function keep_function[T](f: (T) -> T effects []) -> (T) -> T effects []:
     return f
 function next_value() -> (Int) -> Int effects []:
