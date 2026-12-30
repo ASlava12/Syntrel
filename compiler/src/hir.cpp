@@ -9200,6 +9200,16 @@ private:
             return chain(input,nesting,expected,origin);
         }
         if (!input.steps.empty()) fail("E_HIR","unexpected operator sequence",s);
+        if (auto op=atomic_op(input.kind)) {
+            arity(atomic_arity(*op));
+            for (const auto& arg:input.args) {
+                const auto type=Type::natural(out.args.empty()?6:64);
+                out.args.push_back(expr(arg,nesting+1,&type));
+                expect(out.args.back().type,type,out.args.back().span);
+            }
+            out.type=*op==Op::AtomicStore?Type::unit():Type::natural(64);
+            return out;
+        }
         if (input.kind==ExprKind::VirtProcessId) {
             arity(0);
             out.type=Type::natural(64);

@@ -1441,6 +1441,13 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::StreamEnd: case Op::StreamEndParent:
         arity(0);expect(inst.result.type,Type::unit(),s);break;
+    case Op::AtomicLoad: case Op::AtomicStore: case Op::AtomicAdd:
+    case Op::AtomicSwap: case Op::AtomicCas:
+        arity(atomic_arity(inst.op));
+        expect(args[0],Type::natural(6),s);
+        for (std::size_t n=1;n<args.size();++n) expect(args[n],Type::natural(64),s);
+        expect(inst.result.type,inst.op==Op::AtomicStore?Type::unit():Type::natural(64),s);
+        break;
     case Op::VirtProcessId:
         arity(0);
         expect(inst.result.type,Type::natural(64),s);

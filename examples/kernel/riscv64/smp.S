@@ -9,9 +9,6 @@
 state: .zero 16
 queue_failed: .zero 8
 uart_lock: .zero 8
-.balign 64
-next_ticket: .zero 8
-serving: .zero 8
 
 .section .text.start,"ax"
 # The sender runs under the allocator lock on the bootstrap stack.
@@ -91,18 +88,32 @@ new_pid:
     ld t0, 0(s2)
     bne t0, s1, corrupt
 
+# Private 32-byte frame: ticket, result, step counter, padding.
+.macro ticket_call fn, inputs, outputs
+    mv a0, sp
+    li a1, \inputs
+    addi a2, sp, 8
+    li a3, \outputs
+    li a4, 65536
+    li a5, 16
+    addi a6, sp, 16
+    addi a7, s2, 16
+    call syntrel_entry_stack_as_\fn
+    bnez a0, error
+.endm
+
 enter_dispatch:
     # User access has already been revoked locally. Wait on the private
     # stack, keeping the shared stack exclusive through the last load.
     save_worker
-    la t0, next_ticket
-    li t1, 1
-    amoadd.d t2, t1, (t0)
-    la t0, serving
+    addi sp, sp, -32
+    ticket_call take_ticket, 0, 8
+    ld t0, 8(sp)
+    sd t0, 0(sp)
 wait_ticket:
-    ld t1, 0(t0)
-    bne t1, t2, wait_ticket
-    fence r, rw
+    ticket_call wait_turn, 8, 1
+    lbu t0, 8(sp)
+    beqz t0, wait_ticket
     mv t0, sp
     la sp, stack_top
     addi sp, sp, -16
@@ -130,14 +141,14 @@ slot_idle:
     la t0, state
     ld t0, 8(t0)
     beqz t0, drained
+    # Restore the private stack and trusted floor before releasing.
     ld sp, 0(sp)
-    load_worker sp
-    addi sp, sp, 128
-    la t0, serving
-    ld t1, 0(t0)
-    addi t1, t1, 1
-    fence rw, w
-    sd t1, 0(t0)
+    addi t0, sp, 32
+    load_worker t0
+    ticket_call pass_turn, 8, 1
+    lbu t0, 8(sp)
+    beqz t0, corrupt
+    addi sp, sp, 160
     j wait_pid
 drained:
     la t0, last_pid

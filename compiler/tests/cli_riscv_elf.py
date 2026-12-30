@@ -828,6 +828,36 @@ ready_now:
         link_probe(instrument)
         smp_boot(2, [(0, b"E", 1), (1, b"E", 2)])
 
+    # Use two independent objects to exchange a generation through slot 63.
+    # A missing handoff leaves wait_turn false, so no work can complete.
+    # The counter and its copy must alias, while slot 62 stays independent.
+    ticket_source = (src / "tickets.lsyn").read_text()
+    probe = out / "atomic_probe.lsyn"
+    probe.write_text(ticket_source.replace("            return true", """            val marker = atomic.word(63)
+            if marker.load() != ticket:
+                return false
+            val counter = atomic.word(62)
+            val alias = counter
+            if counter.exchange(18446744073709551615) != 0:
+                return false
+            if alias.fetch_add(1) != 18446744073709551615 or counter.load() != 0:
+                return false
+            if marker.compare_exchange(ticket + 1, 0) != ticket or marker.load() != ticket:
+                return false
+            return true""").replace("    return atomic.word(8).compare_exchange", """    atomic.word(63).store(ticket + 1)
+    return atomic.word(8).compare_exchange"""))
+    for fn in ("wait_turn", "pass_turn"):
+        subprocess.run([sys.argv[1], "emit-object", probe, fn, out / (fn + ".o"),
+                        "riscv64-none", "--stack-guard", "--export", fn], check=True)
+    smp_images(8, *([identity] * 25))
+    names = subprocess.check_output(["llvm-nm", "-S", kernel]).splitlines()
+    bank, = [line.split() for line in names if line.endswith(b" __syntrel_atomic_words_v1")]
+    assert int(bank[0], 16) % 64 == 0 and int(bank[1], 16) == 512 and bank[2].lower() == b"b", bank
+    assert not subprocess.check_output(["llvm-nm", "-u", kernel])
+    smp_boot(8, [(i if i < 8 else None, b"E", i + 1) for i in range(25)])
+    # Restore the original two-image scenario for the IPI bounds test.
+    smp_images(2, identity, identity)
+
     # Out-of-bank hart IDs must return false without touching any device,
     # even if the caller's online count is too large.
     invalid = out / "invalid_ipi.lsyn"

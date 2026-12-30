@@ -1,0 +1,54 @@
+module std.atomic
+
+# Freestanding RV64. An image owns 64 initially zero shared words.
+# Copies of this handle refer to the same slot. No raw address escapes.
+public struct Word:
+    module slot: UInt[6]
+
+public function word(slot: UInt[6]) -> Word:
+    return Word(slot)
+
+# The compiler recognizes these private bridges only in this module.
+function read_word(slot: UInt[6]) -> UInt[64]:
+    effects [io]
+    return atomic_load(slot)
+
+function write_word(slot: UInt[6], value: UInt[64]) -> Unit:
+    effects [io]
+    return atomic_store(slot, value)
+
+function add_word(slot: UInt[6], amount: UInt[64]) -> UInt[64]:
+    effects [io]
+    return atomic_add(slot, amount)
+
+function swap_word(slot: UInt[6], value: UInt[64]) -> UInt[64]:
+    effects [io]
+    return atomic_swap(slot, value)
+
+function cas_word(slot: UInt[6], expected: UInt[64], value: UInt[64]) -> UInt[64]:
+    effects [io]
+    return atomic_cas(slot, expected, value)
+
+# All operations are sequentially consistent. Read-modify-write methods
+# return the old value, including on a failed strong compare_exchange.
+extend Word:
+    function load(borrow self: Self) -> UInt[64]:
+        effects [io]
+        return read_word(self.slot)
+
+    function store(borrow self: Self, value: UInt[64]) -> Unit:
+        effects [io]
+        return write_word(self.slot, value)
+
+    # Explicit modular counter operation, wrapping at 2^64.
+    function fetch_add(borrow self: Self, amount: UInt[64]) -> UInt[64]:
+        effects [io]
+        return add_word(self.slot, amount)
+
+    function exchange(borrow self: Self, value: UInt[64]) -> UInt[64]:
+        effects [io]
+        return swap_word(self.slot, value)
+
+    function compare_exchange(borrow self: Self, expected: UInt[64], value: UInt[64]) -> UInt[64]:
+        effects [io]
+        return cas_word(self.slot, expected, value)

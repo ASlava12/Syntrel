@@ -1,0 +1,25 @@
+from std import atomic
+
+# Two distinct cache lines in the kernel's shared word bank.
+function take_ticket() -> UInt[64]:
+    effects [io]
+    return atomic.word(0).fetch_add(1)
+
+# Bound each turn check so the caller can renew its execution budget.
+function wait_turn(ticket: UInt[64]) -> Bool:
+    effects [io]
+    val serving = atomic.word(8)
+    var remaining: UInt[8] = 64
+    while remaining > 0:
+        if serving.load() == ticket:
+            return true
+        remaining -= 1
+    return false
+
+# At most one ticket per process plus the bootstrap ticket. The queue
+# is bounded by the linked image. Reject stale or repeated releases.
+function pass_turn(ticket: UInt[64]) -> Bool:
+    effects [io]
+    if ticket == 18446744073709551615:
+        return false
+    return atomic.word(8).compare_exchange(ticket, ticket + 1) == ticket

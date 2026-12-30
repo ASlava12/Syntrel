@@ -1,3 +1,4 @@
+#include <span>
 #include "standard_sources.hpp"
 #include "source_project.hpp"
 #include "spelling_hint.hpp"
@@ -257,9 +258,16 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
             if (dependency) packages->verify_source(*dependency,it->second);
             unit=frontend::parse_source_unit(it->second,file,limits);
         }
-        if (contents && file=="<std.riscv_virt>") {
+        if (contents && (file=="<std.riscv_virt>" || file=="<std.atomic>")) {
             struct Bridge { std::string_view name,primitive; hir::ExprKind kind; };
-            static constexpr Bridge bridges[]={
+            static constexpr Bridge atomics[]={
+                {"read_word","atomic_load",hir::ExprKind::AtomicLoad},
+                {"write_word","atomic_store",hir::ExprKind::AtomicStore},
+                {"add_word","atomic_add",hir::ExprKind::AtomicAdd},
+                {"swap_word","atomic_swap",hir::ExprKind::AtomicSwap},
+                {"cas_word","atomic_cas",hir::ExprKind::AtomicCas},
+            };
+            static constexpr Bridge devices[]={
                 {"line_status","uart_status",hir::ExprKind::VirtUartStatus},
                 {"transmit","uart_write",hir::ExprKind::VirtUartWrite},
                 {"process_id","pid_ecall",hir::ExprKind::VirtProcessId},
@@ -269,11 +277,13 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
                 {"raise_ipi","write_msip",hir::ExprKind::VirtSignal},
                 {"clear_ipi","clear_msip",hir::ExprKind::VirtClearIpi},
             };
+            const std::span<const Bridge> bridges=file=="<std.atomic>"?
+                std::span<const Bridge>(atomics):std::span<const Bridge>(devices);
             for (auto& def:unit.program.functions) for (const auto& bridge:bridges) {
                 if (def.name!=bridge.name) continue;
                 auto& call=def.body.at(0).expressions.at(0);
                 if (call.kind!=hir::ExprKind::Call || call.name!=bridge.primitive)
-                    throw Diagnostic("E_HIR","invalid std.riscv_virt primitive",def.span);
+                    throw Diagnostic("E_HIR","invalid standard library primitive",def.span);
                 call.kind=bridge.kind;
                 call.name.clear();
             }

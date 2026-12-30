@@ -263,6 +263,18 @@ function size(data: Bytes) -> UInt[64]:
             check_header(virt, data)
             # fence iorw, iorw (0x0ff0000f) on each side of both MMIO operations.
             assert data.count(struct.pack("<I", 0x0ff0000f)) >= 4
+        tickets = board.with_name("tickets.lsyn")
+        for target in (name, virt):
+            for fn in ("take_ticket", "wait_turn", "pass_turn"):
+                rows = run("emit-object", tickets, fn, obj, target, "--stack-guard", "--report").splitlines()
+                assert not any(row.startswith(("runtime\t", "undefined\t")) for row in rows), rows
+                assert b"__syntrel_atomic_words_v1" in obj.read_bytes()
+        original = obj.read_bytes()
+        for target in ("linux-riscv64", "linux-x64"):
+            message = run("emit-object", tickets, "take_ticket", obj, target, fail=True)
+            assert "shared atomic words require" in message and obj.read_bytes() == original
+        for mode in ("jit", "run"):
+            assert "shared atomic words require" in run(mode, tickets, "take_ticket", fail=True)
         ipi = board.with_name("ipi.lsyn")
         for fn in ("notify", "acknowledge"):
             run("emit-object", ipi, fn, obj, virt, "--stack-guard")
@@ -311,6 +323,13 @@ function size(data: Bytes) -> UInt[64]:
             ("from std import riscv_virt\nfunction f() -> UInt[64]:\n"
              "    requires riscv_virt.process_id() > 0\n    return 0\n", b"E_EFFECT"),
             (board.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
+            ("from std import atomic\nfunction f() -> UInt[64]:\n"
+             "    return atomic.word(64).load()\n", b"E_LITERAL"),
+            (tickets.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
+            ("from std import atomic\nfunction f() -> UInt[64]:\n"
+             "    requires atomic.word(0).load() == 0\n    return 0\n", b"E_EFFECT"),
+            ("from std import atomic\nfunction f() -> UInt[64]:\n"
+             "    return atomic.read_word(0)\n", b"E_VISIBILITY"),
             (ipi.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
             ("from std import riscv_virt\nfunction f() -> Unit:\n"
              "    effects []\n    riscv_virt.clear_ipi()\n", b"E_EFFECT"),

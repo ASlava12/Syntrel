@@ -26,6 +26,7 @@ KERNEL = {
 
 
 SMP_KERNEL = {
+    "tickets": ("take_ticket", "wait_turn", "pass_turn"),
     "ipi": ("notify", "acknowledge"),
     "tasks": ("console", "completion"),
     "memory": KERNEL["memory"],

@@ -371,6 +371,8 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             }
             const Instruction& inst=block.instructions[frame.pc++];
             consume(inst.span);
+            if (atomic_arity(inst.op))
+                throw Diagnostic("E_TARGET","shared atomic words require riscv64-none or riscv64-virt",inst.span);
             if (is_virt_io(inst.op))
                 throw Diagnostic("E_TARGET","device access requires riscv64-virt",inst.span);
             if (inst.op==Op::Constant) {

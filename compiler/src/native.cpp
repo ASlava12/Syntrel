@@ -1260,6 +1260,8 @@ class Generator {
             for (const auto& inst : f.blocks[n].instructions) {
                 check_width(inst.result.type,inst.span);
                 if (inst.literal && inst.literal->type.is_big_integer()) entry_.bigint_runtime=true;
+                if (atomic_arity(inst.op) && !objects::freestanding(module_.getTargetTriple().str()))
+                    throw Diagnostic("E_TARGET","shared atomic words require riscv64-none or riscv64-virt",inst.span);
                 if (is_virt_io(inst.op) && module_.getTargetTriple().str()!=objects::virt_riscv)
                     throw Diagnostic("E_TARGET","device access requires riscv64-virt",inst.span);
                 if (inst.op==Op::TaskGroup) entry_.task_runtime=true;
@@ -3328,6 +3330,36 @@ class Generator {
                 llvm::Value* value=nullptr;
                 if (inst.op==Op::Constant)
                     value=literal(*inst.literal,error_site,location,f.result);
+                else if (atomic_arity(inst.op)) {
+                    // ELF common storage coalesces independently emitted roots.
+                    // The index is an i6, zero-extended before address arithmetic.
+                    auto* words=llvm::ArrayType::get(i64(),64);
+                    constexpr auto symbol="__syntrel_atomic_words_v1";
+                    auto* bank=module_.getNamedGlobal(symbol);
+                    if (!bank) {
+                        bank=new llvm::GlobalVariable(module_,words,false,llvm::GlobalValue::CommonLinkage,
+                            llvm::ConstantAggregateZero::get(words),symbol);
+                        bank->setAlignment(llvm::Align(64));
+                        bank->setVisibility(llvm::GlobalValue::HiddenVisibility);
+                    }
+                    auto* addr=b_.CreateInBoundsGEP(words,bank,{b_.getInt64(0),b_.CreateZExt(args.at(0),i64())});
+                    constexpr auto order=llvm::AtomicOrdering::SequentiallyConsistent;
+                    const llvm::Align align(8);
+                    if (inst.op==Op::AtomicLoad) {
+                        auto* load=b_.CreateAlignedLoad(i64(),addr,align);
+                        load->setAtomic(order);
+                        value=load;
+                    } else if (inst.op==Op::AtomicStore) {
+                        b_.CreateAlignedStore(args.at(1),addr,align)->setAtomic(order);
+                        value=zero(inst.result.type);
+                    } else if (inst.op==Op::AtomicCas) {
+                        auto* cas=b_.CreateAtomicCmpXchg(addr,args.at(1),args.at(2),align,order,order);
+                        value=b_.CreateExtractValue(cas,{0});
+                    } else {
+                        const auto op=inst.op==Op::AtomicAdd?llvm::AtomicRMWInst::Add:llvm::AtomicRMWInst::Xchg;
+                        value=b_.CreateAtomicRMW(op,addr,args.at(1),align,order);
+                    }
+                }
                 else if (inst.op==Op::VirtProcessId) {
                     auto* pid=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),{i64()},false),
                         "ecall","={x10},{x17},~{memory}",true);
