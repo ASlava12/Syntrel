@@ -219,28 +219,14 @@ done:
     mv a0, s2
     li a1, 64
     call check_clean
-    mv a0, s3
-    sub a1, s9, s3
-    call check_clean
-    mv a0, s11
-    sub a1, s8, s11
-    call check_clean
-    la a0, extents
-    slli t1, s0, 4
-    add a0, a0, t1
-    li a1, 16
-    call check_clean
-    la a0, extents
-    slli t1, s0, 4
-    add a0, a0, t1
-    addi a0, a0, 128
-    li a1, 16
+    mv a0, s1
+    li a1, 64
     call check_clean
     la t0, state
     ld t0, 8(t0)
     bnez t0, peer_live
     la a0, extents
-    li a1, 256
+    li a1, 512
     call check_clean
 peer_live:
     la a0, task_bounds
@@ -257,6 +243,13 @@ peer_live:
     addi a0, a0, -272
     li a1, 272
     call check_clean""")
+    audit = audit.replace("released_range:", """released_range:
+    ld a0, 0(s3)
+    ld a1, 8(s3)
+    beqz a1, empty_record
+    sub a1, a1, a0
+    call check_clean
+empty_record:""")
     audit += """
 check_clean:
     add a1, a0, a1
@@ -367,11 +360,12 @@ clean:
     # Full-sized BSS plus text and constants. Verify the last writable byte
     # really belongs to this task even as the peer uses the adjacent pages.
     build_elf.build(out, src / "sum.lsyn", src / "squares.lsyn", sys.argv[1], results=True)
-    def large_image(pages):
+    def large_image(pages, probe=""):
         text_extra = min(15, pages - 18)
         data_extra = pages - 18 - text_extra
         source = start.replace("_user:", f"""    .zero {text_extra * 4096}
 _user:
+    {probe}
     li s1, 0x8012ffff
     lbu t0, 0(s1)
     bnez t0, invalid_tail
@@ -411,9 +405,10 @@ _user:
     li t1, 5
     bne t0, t1, fail
     la t0, extents
-    ld t1, 136(t0)
-    bne t1, s3, fail
-    ld t1, 32(t0)
+    ld t1, 56(t0)
+    ld t2, 0(s1)
+    bne t1, t2, fail
+    ld t1, 128(t0)
     bgtu s8, t1, fail
 publish_checked:""")
 
@@ -490,10 +485,11 @@ publish_checked:""")
 
     # Inject bad placement results at the ABI boundary. The machine-side
     # check must reject overlaps with the same ELF or either live range.
-    for bad_start in ("mv s11, s3", "la t0, extents; ld s11, 0(t0)",
-                      "la t0, extents; ld s11, 128(t0)"):
-        invalid = audit.replace("    ld s11, 608(sp)", f"""
-    ld s11, 608(sp)
+    for bad_start in ("ld s11, 0(s1)", "la t0, extents; ld s11, 0(t0)",
+                      "la t0, extents; ld s11, 48(t0)", "ld t0, 0(s1); sd t0, 16(s1)",
+                      "ld t0, 16(s1); sd t0, 32(s1)"):
+        invalid = audit.replace("    ld s11, 872(sp)", f"""
+    ld s11, 872(sp)
     beqz s0, good_first
     {bad_start}
 good_first:""")
@@ -512,12 +508,14 @@ good_first:""")
     li t1, 6
     bne t0, t1, fail
     la t0, extents
-    ld t1, 16(t0)
+    ld t1, 64(t0)
     bgtu s8, t1, fail
-    ld t1, 152(t0)
-    bne s3, t1, fail
-    ld t1, 32(t0)
-    bne s9, t1, fail
+    ld t1, 120(t0)
+    ld t2, 0(s1)
+    bne t2, t1, fail
+    ld t1, 128(t0)
+    ld t2, 40(s1)
+    bne t2, t1, fail
 split_checked:""")
     fit = large_image(18)
     report_images(identity, two, two, fit, slots=3, instrument=split)
@@ -538,9 +536,53 @@ split_checked:""")
     ld t0, 8(t0)
     li t1, 10
     bne t0, t1, fail
-    bgeu s8, s3, fail
+    ld t1, 0(s1)
+    bgeu s8, t1, fail
 retry_checked:""")
     report_images(identity, two, one, two, large_image(23), slots=4, instrument=retry)
     boot((1, squares, total, squares), markers=(b"SQQS", b"SQSQ", b"SSQQ"), slots=4, records=[
         (0, b"E", 1), (1, b"E", squares), (2, b"E", total),
         (3, b"E", squares), (2, b"E", total)])
+
+    # RX needs 3 pages, R needs 1 and RW needs 16. The 22-page hole must
+    # hold RX + stack, with the other segments in the separate 18-page hole.
+    scattered = audit.replace("publish_image:", """publish_image:
+    li t0, 4
+    bltu s6, t0, scatter_checked
+    la t0, state
+    ld t0, 8(t0)
+    li t1, 6
+    bne t0, t1, fail
+    la t0, extents
+    ld t1, 64(t0)
+    ld t2, 8(s1)
+    bgtu t2, t1, fail
+    bgtu s8, t1, fail
+    ld t1, 120(t0)
+    ld t2, 16(s1)
+    bltu t2, t1, fail
+    ld t2, 32(s1)
+    bltu t2, t1, fail
+scatter_checked:""")
+    image20 = large_image(20)
+    report_images(identity, two, two, image20, slots=3, instrument=scattered)
+    boot((total, squares, squares), markers=(b"SQQ", b"QSQ", b"QQS"), slots=3, records=[
+        (0, b"E", 1), (1, b"E", squares), (2, b"E", squares), (0, b"E", total)])
+    for instruction, cause in [("li t0, 0x80100000; sb zero, 0(t0)", 15),
+                               ("li t0, 0x80110000; sb zero, 0(t0)", 15),
+                               ("li t0, 0x80110000; jr t0", 12),
+                               ("la t0, result; jr t0", 12)]:
+        faulty = large_image(20, instruction)
+        report_images(identity, two, two, faulty, image20, slots=3, instrument=scattered)
+        boot((total, squares, squares), 16, (b"SQQ", b"QSQ", b"QQS"), slots=3, records=[
+            (0, b"E", 1), (1, b"E", squares), (2, b"E", squares),
+            (0, b"F", cause), (0, b"E", total)])
+
+    # With one fewer RX page, RX and R fit next to the stack. RW still
+    # needs a different range and must use its own physical PTE base.
+    separate_rw = scattered.replace("    bltu t2, t1, fail\n    ld t2, 32(s1)",
+                                    "    bgeu t2, t1, fail\n    ld t2, 32(s1)")
+    assert separate_rw != scattered
+    report_images(identity, two, two, large_image(19), slots=3, instrument=separate_rw)
+    boot((total, squares, squares), markers=(b"SQQ", b"QSQ", b"QQS"), slots=3, records=[
+        (0, b"E", 1), (1, b"E", squares), (2, b"E", squares), (0, b"E", total)])

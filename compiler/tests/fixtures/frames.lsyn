@@ -229,3 +229,66 @@ function fragmented_pairs():
     used[0] = 0
     used[1] = 12288
     assert frames.largest_gaps(0, 12288, used) == None
+
+# The host supplies the expected result from enumeration of page positions.
+function check_runs(mask: UInt[64], a: UInt[64], b: UInt[64], c: UInt[64], d: UInt[64], possible: Bool) -> Option[Bool]:
+    var used = array.fill(0 as UInt[64], 64)
+    var i: UInt[64] = 0
+    while i < 8:
+        if ((mask >> i) & 1) != 0:
+            val index = (31 - i) << 1
+            used[index] = i << 12
+            used[index + 1] = (i + 1) << 12
+        i += 1
+    val gaps = frames.four_gaps(0, 32768, used)?
+    var pages = array.fill(0 as UInt[64], 4)
+    pages[0] = a
+    pages[1] = b
+    pages[2] = c
+    pages[3] = d
+    var direction: UInt[64] = 0
+    while direction < 2:
+        val plan = frames.place_runs(gaps, pages, direction == 1)
+        if possible:
+            val addresses = plan?
+            var taken = mask
+            var k: UInt[64] = 0
+            while k < 4:
+                val address = addresses[k]
+                val count = pages[k]
+                if count == 0:
+                    assert address == 0
+                else:
+                    assert (address & 4095) == 0
+                    val start = address >> 12
+                    assert start + count <= 8
+                    val bits = (((1 as UInt[64]) << count) - 1) << start
+                    assert (bits & taken) == 0
+                    taken = taken | bits
+                k += 1
+        else:
+            assert plan == None
+        direction += 1
+    return Some(true)
+
+@test
+function four_ranges():
+    var used = array.fill(0 as UInt[64], 64)
+    used[62] = 4096
+    used[63] = 12288
+    used[0] = 8192
+    used[1] = 16384
+    assert frames.four_gaps(0, 16384, used) == None
+    var gaps = array.fill(0 as UInt[64], 8)
+    gaps[1] = 16384
+    var sizes = array.fill(1 as UInt[64], 4)
+    sizes[3] = 18446744073709551615
+    assert frames.place_runs(gaps, sizes) == None
+    sizes[3] = 1
+    gaps[2] = 4096
+    gaps[3] = 8192
+    assert frames.place_runs(gaps, sizes) == None
+    gaps[2] = 8193
+    assert frames.place_runs(gaps, sizes) == None
+    assert check_runs(170, 1, 1, 1, 1, true) == Some(true)
+    assert check_runs(16, 1, 2, 0, 4, true) == Some(true)

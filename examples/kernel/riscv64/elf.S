@@ -25,8 +25,7 @@ second_end:
 programs:
     .zero SLOT_COUNT * 64
 extents:
-    .zero 8 * 16                # ELF ranges by slot, zero pairs are empty
-    .zero 8 * 16                # stack and Sv39 ranges at offset 128
+    .zero 8 * 64                # per slot: RX, R, optional RW, stack + tables
 last_pid:
     .zero 8
 active_processes:
@@ -49,7 +48,7 @@ load_programs:
     j dispatch_next
 
 load_image:
-    sd ra, 632(sp)
+    sd ra, 888(sp)
     sub t0, s5, s4
     li t1, 176
     bltu t0, t1, rejected_image
@@ -64,7 +63,7 @@ load_image:
     sd t3, 256(sp)
     la t2, extents
     addi t3, sp, 264
-    addi t4, t2, 256
+    addi t4, t2, 512
 copy_extents:
     ld t5, 0(t2)
     sd t5, 0(t3)
@@ -90,54 +89,79 @@ copy_header:
     addi t0, t0, 8
     bltu t0, t1, copy_header
     mv a0, sp
-    li a1, 520
-    addi a2, sp, 520
-    li a3, 96
-    li a4, 65536
+    li a1, 776
+    addi a2, sp, 776
+    li a3, 104
+    li a4, 524288
     li a5, 16
-    addi a6, sp, 616
+    addi a6, sp, 880
     la a7, stack_bottom
     call syntrel_entry_stack_as_validate
     bnez a0, invalid_image
-    ld t0, 520(sp)
+    ld t0, 776(sp)
     beqz t0, plan_rejected
-    ld s3, 592(sp)
-    ld s9, 600(sp)
-    ld s11, 608(sp)
+    la s1, extents
+    slli t1, s0, 6
+    add s1, s1, t1
+    # Stage the four bounds while interrupts are masked. No user-memory
+    # writes until the entire plan passes the overlap and alignment checks.
+    ld a0, 848(sp)
+    ld a1, 792(sp)
+    mv a2, s1
+    call segment_extent
+    ld a0, 856(sp)
+    ld a1, 808(sp)
+    addi a2, s1, 16
+    call segment_extent
+    ld a0, 864(sp)
+    ld a1, 832(sp)
+    beqz a1, no_data_extent
+    ld t0, 840(sp)
+    beqz t0, allocation_failed
+    addi a2, s1, 32
+    call segment_extent
+    j stack_extent
+no_data_extent:
+    ld t0, 840(sp)
+    or t0, t0, a0
+    bnez t0, allocation_failed
+    sd zero, 32(s1)
+    sd zero, 40(s1)
+stack_extent:
+    ld s11, 872(sp)
     li t1, 19 * 4096
     add s8, s11, t1
-    li a0, -1
+    sd s11, 48(s1)
+    sd s8, 56(s1)
     call check_ranges
-    ld t0, 520(sp)
+    ld t0, 776(sp)
     sd t0, 0(s2)
-    sd s3, 8(s2)
-    mv a0, s3
-    ld a1, 528(sp)
-    ld a2, 536(sp)
-    mv a3, a2
-    call copy_segment
-    sd a0, 16(s2)
-    sd a0, 24(s2)
-    ld a1, 544(sp)
-    ld a2, 552(sp)
-    mv a3, a2
-    call copy_segment
-    sd a0, 32(s2)
-    sd zero, 40(s2)
-    sd zero, 48(s2)
-    sd zero, 56(s2)
-    ld a3, 576(sp)
-    beqz a3, loaded
-    ld t0, 584(sp)
-    beqz t0, invalid_image
+    ld t0, 840(sp)
     sd t0, 56(s2)
-    sd a0, 40(s2)
-    ld a1, 560(sp)
-    ld a2, 568(sp)
+    .irp offset,0,8,16,24,32,40
+    ld t0, \offset(s1)
+    sd t0, (8 + \offset)(s2)
+    .endr
+    ld a0, 0(s1)
+    ld s9, 8(s1)
+    ld a1, 784(sp)
+    ld a2, 792(sp)
+    mv a3, a2
     call copy_segment
-    sd a0, 48(s2)
+    ld a0, 16(s1)
+    ld s9, 24(s1)
+    ld a1, 800(sp)
+    ld a2, 808(sp)
+    mv a3, a2
+    call copy_segment
+    ld a3, 832(sp)
+    beqz a3, loaded
+    ld a0, 32(s1)
+    ld s9, 40(s1)
+    ld a1, 816(sp)
+    ld a2, 824(sp)
+    call copy_segment
 loaded:
-    bne a0, s9, allocation_failed
     mv a0, s11
     li a1, 19 * 4096
     call scrub
@@ -148,24 +172,17 @@ loaded:
     li t1, 65536
     add t1, t1, s11
     sd t1, 8(t0)
-    la t0, extents
-    slli t1, s0, 4
-    add t0, t0, t1
-    sd s3, 0(t0)
-    sd s9, 8(t0)
-    sd s11, 128(t0)
-    sd s8, 136(t0)
     li a0, 0
-    ld ra, 632(sp)
+    ld ra, 888(sp)
     ret
 
 plan_rejected:
-    ld a0, 528(sp)
-    ld ra, 632(sp)
+    ld a0, 784(sp)
+    ld ra, 888(sp)
     ret
 rejected_image:
     li a0, 13
-    ld ra, 632(sp)
+    ld ra, 888(sp)
     ret
 boot_rejected:
     li t0, 14
@@ -173,47 +190,61 @@ boot_rejected:
     li t0, 0xe3333
     j finish
 
-# Validate both ranges before the first copy or scrub. During retirement
-# a0 is the byte offset of the retiring owner, otherwise no record is skipped.
-# [s3,s9) holds the ELF, [s11,s8) holds the stack and three page tables.
+# Bound the segment length before rounding to full pages.
+segment_extent:
+    beqz a1, allocation_failed
+    li t0, 65536
+    bgtu a1, t0, allocation_failed
+    li t0, 4095
+    add a1, a1, t0
+    not t0, t0
+    and a1, a1, t0
+    add a1, a1, a0
+    sd a0, 0(a2)
+    sd a1, 8(a2)
+    ret
+
+# Compare each nonempty range with every other range, including siblings
+# of this slot. Only RW may be absent. Repeat before scrubbing on release.
 check_ranges:
-    la t1, program_pool
-    la t2, program_limit
-    or t3, s3, s9
-    or t3, t3, s11
-    or t3, t3, s8
-    li t4, 4095
-    and t3, t3, t4
-    bnez t3, allocation_failed
-    bltu s3, t1, allocation_failed
-    bgtu s9, t2, allocation_failed
-    bgeu s3, s9, allocation_failed
-    bltu s11, t1, allocation_failed
-    bgtu s8, t2, allocation_failed
-    bgeu s11, s8, allocation_failed
-    sub t3, s8, s11
-    li t4, 19 * 4096
-    bne t3, t4, allocation_failed
-    bgeu s3, s8, ranges_disjoint
-    bltu s11, s9, allocation_failed
-ranges_disjoint:
-    la t1, extents
-    li t2, 0
+    mv a0, s1
+    addi a1, s1, 64
+    la a2, program_pool
+    la a3, program_limit
+check_range:
+    ld t0, 0(a0)
+    ld t1, 8(a0)
+    addi t2, s1, 32
+    bne a0, t2, check_bounds
+    or t2, t0, t1
+    beqz t2, range_checked
+check_bounds:
+    bltu t0, a2, allocation_failed
+    bgtu t1, a3, allocation_failed
+    bgeu t0, t1, allocation_failed
+    or t2, t0, t1
+    li t3, 4095
+    and t2, t2, t3
+    bnez t2, allocation_failed
+    la t2, extents
+    addi t3, t2, 512
 check_owner:
-    andi t3, t2, 127
-    beq t3, a0, next_owner
-    ld t3, 0(t1)
-    ld t4, 8(t1)
-    bgeu s3, t4, check_stack
-    bltu t3, s9, allocation_failed
-check_stack:
-    bgeu s11, t4, next_owner
-    bltu t3, s8, allocation_failed
+    beq a0, t2, next_owner
+    ld t4, 8(t2)
+    bgeu t0, t4, next_owner
+    ld t4, 0(t2)
+    bltu t4, t1, allocation_failed
 next_owner:
-    addi t1, t1, 16
     addi t2, t2, 16
-    li t3, 256
     bltu t2, t3, check_owner
+range_checked:
+    addi a0, a0, 16
+    bltu a0, a1, check_range
+    ld t0, 48(s1)
+    ld t1, 56(s1)
+    sub t1, t1, t0
+    li t0, 19 * 4096
+    bne t1, t0, allocation_failed
     ret
 
 # Only kernel-selected physical destinations are used. Pad the last page
@@ -243,6 +274,7 @@ pad_next:
     addi a0, a0, 1
     j pad_next
 segment_done:
+    bne a0, s9, allocation_failed
     ret
 invalid_image:
     li t0, 0xd3333
@@ -287,54 +319,43 @@ retire_program:
     la s2, programs
     slli t0, s0, 6
     add s2, s2, t0
-    # Reclaim only the retiring slot, including an interior allocation.
-    la t0, extents
-    slli t1, s0, 4
-    add t0, t0, t1
-    ld s3, 0(t0)
-    ld s9, 8(t0)
-    ld s11, 128(t0)
-    ld s8, 136(t0)
-    mv a0, t1
+    la s1, extents
+    add s1, s1, t0
     call check_ranges
-check_extent:
-    ld t1, 8(s2)
-    bne t1, s3, allocation_failed
-    ld t1, 48(s2)
-    bnez t1, check_end
-    ld t1, 32(s2)
-check_end:
-    bne t1, s9, allocation_failed
+    .irp offset,0,8,16,24,32,40
+    ld t0, \offset(s1)
+    ld t1, (8 + \offset)(s2)
+    bne t0, t1, allocation_failed
+    .endr
     la t0, task_bounds
     slli t2, s0, 4
     add t0, t0, t2
     ld t2, 0(t0)
-    bne s11, t2, allocation_failed
+    ld t1, 48(s1)
+    bne t1, t2, allocation_failed
     li t3, 65536
     add t2, t2, t3
     ld t3, 8(t0)
     bne t2, t3, allocation_failed
-    li t3, 12288
-    add t2, t2, t3
-    bne t2, s8, allocation_failed
     sd zero, 0(t0)
     sd zero, 8(t0)
-    mv a0, s3
-    sub a1, s9, s3
+    mv s3, s1
+    addi s8, s1, 64
+release_range:
+    ld a0, 0(s3)
+    ld a1, 8(s3)
+    beqz a1, released_range
+    sub a1, a1, a0
     call scrub
-    mv a0, s11
-    sub a1, s8, s11
-    call scrub
+released_range:
+    addi s3, s3, 16
+    bltu s3, s8, release_range
     mv a0, s2
     li a1, 64
     call scrub
-    la t0, extents
-    slli t1, s0, 4
-    add t0, t0, t1
-    sd zero, 0(t0)
-    sd zero, 8(t0)
-    sd zero, 128(t0)
-    sd zero, 136(t0)
+    mv a0, s1
+    li a1, 64
+    call scrub
     la a0, trap_stack_top
     addi a0, a0, -FRAME_BYTES
     li a1, FRAME_BYTES
@@ -359,9 +380,9 @@ dispatch_next:
     add t0, t0, t1
     ld s4, 0(t0)
     ld s5, 8(t0)
-    addi sp, sp, -640
+    addi sp, sp, -896
     call load_image
-    addi sp, sp, 640
+    addi sp, sp, 896
     beqz a0, publish_image
     li t0, 16
     beq a0, t0, allocation_failed

@@ -102,12 +102,21 @@ public function largest_gap(base: UInt[64], limit: UInt[64], used: Array[UInt[64
 # gaps are empty at base. Scan to the end even if a large gap was found.
 public function largest_gaps(base: UInt[64], limit: UInt[64], used: Array[UInt[64], 32]) -> Option[(UInt[64], UInt[64], UInt[64], UInt[64])]:
     effects []
+    var records = array.fill(0 as UInt[64], 64)
+    var i: UInt[64] = 0
+    while i < 32:
+        records[i] = used[i]
+        i += 1
+    val gaps = four_gaps(base, limit, records)?
+    return Some((gaps[0], gaps[1], gaps[2], gaps[3]))
+
+# Four runs can occupy at most four gaps. Any smaller gap used by a
+# feasible plan can be replaced by an unused one of these four.
+public function four_gaps(base: UInt[64], limit: UInt[64], used: Array[UInt[64], 64]) -> Option[Array[UInt[64], 8]]:
+    effects []
     if base >= limit or ((base | limit) & 4095) != 0:
         return None
-    var best = base
-    var length: UInt[64] = 0
-    var other = base
-    var shorter: UInt[64] = 0
+    var gaps = array.fill(base, 8)
     var cursor = base
     var seen: UInt[64] = 0
     while true:
@@ -115,7 +124,7 @@ public function largest_gaps(base: UInt[64], limit: UInt[64], used: Array[UInt[6
         var finish = limit
         var next_bit: UInt[64] = 0
         var i: UInt[64] = 0
-        while i < 32:
+        while i < 64:
             val low = used[i]
             val high = used[i + 1]
             val bit = (1 as UInt[64]) << i
@@ -127,20 +136,24 @@ public function largest_gaps(base: UInt[64], limit: UInt[64], used: Array[UInt[6
                     finish = high
                     next_bit = bit
             i += 2
-        val size = start - cursor
-        if size > length:
-            other = best
-            shorter = length
-            best = cursor
-            length = size
-        elif size > shorter:
-            other = cursor
-            shorter = size
+        # Insert by descending size, retaining address order on ties.
+        var left = cursor
+        var right = start
+        var j: UInt[64] = 0
+        while j < 8 and left < right:
+            val old_left = gaps[j]
+            val old_right = gaps[j + 1]
+            if right - left > old_right - old_left:
+                gaps[j] = left
+                gaps[j + 1] = right
+                left = old_left
+                right = old_right
+            j += 2
         if next_bit == 0:
             break
         seen = seen | next_bit
         cursor = finish
-    return Some((best, best + length, other, other + shorter))
+    return Some(gaps)
 
 # Return both starts in request order. Keep the runs together if possible,
 # otherwise the larger request must fit the largest gap and the smaller
@@ -166,3 +179,58 @@ public function place_pair(gaps: (UInt[64], UInt[64], UInt[64], UInt[64]), first
     val small = place(gaps[2], gaps[3], first, from_end)?
     val large = place(gaps[0], gaps[1], second, from_end)?
     return Some((small, large))
+
+# Up to four page counts, zero for an absent run. Try each assignment of
+# whole runs to disjoint gaps. Backtrack only when the current prefix fits.
+public function place_runs(gaps: Array[UInt[64], 8], pages: Array[UInt[64], 4], from_end: Bool = false) -> Option[Array[UInt[64], 4]]:
+    effects []
+    var i: UInt[64] = 0
+    while i < 8:
+        val low = gaps[i]
+        val high = gaps[i + 1]
+        if low > high or ((low | high) & 4095) != 0:
+            return None
+        var j: UInt[64] = 0
+        while j < i:
+            if low != high and gaps[j] != gaps[j + 1] and low < gaps[j + 1] and gaps[j] < high:
+                return None
+            j += 2
+        i += 2
+    var bounds = gaps
+    var choice = array.fill(0 as UInt[64], 4)
+    var starts = array.fill(0 as UInt[64], 4)
+    var depth: UInt[64] = 0
+    while depth < 4:
+        val index = choice[depth]
+        val count = pages[depth]
+        if count == 0:
+            depth += 1
+        elif index < 8:
+            val low = bounds[index]
+            val high = bounds[index + 1]
+            if count > ((high - low) >> 12):
+                choice[depth] += 2
+            else:
+                val size = count << 12
+                if from_end:
+                    bounds[index + 1] = high - size
+                    starts[depth] = high - size
+                else:
+                    bounds[index] = low + size
+                    starts[depth] = low
+                depth += 1
+        else:
+            choice[depth] = 0
+            while true:
+                if depth == 0:
+                    return None
+                depth -= 1
+                if pages[depth] != 0:
+                    break
+            val previous = choice[depth]
+            if from_end:
+                bounds[previous + 1] = starts[depth] + (pages[depth] << 12)
+            else:
+                bounds[previous] = starts[depth]
+            choice[depth] += 2
+    return Some(starts)
