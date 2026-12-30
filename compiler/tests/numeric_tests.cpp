@@ -176,15 +176,20 @@ void conversion() {
     reject("E_MIR",[&]{masked(Op::BitAnd,128,2,Type::integer(8));});
     reject("E_MIR",[&]{masked(Op::BitOr,255,2,source);});
     reject("E_MIR",[&]{masked(Op::BitAnd,255,0,source);});
+    (void)masked(Op::Shr,8,2,Type::integer(8));
+    reject("E_MIR",[&]{masked(Op::Shr,7,2,Type::integer(8));});
+    reject("E_MIR",[&]{masked(Op::Shr,16,2,source);});
+    reject("E_MIR",[&]{masked(Op::Shr,-1,2,Type::integer(8));});
+    reject("E_MIR",[&]{masked(Op::Shl,8,2,Type::integer(8));});
     // The loop can forward its parameter, a fresh mask or unchecked input.
-    auto loop_mask=[&](Reg back,int mask,bool disconnected=false) {
+    auto loop_mask=[&](Reg back,int mask,bool disconnected=false,Op op=Op::BitAnd) {
         auto from=Type::integer(16);
         Function f{"loop_mask",{{0,from},{1,Type::boolean()}},source,{
             {{},{{{2,from},Op::Constant,{},number(from,255),{},site},
                  {{3,from},Op::BitAnd,{0,2},{},{},site}},
                 {ExitKind::Jump,{},{{1,{3}}},site}},
             {{{4,from}},{{{5,from},Op::Constant,{},number(from,mask),{},site},
-                         {{6,from},Op::BitAnd,{0,5},{},{},site}},
+                         {{6,from},op,{0,5},{},{},site}},
                 {ExitKind::Branch,1,{{1,{back}},{2,{4}}},site}},
             {{{7,from}},{{{8,source},Op::ConvertExact,{7},{},{},site}},
                 {ExitKind::Return,8,{},site}}},site};
@@ -192,6 +197,9 @@ void conversion() {
             f.blocks.push_back({{{9,from}},{},{ExitKind::Branch,1,{{3,{9}},{2,{9}}},site}});
         return VerifiedModule::verify({{f}});
     };
+    // A one-bit arithmetic result can still be negative. The wider
+    // nonnegative entry mask must not hide this on the second visit.
+    reject("E_MIR",[&]{loop_mask(6,15,false,Op::Shr);});
     (void)loop_mask(4,256);
     (void)loop_mask(6,127);
     reject("E_MIR",[&]{loop_mask(6,256);});

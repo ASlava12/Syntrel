@@ -8,9 +8,15 @@ namespace lang::numeric {
 // Policy does not alter an integer type's mathematical domain.
 bool domain_included(Type source,Type target);
 bool representable(const Value& source,Type target);
-// A nonnegative fixed mask bounds x & mask in [0, mask].
-std::optional<unsigned> mask_bits(const Value& mask);
-bool mask_fits(unsigned bits,const Type& target);
+// [0, 2^bits) or [-2^bits, 2^bits). A zero-bit signed bound is {-1, 0}.
+struct BitBound {
+    unsigned bits;
+    bool may_be_negative;
+    bool fits(const Type& target) const;
+    auto operator<=>(const BitBound&) const = default;
+};
+std::optional<BitBound> mask_bound(const Value& mask);
+std::optional<BitBound> shift_bound(const Type& source,const Value& count);
 // Compare the original integer to distinct bounds, without materializing
 // a converted value (including when the successful type would be BigInt).
 bool satisfies_range(const Value& source,const Type& target);

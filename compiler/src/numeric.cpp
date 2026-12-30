@@ -85,13 +85,21 @@ bool domain_included(Type source,Type target) {
     if (source.is_signed()) return target.is_signed() && target.bits>=source.bits;
     return target.is_signed()?target.bits>source.bits:target.bits>=source.bits;
 }
-std::optional<unsigned> mask_bits(const Value& mask) {
+std::optional<BitBound> mask_bound(const Value& mask) {
     if (!mask.type.is_fixed_integer() || (mask.type.is_signed() && mask.bits.isNegative()))
         return std::nullopt;
-    return mask.bits.getActiveBits();
+    return BitBound{mask.bits.getActiveBits(),false};
 }
-bool mask_fits(unsigned bits,const Type& target) {
-    return target.is_fixed_integer() && bits<=target.bits-unsigned(target.is_signed());
+std::optional<BitBound> shift_bound(const Type& source,const Value& count) {
+    if (!source.is_fixed_integer() || !count.type.is_integer() ||
+        (count.type.is_signed() && count.bits.isNegative())) return std::nullopt;
+    const unsigned digits=source.bits-unsigned(source.is_signed());
+    const unsigned shifted=count.bits.getLimitedValue(digits);
+    return BitBound{digits-shifted,source.is_signed()};
+}
+bool BitBound::fits(const Type& target) const {
+    return target.is_fixed_integer() && (!may_be_negative || target.is_signed()) &&
+           bits<=target.bits-unsigned(target.is_signed());
 }
 bool representable(const Value& source,Type target) {
     if (!source.well_formed() || !target.well_formed()) return false;

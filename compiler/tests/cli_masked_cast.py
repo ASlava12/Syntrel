@@ -1,4 +1,4 @@
-"""Exact narrowing after a fixed-width bit mask across Syntrel backends."""
+"""Exact narrowing after fixed-width masks and right shifts across Syntrel backends."""
 from pathlib import Path
 import subprocess
 import sys
@@ -38,6 +38,39 @@ function next_word(inout calls: UInt[64]) -> UInt[64]:
     calls += 1
     return 1027
 
+function high(x: UInt[64]) -> UInt[8]:
+    ensures (result as UInt[64]) == (x >> 56)
+    val part = x >> 56
+    return part as UInt[8]
+function signed_high(x: Int[64]) -> Int[8]:
+    ensures (result as Int[64]) == (x >> 56)
+    val part = x >> 56
+    var i: UInt[8] = 0
+    while i < 2:
+        i += 1
+    return part as Int[8]
+function wide_high(x: UInt[257]) -> UInt[1]:
+    return (x >> 256) as UInt[1]
+function chain_high(x: UInt[16]) -> Int[8]:
+    return (x >> 1 >> 9) as Int[8]
+function huge_count(x: Int[16]) -> Int[1]:
+    return (x >> 18446744073709551616) as Int[1]
+@test
+function shifts():
+    assert high(18446744073709551615) == 255
+    assert high(72057594037927935) == 0
+    assert signed_high(-9223372036854775808) == -128
+    assert signed_high(9223372036854775807) == 127
+    assert signed_high(-1) == -1
+    assert wide_high(1 << 256) == 1
+    assert chain_high(65535) == 63
+    assert huge_count(-1) == -1
+    assert huge_count(1) == 0
+    val word: UInt[16] = 65535
+    assert (word >> 16) as Int[1] == 0
+    assert (word >> 15) as UInt[1] == 1
+    assert (word >> 8) as Wrapping[UInt[8]] == 255
+
 function extract(x: UInt[16]) -> UInt[8]:
     val bits = (x >> 4) & 0xff
     return bits as UInt[8]
@@ -76,18 +109,38 @@ function edges():
         i += 1
 """
 
+# Every 8-bit pattern, including sign extension and counts past the width.
+for kind, first, last in (("Int", -128, 127), ("UInt", 0, 255)):
+    source += f"""
+@test
+function all_{kind}():
+    var x: {kind}[8] = {first}
+    while true:
+"""
+    for n in range(1, 11):
+        narrow = f"{kind}[{max(1, 8 - n)}]"
+        source += f"        assert (((x >> {n}) as {narrow}) as {kind}[8]) == (x >> {n})\n"
+    source += f"""        if x == {last}:
+            break
+        x += 1
+"""
+
 with tempfile.TemporaryDirectory() as work:
     src = Path(work) / "masked.lsyn"
     src.write_text(source)
     for mode in ("--both", "--aot"):
         result = subprocess.check_output([cli, "test", mode, src], timeout=30)
-        assert b"2 passed, 0 failed" in result, result[-200:]
+        assert b"5 passed, 0 failed" in result, result[-200:]
     if b"riscv64-none\t" in subprocess.check_output([cli, "targets"]):
         report = subprocess.check_output([cli, "emit-object", src, "extract", Path(work) / "mask.o",
                                           "riscv64-none", "--stack-guard", "--report"])
         assert b"runtime" not in report and b"undefined" not in report, report
-    proof = subprocess.check_output([cli, "prove", src, "low"], timeout=10)
-    assert b"PROVED" in proof, proof
+        report = subprocess.check_output([cli, "emit-object", src, "high", Path(work) / "high.o",
+                                          "riscv64-none", "--stack-guard", "--report"])
+        assert b"runtime" not in report and b"undefined" not in report, report
+    for name in ("low", "high"):
+        proof = subprocess.check_output([cli, "prove", src, name], timeout=10)
+        assert b"PROVED" in proof, proof
     src.write_text(source.replace("== (x & 255)", "== (x & 127)"))
     wrong = subprocess.run([cli, "prove", src, "low"], timeout=10, capture_output=True)
     assert wrong.returncode and b"E_COUNTEREXAMPLE" in wrong.stderr, wrong
@@ -115,3 +168,15 @@ with tempfile.TemporaryDirectory() as work:
                        "    return bits as UInt[8]\n")
         p = subprocess.run([cli, "check", src], capture_output=True)
         assert p.returncode and b"E_CONVERSION" in p.stderr, (binding, p)
+
+    for expression, target in [
+        ("x >> 55", "UInt[8]"), ("x >> 56", "Int[8]"),
+        ("s >> 56", "UInt[8]"), ("s >> 55", "Int[8]"),
+        ("s >> 64", "UInt[1]"), ("x >> n", "UInt[8]"),
+        ("x >> 0", "UInt[8]"), ("x << 56", "UInt[8]"),
+        ("(x >> 56) + 1", "UInt[8]"), ("x >> 1 >> 54", "UInt[8]"),
+    ]:
+        src.write_text(f"function bad(x: UInt[64], s: Int[64], n: UInt[8]) -> {target}:\n"
+                       f"    val part = {expression}\n    return part as {target}\n")
+        p = subprocess.run([cli, "check", src], capture_output=True)
+        assert p.returncode and b"E_CONVERSION" in p.stderr, (expression, p)

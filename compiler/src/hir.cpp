@@ -4831,14 +4831,20 @@ class Resolver {
         }
     };
     std::map<LocalId,GenericAlias> aliases_;
-    std::map<LocalId,unsigned> masked_locals_;
-    std::optional<unsigned> masked_bits(Expression& source) const {
+    std::map<LocalId,numeric::BitBound> bit_bounds_;
+    std::optional<numeric::BitBound> bit_bound(Expression& source) const {
         if (source.kind==ExprKind::Name && source.local) {
-            auto found=masked_locals_.find(*source.local);
-            if (found!=masked_locals_.end()) return found->second;
+            auto found=bit_bounds_.find(*source.local);
+            if (found!=bit_bounds_.end()) return found->second;
         }
-        auto mask=[](const Expression& e) -> std::optional<unsigned> {
-            if (e.kind==ExprKind::Literal && e.literal) return numeric::mask_bits(*e.literal);
+        if (source.kind==ExprKind::Shr ||
+            (source.kind==ExprKind::Chain && source.steps.back().kind==ExprKind::Shr)) {
+            const auto& count=source.args.back();
+            if (count.kind==ExprKind::Literal && count.literal)
+                return numeric::shift_bound(source.type,*count.literal);
+        }
+        auto mask=[](const Expression& e) -> std::optional<numeric::BitBound> {
+            if (e.kind==ExprKind::Literal && e.literal) return numeric::mask_bound(*e.literal);
             return std::nullopt;
         };
         if (source.kind==ExprKind::BitAnd) {
@@ -4972,7 +4978,7 @@ class Resolver {
             auto& requests=owner_.speculative_specializations_;
             for (auto i=requests.size();i>start_;--i) owner_.output_.specializations.erase(requests[i-1]);
             requests.resize(start_);
-            owner_.masked_locals_.erase(owner_.masked_locals_.lower_bound(locals_),owner_.masked_locals_.end());
+            owner_.bit_bounds_.erase(owner_.bit_bounds_.lower_bound(locals_),owner_.bit_bounds_.end());
             owner_.aliases_.erase(owner_.aliases_.lower_bound(locals_),owner_.aliases_.end());
             owner_.output_.locals.erase(owner_.output_.locals.begin()+locals_,owner_.output_.locals.end());
             owner_.origin_nodes_.resize(origins_);
@@ -9915,7 +9921,7 @@ private:
             if (numeric::domain_included(out.args[0].type,out.type)) break;
             {
                 auto& source=out.args[0];
-                if (auto bits=masked_bits(source);bits && numeric::mask_fits(*bits,out.type)) break;
+                if (auto bits=bit_bound(source);bits && bits->fits(out.type)) break;
                 std::optional<Value> known;
                 if (source.kind==ExprKind::Literal) known=source.literal;
                 else if (source.kind==ExprKind::Pos && source.args[0].kind==ExprKind::Literal)
@@ -11119,7 +11125,7 @@ private:
             if (input.pattern) out.pattern=bind_pattern(*input.pattern,type,input.kind==StmtKind::Var,nesting+1);
             else out.local = bind(input.name, type, input.kind == StmtKind::Var, s);
             if (input.kind==StmtKind::Val && out.local && type.is_fixed_integer()) {
-                if (auto bits=masked_bits(out.expressions[0])) masked_locals_.emplace(*out.local,*bits);
+                if (auto bits=bit_bound(out.expressions[0])) bit_bounds_.emplace(*out.local,*bits);
             }
             remember_origin(out,input.annotation.has_value());
             break;

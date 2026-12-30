@@ -896,29 +896,38 @@ void define(Types& scope, std::unordered_set<Reg>& ids, const Binding& binding, 
     scope.emplace(binding.id, &binding.type);
 }
 // Called only after checking SSA visibility, edge arities and types. Each
-// parameter inherits the largest width of all incoming masks, including
+// parameter joins the width and sign of all its inputs, including
 // backedges. Function inputs and unrelated instructions have no bound.
-void verify_masks(const Function& f,const std::vector<const Instruction*>& casts) {
+void verify_bit_bounds(const Function& f,const std::vector<const Instruction*>& casts) {
     if (casts.empty()) return;
-    constexpr unsigned unknown=std::numeric_limits<unsigned>::max();
-    std::unordered_map<Reg,unsigned> bounds;
+    using numeric::BitBound;
+    constexpr BitBound unknown{std::numeric_limits<unsigned>::max(),true};
+    std::unordered_map<Reg,BitBound> bounds;
     std::unordered_map<Reg,std::vector<Reg>> users;
     for (const auto& block:f.blocks) {
-        std::unordered_map<Reg,unsigned> literals;
+        std::unordered_map<Reg,const Value*> literals;
         for (const auto& inst:block.instructions) {
             if (inst.op==Op::Constant) {
-                if (auto bits=numeric::mask_bits(*inst.literal)) literals.emplace(inst.result.id,*bits);
+                literals.emplace(inst.result.id,&*inst.literal);
             } else if (inst.op==Op::BitAnd) {
-                unsigned bits=unknown;
-                for (auto r:inst.operands)
-                    if (auto it=literals.find(r);it!=literals.end()) bits=std::min(bits,it->second);
-                if (bits!=unknown) bounds.emplace(inst.result.id,bits);
+                auto best=unknown;
+                for (auto r:inst.operands) {
+                    auto it=literals.find(r);
+                    if (it!=literals.end())
+                        if (auto bound=numeric::mask_bound(*it->second)) best=std::min(best,*bound);
+                }
+                if (best!=unknown) bounds.emplace(inst.result.id,best);
+            } else if (inst.op==Op::Shr) {
+                auto it=literals.find(inst.operands[1]);
+                if (it!=literals.end())
+                    if (auto bound=numeric::shift_bound(inst.result.type,*it->second))
+                        bounds.emplace(inst.result.id,*bound);
             }
         }
         for (const auto& param:block.parameters)
             if (param.type.is_fixed_integer()) users.try_emplace(param.id);
     }
-    std::priority_queue<std::pair<unsigned,Reg>> pending;
+    std::priority_queue<std::pair<BitBound,Reg>> pending;
     for (const auto& block:f.blocks) for (const auto& edge:block.exit.edges) {
         const auto& params=f.blocks[edge.target].parameters;
         for (std::size_t i=0;i<params.size();++i) {
@@ -928,12 +937,17 @@ void verify_masks(const Function& f,const std::vector<const Instruction*>& casts
             else pending.emplace(bounds.contains(arg)?bounds.at(arg):unknown,dest);
         }
     }
-    // Worst first, so even cyclic forwarding needs just one visit per parameter.
+    // Largest width first. A narrower signed input can still add a
+    // negative possibility, so propagate at most twice per parameter.
     while (!pending.empty()) {
-        auto [bits,id]=pending.top();
+        auto [bound,id]=pending.top();
         pending.pop();
-        if (!bounds.emplace(id,bits).second) continue;
-        for (auto dest:users.at(id)) pending.emplace(bits,dest);
+        auto [it,first]=bounds.emplace(id,bound);
+        if (!first) {
+            if (!bound.may_be_negative || it->second.may_be_negative) continue;
+            it->second.may_be_negative=true;
+        }
+        for (auto dest:users.at(id)) pending.emplace(it->second,dest);
     }
     // A disconnected cycle cannot itself establish a proof, even at a
     // join where another incoming edge supplies a valid mask.
@@ -946,8 +960,8 @@ void verify_masks(const Function& f,const std::vector<const Instruction*>& casts
     }
     for (auto cast:casts) {
         auto it=bounds.find(cast->operands[0]);
-        if (it==bounds.end() || !numeric::mask_fits(it->second,cast->result.type))
-            fail("exact conversion is not proven by the source type or mask",cast->span);
+        if (it==bounds.end() || !it->second.fits(cast->result.type))
+            fail("exact conversion is not proven by the source type or bit bound",cast->span);
     }
 }
 void instruction(const Instruction& inst, const Types& global, const Types& scope, const Functions& functions,VerifyLimits limits,
@@ -1858,7 +1872,7 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
             terminator(block.exit, f, remaining_globals?*remaining_globals:global, scope);
             schedule_releases(block,scope);
         }
-        verify_masks(f,casts);
+        verify_bit_bounds(f,casts);
         // Stack nodes are identified by their unique begin register.
         // Every reachable join must have exactly the same active readers.
         auto factory=[&](const Instruction& i) {

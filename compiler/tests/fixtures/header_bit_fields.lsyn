@@ -1,0 +1,16 @@
+@derive(BinaryHeader)
+struct Packed:
+    tag: UInt[2]
+    flags: UInt[3]
+    payload: UInt[11]
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    for i in range(0 as UInt[64], 256 as UInt[64]):
+        val byte = (i & 255) as UInt[8]
+        val packet = byte.to_be_bytes() + b"\xa5"
+        val expected = Packed((byte >> 6) as UInt[2], ((byte >> 3) & 7) as UInt[3], (((byte & 7) as UInt[11]) << 8) | 165)
+        assert encode_Packed(expected) == Some(packet)
+        assert scan_Packed(packet, 0, 2) == Ok(Some((expected, 2)))
+        assert scan_Packed(packet[:1], 0, 2) == Ok(None)
+    return Ok(ExitStatus(0))

@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory() as work:
     modes(examples / "edge/http/websocket/check.lsyn")
     modes(examples / "edge/http/websocket/session_check.lsyn",
           options=("--list-work-bytes", "262144"))
+    modes(Path(__file__).resolve().parent / "fixtures/header_bit_fields.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/binary_header.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/header_buffer.lsyn")
     modes(Path(__file__).resolve().parent / "fixtures/header_probes.lsyn")

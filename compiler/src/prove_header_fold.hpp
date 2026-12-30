@@ -228,15 +228,9 @@ inline void reader(const Function& fn,const Function& item,const Function* prefi
         space(p.constant(1));
         auto packed=p.extract(p.op(Op::GetIndex,{data,cursor}));
         cursor=p.op(Op::Add,{cursor,p.constant(1)});
-        auto nibble=[&](unsigned shift) {
-            auto shifted=p.op(Op::Shr,{packed,p.constant(shift)});
-            auto masked=p.op(Op::BitAnd,{shifted,p.constant(15)});
-            auto converted=p.op(Op::TryConvert,{masked});
-            return p.extract(p.op(Op::Call,{converted},{},{},
-                "<method:Result[$0, $1].ok>::[UInt[4], ConversionError]"));
-        };
-        auto high=nibble(4);
-        auto low=nibble(0);
+        // Match the exact upper and lower nibbles emitted by BinaryHeader.
+        auto high=p.op(Op::ConvertExact,{p.op(Op::Shr,{packed,p.constant(4)})});
+        auto low=p.op(Op::ConvertExact,{p.op(Op::BitAnd,{packed,p.constant(15)})});
         space(p.constant(1));
         auto code=p.extract(p.op(Op::ReadBE,{data,cursor}));
         cursor=p.op(Op::Add,{cursor,p.constant(1)});
@@ -564,8 +558,8 @@ inline std::optional<HeaderProof> prepare_marker(hir::Program& program,const hir
     pre+=req("size >= 2");
     const std::string n="2 + ((data[start] & 15) as UInt[64])";
     scan("short token",pre+req("size < "+n),large,&f[3]);
-    auto packet=name+"((data[start] >> 4).try_as::[UInt[4]]().ok().value_or(0), "
-                "(data[start] & 15).try_as::[UInt[4]]().ok().value_or(0), "
+    auto packet=name+"((data[start] >> 4) as UInt[4], "
+                "(data[start] & 15) as UInt[4], "
                 "data.read_be_at::[UInt[8]](start + 1).value_or(0), data[start + 2:start + "+n+"], [], ";
     scan("no options",pre+req("size == "+n),"Ok(Some(("+packet+"b\"\"), start + size)))");
     pre+=req("size > "+n)+req("data[start + "+n+"] == "+tag);

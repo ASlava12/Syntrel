@@ -740,6 +740,7 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 reject("packed fields require unconditional UInt of at most 64 bits, most significant bit first");
             // Split at byte boundaries. Each shift is strictly less than
             // the operand width, even for an unaligned 64-bit field.
+            const bool single_byte=bits<=free;
             std::string decoded;
             for (unsigned left=bits;left;) {
                 if (free==8) {
@@ -756,14 +757,20 @@ inline std::string binary_header_source(hir::StructureDefinition& decl,
                 if (!decoded.empty()) decoded+=" | ";
                 if (take==bits) {
                     packed+="(("+member+" as UInt[8]) << "+shift+")";
-                    decoded="(("+byte+" >> "+shift+") & "+mask+")";
+                    // A leading field needs only the right shift. Interior
+                    // fields also mask off bits owned by the previous field.
+                    decoded=free?"("+byte+" >> "+shift+")":byte;
+                    if (free+take<8) decoded="("+decoded+" & "+mask+")";
                 } else {
-                    packed+="(((("+member+" as UInt[64]) >> "+position+") & "+mask+").try_as::[UInt[8]]().ok()? << "+shift+")";
+                    packed+="((((("+member+" as UInt[64]) >> "+position+") & "+mask+") as UInt[8]) << "+shift+")";
                     decoded+="(((("+byte+" >> "+shift+") & "+mask+") as UInt[64]) << "+position+")";
                 }
                 if (!free) finish_byte();
             }
-            extract(v,"("+decoded+").try_as::[UInt["+std::to_string(bits)+"]]().ok()","    ");
+            if (single_byte)
+                read+="    val "+v+" = "+decoded+" as "+type.display()+"\n";
+            else
+                extract(v,"("+decoded+").try_as::[UInt["+std::to_string(bits)+"]]().ok()","    ");
             continue;
         }
         const auto read_at="data.read_"+order+"_at::["+type.display()+"]";

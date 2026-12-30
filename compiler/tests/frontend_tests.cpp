@@ -149,6 +149,18 @@ struct Packet:
         header_fold::writer(m.function("encode_Packet"),m.function("encode_Field"),nullptr,255);
     };
     verify(original);
+    // Both altered nibbles still fit UInt[4]. The packet proof must
+    // distinguish exact conversion from extraction of the correct bits.
+    mutant("scan_Packet",[](Instruction& inst){
+        if (inst.op!=Op::Constant || !inst.literal->type.is_integer() || inst.literal->bits!=4) return false;
+        inst.literal->bits=5;
+        return true;
+    });
+    mutant("scan_Packet",[](Instruction& inst){
+        if (inst.op!=Op::Constant || inst.literal->type!=Type::natural(8) || inst.literal->bits!=15) return false;
+        inst.literal->bits=14;
+        return true;
+    });
     for (auto name:{"scan_Packet","encode_Packet"})
         mutant(name,[](Instruction& inst){
             if (inst.op!=Op::Constant || inst.literal->type!=Type::natural(8) || inst.literal->bits!=255) return false;
