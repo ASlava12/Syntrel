@@ -33,6 +33,7 @@ SECTIONS {
         . += 64K;
         stack_top = .;
     } > ram
+    .program_pool (NOLOAD) : ALIGN(4096) { *(.program_pool) }
     .task_pool (NOLOAD) : ALIGN(4096) { *(.task_pool) } > ram
     .tables (NOLOAD) : ALIGN(4096) { *(.tables) } > ram
     .trap_stack (NOLOAD) : ALIGN(16) {

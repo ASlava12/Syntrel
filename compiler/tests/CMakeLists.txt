@@ -778,6 +778,11 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_object_targets COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_object_targets.py" "$<TARGET_FILE:syntrel>" "${SYNTREL_MIPS}" "${SYNTREL_ARM}" ${SYNTREL_EXTRA_TARGETS})
     set_tests_properties(cli_object_targets PROPERTIES TIMEOUT 90)
+    foreach(mode both aot)
+        add_test(NAME cli_elf64_${mode} COMMAND "$<TARGET_FILE:syntrel>"
+            test --${mode} "${CMAKE_CURRENT_SOURCE_DIR}/fixtures/elf64.lsyn")
+        set_tests_properties(cli_elf64_${mode} PROPERTIES TIMEOUT 60 PASS_REGULAR_EXPRESSION "1 passed, 0 failed")
+    endforeach()
     add_test(NAME cli_sv39 COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_sv39.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_sv39 PROPERTIES TIMEOUT 90)
@@ -788,6 +793,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_scheduler.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_scheduler PROPERTIES TIMEOUT 90)
     if("RISCV" IN_LIST SYNTREL_EXTRA_TARGETS)
+        add_test(NAME cli_riscv_elf COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_riscv_elf.py" "$<TARGET_FILE:syntrel>")
+        set_tests_properties(cli_riscv_elf PROPERTIES TIMEOUT 120 SKIP_RETURN_CODE 77)
         add_test(NAME cli_riscv_tasks COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/cli_riscv_tasks.py" "$<TARGET_FILE:syntrel>")
         set_tests_properties(cli_riscv_tasks PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)

@@ -81,6 +81,9 @@ tasks_start:
     bne t5, t6, allocation_failed
     addi sp, sp, 32
 
+    .ifdef ELF_TASKS
+    call load_programs
+    .endif
     # Build immutable Sv39 tables on the bootstrap stack before the first mret.
     la t0, tables_base
     la t1, tables_end
@@ -96,9 +99,18 @@ build_root:
     mul t0, t0, s0
     add s1, s1, t0
     sd s1, 0(sp)
+    .ifdef ELF_TASKS
+    la s2, programs
+    slli t0, s0, 6
+    add s2, s2, t0
+    ld t0, 8(s2)
+    sd t0, 8(sp)
+    ld t0, 24(s2)
+    .else
     la t0, user_begin
     sd t0, 8(sp)
     la t0, user_data_begin
+    .endif
     sd t0, 16(sp)
     la t0, task_bounds
     slli t1, s0, 4
@@ -132,12 +144,28 @@ build_root:
     ld t0, 48(sp)
     sd t0, 0(s1)
     add s1, s1, t1
+    .ifdef ELF_TASKS
+    li a0, CODE_VA
+    ld a1, 16(s2)
+    ld t0, 8(s2)
+    sub a1, a1, t0
+    add a1, a1, a0
+    .else
     la a0, user_begin
     la a1, user_end
+    .endif
     ld a2, 56(sp)
     call map_pages
+    .ifdef ELF_TASKS
+    li a0, DATA_VA
+    ld a1, 32(s2)
+    ld t0, 24(s2)
+    sub a1, a1, t0
+    add a1, a1, a0
+    .else
     la a0, user_data_begin
     la a1, user_data_end
+    .endif
     ld a2, 64(sp)
     call map_pages
     li a0, USER_BOTTOM
@@ -153,7 +181,12 @@ build_root:
     la t0, other_context
     li t1, USER_TOP
     sd t1, 16(t0)
+    .ifdef ELF_TASKS
+    la t1, programs
+    ld t1, 64(t1)
+    .else
     la t1, task_start
+    .endif
     sd t1, 256(t0)
     li t1, 1
     sd t1, 64(t0)                # s0 = task index
@@ -174,13 +207,19 @@ clear_first:
     sd zero, 0(t0)
     addi t0, t0, 8
     bltu t0, t1, clear_first
+    .ifdef ELF_TASKS
+    la t0, programs
+    ld t0, 0(t0)
+    .else
     la t0, task_start
+    .endif
     sd t0, 256(sp)
     li t0, 128
     sd t0, 264(sp)
     csrw mie, t0
     j resume_user
 
+    .ifndef ELF_TASKS
 .section .user.entry,"ax"
 task_start:
     li s1, 65536
@@ -207,6 +246,7 @@ run_task:
     li a7, 1
     ecall
     unimp
+    .endif
 
 .section .text.start,"ax"
 # s1 is the last-level table. Only aligned, disjoint ranges in one window.
@@ -249,8 +289,21 @@ install_access:
     add t1, t1, t0
     ld t2, 0(t1)
     ld t3, 8(t1)
+    .ifdef ELF_TASKS
+    # t0 is still the task index multiplied by 16.
+    slli t0, t0, 2
+    la t1, programs
+    add t1, t1, t0
+    ld t4, 24(t1)
+    ld t5, 32(t1)
+    ld t0, 8(t1)
+    ld t1, 16(t1)
+    .else
     la t0, user_begin
     la t1, user_end
+    la t4, user_data_begin
+    la t5, user_data_end
+    .endif
     srli t0, t0, 2
     srli t1, t1, 2
     srli t2, t2, 2
@@ -263,8 +316,6 @@ install_access:
     csrw pmpaddr1, t1
     csrw pmpaddr2, t2
     csrw pmpaddr3, t3
-    la t4, user_data_begin
-    la t5, user_data_end
     srli t4, t4, 2
     srli t5, t5, 2
     csrw pmpaddr4, t4
@@ -557,9 +608,15 @@ check_switch:
     bgez t3, swap_context
     # Count only switches that interrupted the compiled worker itself.
     ld t3, 256(sp)
+    .ifdef ELF_TASKS
+    li t4, CODE_VA
+    bltu t3, t4, swap_context
+    li t4, CODE_VA + 16384
+    .else
     la t4, work_begin
     bltu t3, t4, swap_context
     la t4, work_end
+    .endif
     bgeu t3, t4, swap_context
     la t3, preemptions
     slli t2, t2, 3

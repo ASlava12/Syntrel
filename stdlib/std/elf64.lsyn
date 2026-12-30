@@ -1,0 +1,37 @@
+module std.elf64
+
+# Static little-endian RV64 ELF with a 64-byte header and two 56-byte
+# program headers. Sections are irrelevant for loading this profile.
+function fits(size: UInt[64], offset: UInt[64], length: UInt[64], limit: UInt[64]) -> Bool:
+    if offset < 4096 or (offset & 4095) != 0 or offset > size:
+        return false
+    return length > 0 and length <= limit and length <= size - offset
+
+# Returns the entry PC, then (file offset, byte length) for RX and R.
+public function rv64_pair(h: Array[UInt[64], 22], size: UInt[64], code: UInt[64], data: UInt[64], limit: UInt[64]) -> Option[(UInt[64], UInt[64], UInt[64], UInt[64], UInt[64])]:
+    if size < 176 or h[0] != 0x00010102464c457f or h[1] != 0:
+        return None
+    # ET_EXEC, EM_RISCV, EV_CURRENT, e_phoff = 64.
+    if h[2] != 0x0000000100f30002 or h[4] != 64:
+        return None
+    # Soft float, optional RVC flag. Require exact header sizes and count.
+    if (h[6] & 0xfffffffffffffffe) != 0x0038004000000000 or (h[7] & 65535) != 2:
+        return None
+    if (code & 4095) != 0 or (data & 4095) != 0 or limit == 0 or (limit & 4095) != 0:
+        return None
+    if code >= data or limit > data - code or data > (~limit):
+        return None
+    # PT_LOAD with PF_R|PF_X and PF_R. No writable segment or interpreter.
+    if h[8] != 0x500000001 or h[15] != 0x400000001:
+        return None
+    if h[10] != code or h[11] != code or h[17] != data or h[18] != data:
+        return None
+    if h[14] != 4096 or h[21] != 4096 or h[12] != h[13] or h[19] != h[20]:
+        return None
+    if not fits(size, h[9], h[12], limit) or not fits(size, h[16], h[19], limit):
+        return None
+    if h[9] + h[12] > h[16] or h[3] < code or (h[3] & 1) != 0:
+        return None
+    if h[12] < 2 or h[3] - code > h[12] - 2:
+        return None
+    return Some((h[3], h[9], h[12], h[16], h[19]))

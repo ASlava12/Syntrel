@@ -1,0 +1,29 @@
+from std import elf64
+
+function valid(h: Array[UInt[64], 22], size: UInt[64]) -> Bool:
+    return elf64.rv64_pair(h, size, 0x80100000, 0x80110000, 16384) != None
+
+@test
+function images():
+    var h: Array[UInt[64], 22] = Array(
+        0x10102464c457f, 0, 0x100f30002, 0x80100000, 64, 0, 0x38004000000001, 2,
+        0x500000001, 4096, 0x80100000, 0x80100000, 4096, 4096, 4096,
+        0x400000001, 8192, 0x80110000, 0x80110000, 8, 8, 4096)
+    assert valid(h, 8200)
+    assert not valid(h, 8199)
+    assert not valid(h, 175)
+    assert elf64.rv64_pair(h, 8200, 0x80100000, 0x80110000, 0) == None
+    assert elf64.rv64_pair(h, 8200, 0x80100000, 0x80110000, 131072) == None
+    h[3] = 0x80101000
+    assert not valid(h, 8200)
+    h[3] = 0x80100ffe
+    assert valid(h, 8200)
+    h[16] = 0xfffffffffffff000
+    h[19] = 4096
+    h[20] = 4096
+    assert not valid(h, 0xffffffffffffffff)
+    h[16] = 8192
+    assert valid(h, 12288)
+    h[19] = 16385
+    h[20] = 16385
+    assert not valid(h, 65536)

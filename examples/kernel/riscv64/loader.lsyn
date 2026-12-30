@@ -1,0 +1,4 @@
+from std import elf64
+
+function validate(header: Array[UInt[64], 22], size: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64], UInt[64]):
+    return elf64.rv64_pair(header, size, 0x80100000, 0x80110000, 16384).value_or((0, 0, 0, 0, 0))
