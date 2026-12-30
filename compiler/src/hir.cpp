@@ -3740,6 +3740,90 @@ class Coverage {
     static bool accepts_length(const TypedPattern& p,std::size_t n) {
         return p.gap?n>=p.children.size():n==p.children.size();
     }
+    // Index unguarded rows that constrain a prefix of binary sum tags
+    // and accept every suffix. Each terminal covers the entire remaining
+    // product. The same tree answers reachability and individual Err probes.
+    struct TagPrefix {
+        std::size_t next[2]{}; // zero denotes a missing edge
+        std::optional<std::size_t> origin;
+    };
+    std::vector<TagPrefix> prefixes_;
+    std::size_t prefix_rows_{};
+    bool prefix_partial_{};
+    std::optional<bool> prefix_useful(const PatternMatrix& rows,const TypedPattern* candidate,
+                                      std::size_t extent) {
+        if (rows.empty()) return {};
+        if (prefixes_.empty()) prefixes_.emplace_back();
+        // A payload constraint cannot be represented by the outer tag.
+        auto whole_tag=[](const TypedPattern& p) {
+            return p.kind==PatternKind::Constructor &&
+                std::all_of(p.children.begin(),p.children.end(),unrestricted);
+        };
+        for (;prefix_rows_<rows.size();++prefix_rows_) {
+            const auto& row=rows[prefix_rows_];
+            const auto* p=row.cells.front();
+            std::size_t index=0;
+            if (!any(p)) {
+                // Even a subset of rows can prove full coverage. A gap
+                // in such a tree, however, requires the general algorithm.
+                if (p->kind!=PatternKind::Sequence || p->children.size()>budget_) {
+                    prefix_partial_=true;
+                    continue;
+                }
+                std::size_t length=0;
+                while (length<p->children.size() &&
+                       (!p->gap || length<*p->gap || p->children.size()==extent) &&
+                       whole_tag(p->children[length])) ++length;
+                if (!std::all_of(p->children.begin()+length,p->children.end(),
+                                 [](const TypedPattern& child){ return any(&child); })) {
+                    prefix_partial_=true;
+                    continue;
+                }
+                for (std::size_t i=0;i<length;++i) {
+                    const auto tag=*p->children[i].variant;
+                    if (!prefixes_[index].next[tag]) {
+                        prefixes_[index].next[tag]=prefixes_.size();
+                        prefixes_.emplace_back();
+                    }
+                    index=prefixes_[index].next[tag];
+                }
+                budget_-=p->children.size();
+            }
+            prefixes_[index].origin=row.origin;
+        }
+        // A query may constrain either end. Look up its cells lazily so
+        // a sparse probe at the front never expands a large trailing gap.
+        if (any(candidate)) candidate=nullptr;
+        if (candidate && candidate->kind!=PatternKind::Sequence) return {};
+        std::vector<std::pair<std::size_t,std::size_t>> pending{{0,0}};
+        while (!pending.empty()) {
+            tick();
+            auto [index,depth]=pending.back();
+            pending.pop_back();
+            const auto& node=prefixes_[index];
+            if (node.origin) {
+                if (!example_) covering_.push_back(*node.origin);
+                continue;
+            }
+            const TypedPattern* cell=nullptr;
+            if (candidate) {
+                const auto gap=extent-candidate->children.size();
+                if (!candidate->gap || depth<*candidate->gap) cell=&candidate->children[depth];
+                else if (depth>=*candidate->gap+gap) cell=&candidate->children[depth-gap];
+            }
+            const bool free=any(cell);
+            if (!free && !whole_tag(*cell)) return {};
+            for (std::size_t tag=0;tag<2;++tag) {
+                if (!free && *cell->variant!=tag) continue;
+                if (!node.next[tag]) {
+                    if (prefix_partial_) return {};
+                    return true;
+                }
+                pending.emplace_back(node.next[tag],depth+1);
+            }
+        }
+        return false;
+    }
     // Keep exact lengths separate from rows that may match several
     // lengths. Merge by local position so diagnostic origins keep their
     // source order even when exact and variable rows are interleaved.
@@ -4415,6 +4499,13 @@ public:
         covering_.clear();
         if (type.is_integer() || type.is_char() || type.is_blob())
             return literal_useful(rows,pattern,type);
+        if (!view && type.is_array() && type.elements.front().is_sum() &&
+            type.elements.front().elements.size()==2) {
+            auto result=prefix_useful(rows,pattern,type.extent);
+            if (result && (!*result || !example)) return *result;
+            // Keep witness construction and partial payloads on the general path.
+            covering_.clear();
+        }
         if (pattern && !rows.empty() && (!view || !type.is_array()) &&
             (type.is_product() || type.is_sum() || type.is_collection())) {
             if (auto filtered=matching_fields(rows,*pattern))

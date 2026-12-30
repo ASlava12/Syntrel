@@ -98,6 +98,65 @@ with tempfile.TemporaryDirectory() as work:
     check(nested, ["[Some(Err(_)), None]", "[*_, None]", "pending"])
     check(nested, ["[Some(Err(true)), None]", "[*_, None]", "pending"], "E_MUST_USE")
 
+    # First-error partitions previously exhausted the coverage budget
+    # at 48 slots. The last row is essential even after a long Ok prefix.
+    for width in (48, 64, 128):
+        subject = f"Array[Result[Int, Bool], {width}]"
+        def first_error(i):
+            return "[" + ", ".join(["Ok(_)"] * i + ["Err(_)"] +
+                                   ["Ok(_) | Err(_)"] * (width - i - 1)) + "]"
+        prior = [first_error(i) for i in range(width)]
+        check(subject, prior + ["[*_]"])
+        msg = check(subject, prior[:-1] + ["[*_]"], "E_MUST_USE")
+        assert f"Check index {width - 1}." in msg, msg
+        if width == 64:
+            check(subject, prior + ["[" + ", ".join(["_"] * width) + "]"])
+            check(subject, prior + ["_"])
+            msg = check(subject, prior[:-1] + [prior[-1] + " if false", "_"], "E_MUST_USE")
+            assert "value[63].Err" in msg, msg
+
+            msg = check(subject, prior + [prior[-1]], "E_PATTERN")
+            assert "main.lsyn:129:14" in msg, msg
+            check(subject, prior, "E_MATCH")
+            # A partial payload row must never stand in for the whole tag.
+            partial = prior[-1].replace("Err(_)", "Err(true)")
+            other = prior[-1].replace("Err(_)", "Err(false)")
+            msg = check(subject, prior[:-1] + [partial, "[*_]"], "E_MUST_USE")
+            assert "Check index 63." in msg, msg
+            check(subject, prior[:-1] + [partial, other, "[*_]"])
+
+    # Compare tag-prefix coverage to every input in the finite domain.
+    # A query may constrain either end. Previously covered subtrees can
+    # be superseded, but the cited arms must still cover the whole query.
+    rng = random.Random(1061)
+    domain = list(itertools.product(("None", "Some(false)", "Some(true)"), repeat=4))
+    def option_row(cells):
+        return "[" + ", ".join(cells) + "]"
+    def accepted(cells):
+        return {v for v in domain if all(a == "_" or a == b or
+                (a == "Some(_)" and b.startswith("Some")) for a, b in zip(cells, v))}
+    for trial in range(90):
+        prior, covered, origins = [], set(), {}
+        for _ in range(8):
+            cells = rng.choices(["None", "Some(_)"], k=rng.randint(1, 4))
+            values = accepted(cells)
+            if values <= covered:
+                continue
+            origins[3 + len(prior)*2] = values
+            covered.update(values)
+            prior.append(option_row(cells + (["*_"] if len(cells) < 4 else [])))
+        cells = rng.choices(["None", "Some(_)", "Some(true)", "_"], k=4)
+        values = accepted(cells)
+        if trial % 2:
+            cells[1:3] = ["*_"]
+            values = accepted([cells[0], "_", "_", cells[-1]])
+        error = "E_PATTERN" if values <= covered else None if covered | values == set(domain) else "E_MATCH"
+        msg = check("Array[Option[Bool], 4]", prior + [option_row(cells)], error)
+        if error == "E_PATTERN":
+            sites = [int(x) for x in re.findall(r"main\.lsyn:(\d+):", msg)]
+            assert sites[0] == 3 + len(prior)*2, msg
+            assert values <= set().union(*(origins[line] for line in sites[1:])), msg
+
     # Probe the exact wildcard path, preserving its siblings and earlier arms.
     pair = "(Bool, Result[Int, Bool])"
     for subject, arms in [
