@@ -13,6 +13,7 @@ struct PreparedNative {
     std::unique_ptr<llvm::TargetMachine> target;
     std::unique_ptr<llvm::Module> module;
     NativeEntry entry;
+    std::size_t removed_indices{};
 };
 std::vector<std::uint8_t> native_object_bytes(PreparedNative&);
 PreparedNative prepare_native(const VerifiedModule&,std::string_view entry,const NativeOptions&,ResultBuffer=ResultBuffer::Caller);

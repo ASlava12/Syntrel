@@ -121,6 +121,7 @@ inline void report(std::ostream& out,const NativeObject& object) {
     if (object.export_symbol.empty()) out<<abi;
     else out<<object.export_symbol<<"\nabi\t"<<abi;
     out<<"\nobject_bytes\t"<<object.object.size()<<'\n';
+    if (object.removed_indices) out<<"array_checks_elided\t"<<object.removed_indices<<'\n';
     if (object.stack_frame_bytes) out<<"stack_frame_bytes\t"<<object.stack_frame_bytes<<'\n';
     for (const auto& [needed,name]:runtimes(e))
         if (needed) out<<"runtime\t"<<name<<'\n';

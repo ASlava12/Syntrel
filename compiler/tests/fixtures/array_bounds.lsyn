@@ -1,0 +1,100 @@
+function walk[comptime N](values: Array[UInt[64], N]) -> UInt[64]:
+    var i: UInt[64] = 0
+    var acc: UInt[64] = 0
+    while i < N:
+        acc += values[i]
+        i += 1
+    return acc
+
+function run3() -> UInt[64]:
+    return walk(array.fill(2 as UInt[64], 3))
+
+function run0() -> UInt[64]:
+    return walk(array.fill(2 as UInt[64], 0))
+
+function shifted() -> UInt[64]:
+    val values = array.fill(5 as UInt[64], 3)
+    var i: UInt[64] = 0
+    var sum: UInt[64] = 0
+    while i < 2:
+        sum += values[i + 1]
+        i += 1
+    return sum
+
+function wrong() -> UInt[64]:
+    val values = array.fill(5 as UInt[64], 3)
+    var i: UInt[64] = 0
+    var sum: UInt[64] = 0
+    while i < 3:
+        i += 1
+        sum += values[i]
+    return sum
+
+function after() -> UInt[64]:
+    val values = array.fill(5 as UInt[64], 3)
+    var i: UInt[64] = 0
+    while i < 3:
+        i += 1
+    return values[i]
+
+function store() -> UInt[64]:
+    var values = array.fill(5 as UInt[64], 3)
+    var i: UInt[64] = 0
+    while i < values.length():
+        values[i] = i
+        i += 1
+    return values[2]
+
+function merge(test: Bool) -> UInt[64]:
+    val values = array.fill(5 as UInt[64], 3)
+    var i: UInt[64] = 0
+    if test:
+        i = 3
+    return values[i]
+
+function guarded(i: UInt[64]) -> UInt[64]:
+    val values = array.fill(5 as UInt[64], 3)
+    if i < values.length():
+        return values[i]
+    return 0
+
+function unsafe_write(i: UInt[64]) -> UInt[64]:
+    var values = array.fill(5 as UInt[64], 3)
+    values[i] = 4
+    return values[0]
+
+function decreasing(i: UInt[64]) -> UInt[64]:
+    val values = array.fill(5 as UInt[64], 3)
+    if i < 3:
+        return values[2 - i]
+    return 0
+
+@test
+function sums():
+    assert run3() == 6
+    assert run0() == 0
+    assert walk(array.fill(2 as UInt[64], 1)) == 2
+    assert shifted() == 10
+    assert store() == 2
+    assert merge(false) == 5
+    assert guarded(3) == 0
+    assert guarded(2) == 5
+    assert decreasing(0) == 5
+    assert decreasing(2) == 5
+    assert unsafe_write(0) == 4
+
+function signed_index(i: Int[64]) -> UInt[64]:
+    val values = array.fill(5 as UInt[64], 3)
+    if i < 3:
+        return values[i]
+    return 0
+
+function empty_read(i: UInt[64]) -> UInt[64]:
+    val values = array.fill(5 as UInt[64], 0)
+    return values[i]
+
+function offset(i: UInt[64]) -> UInt[64]:
+    val values = array.fill(5 as UInt[64], 3)
+    if i < 3:
+        return values[i + 1]
+    return 0

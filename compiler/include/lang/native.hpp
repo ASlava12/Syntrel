@@ -55,6 +55,7 @@ struct NativeObject {
     // Empty for the default ABI export. Otherwise the undecorated linker name.
     std::string export_symbol{};
     std::uint64_t stack_frame_bytes{};
+    std::size_t removed_indices{};
 };
 NativeIR emit_llvm_ir(const VerifiedModule& module, std::string_view entry, NativeOptions options = {});
 // Undefined link symbols in a generated object, with platform decoration.

@@ -7,6 +7,7 @@
 #include "mir_charge.hpp"
 #include "native_body_key.hpp"
 #include "native_internal.hpp"
+#include "array_bounds.hpp"
 #include "native_call.hpp"
 #include "object_targets.hpp"
 #include "component_internal.hpp"
@@ -491,6 +492,13 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
 }
 
 class Generator {
+    std::unordered_set<Reg> proven_indices_;
+    std::size_t removed_indices_{};
+    bool proven_index(const Instruction& inst) {
+        if (!proven_indices_.contains(inst.result.id)) return false;
+        ++removed_indices_;
+        return true;
+    }
     const compiler_stack::Guard* decode_stack_{};
     llvm::LLVMContext& context_;
     llvm::Module& module_;
@@ -1644,7 +1652,7 @@ class Generator {
                              llvm::Value* array,llvm::Value* count,llvm::Value* error_site,
                              std::uint32_t location,const Type& return_type) {
         auto* idx=normalized_index(count,count_type);
-        auto* valid=b_.CreateICmpULT(idx,b_.getInt64(source.extent)); // negative values are huge unsigned
+        auto valid=[&]{ return b_.CreateICmpULT(idx,b_.getInt64(source.extent)); };
         const auto& element=source.elements[0];
         // Allocate a bounded fixed slot in the function entry, never
         // dynamically in a loop. Only the checked success path loads.
@@ -1657,7 +1665,7 @@ class Generator {
         };
         llvm::Value* selected=nullptr;
         if (inst.op==Op::Index) {
-            guard(valid,error_site,location,SYNTREL_INDEX,return_type);
+            if (!proven_index(inst)) guard(valid(),error_site,location,SYNTREL_INDEX,return_type);
             selected=source.extent?read():zero(element);
         } else if (!source.extent) selected=zero(inst.result.type);
         else {
@@ -1665,7 +1673,7 @@ class Generator {
             auto* yes=llvm::BasicBlock::Create(context_,"array.index.some",function);
             auto* no=llvm::BasicBlock::Create(context_,"array.index.none",function);
             auto* join=llvm::BasicBlock::Create(context_,"array.index.join",function);
-            b_.CreateCondBr(valid,yes,no);
+            b_.CreateCondBr(valid(),yes,no);
             b_.SetInsertPoint(yes);
             auto* element_value=read();
             auto* payload=b_.CreateInsertValue(zero(inst.result.type.elements[1]),element_value,{0});
@@ -1686,7 +1694,8 @@ class Generator {
                              const std::vector<llvm::Value*>& args,llvm::Value* error_site,
                              std::uint32_t location,const Type& return_type) {
         auto* idx=normalized_index(args[1],count_type);
-        guard(b_.CreateICmpULT(idx,b_.getInt64(source.extent)),error_site,location,SYNTREL_INDEX,return_type);
+        if (!proven_index(inst))
+            guard(b_.CreateICmpULT(idx,b_.getInt64(source.extent)),error_site,location,SYNTREL_INDEX,return_type);
         if (inst.op==Op::CheckIndex) return idx;
         llvm::Value* value=zero(source);
         if (source.extent) {
@@ -3173,15 +3182,18 @@ class Generator {
         llvm::Value* environment=&*arg++;
         Handles parameter_owned;
         std::map<Reg,Handles> parameter_registers;
-        bool has_parameter_transfer=false,has_cow=false;
+        bool has_parameter_transfer=false,has_cow=false,has_indices=false;
         std::unordered_set<Reg> input_regs;
         for (const auto& p:f.parameters) input_regs.insert(p.id);
         for (const auto& block:f.blocks) for (const auto& inst:block.instructions) {
+            has_indices|=inst.op==Op::Index || inst.op==Op::CheckIndex || inst.op==Op::ReplaceIndex;
             has_cow|=inst.op==Op::ListAppendCow ||
                 (!inst.transferred.empty() && (inst.op==Op::Add || inst.op==Op::ReplaceIndex || inst.op==Op::ListInsert || inst.op==Op::ListRemove));
             for (auto position:inst.transferred)
                 has_parameter_transfer|=input_regs.contains(inst.operands[position]);
         }
+        proven_indices_.clear();
+        if (has_indices) proven_indices_=detail::proven_array_indices(f);
         // Carry provenance alongside lists through branches and loop backedges.
         // External inputs do not depend on host-specific reference counts.
         std::unordered_map<Reg,llvm::PHINode*> local_phis;
@@ -4586,6 +4598,7 @@ public:
             fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
         }
     }
+    std::size_t removed_indices() const { return removed_indices_; }
     NativeEntry run(detail::ResultBuffer mode,std::span<const Function* const> tests={},
                     const compiler_stack::Guard* decode_stack=nullptr) {
         decode_stack_=decode_stack;
@@ -4636,7 +4649,9 @@ detail::PreparedNative prepare(const NativeGraph& code,const Function& root,cons
         auto abi=standalone?OutputABI::Process:
             !process && !source && mode!=detail::ResultBuffer::Jit?OutputABI::Packed:OutputABI::Host;
         auto generated=new_module(options,cpu,abi);
-        generated.entry=Generator(*generated.context,*generated.module,code,root,options,process,source).run(mode,{},&stack);
+        Generator generator(*generated.context,*generated.module,code,root,options,process,source);
+        generated.entry=generator.run(mode,{},&stack);
+        generated.removed_indices=generator.removed_indices();
         verify_llvm(*generated.module);
         optimize(*generated.module,*generated.target,options.optimization);
         return generated;
@@ -4821,7 +4836,7 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
     uint64_t frame=0;
     auto bytes=object_bytes(generated,bare_stack?&frame:nullptr,0,bare_stack);
     NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes),
-                        std::move(symbol),frame};
+                        std::move(symbol),frame,generated.removed_indices};
     if (objects::freestanding(object.target)) {
         const auto imports=object_imports(object);
         if (!imports.empty()) throw Diagnostic("E_TARGET",object.target+" requires external symbol "+

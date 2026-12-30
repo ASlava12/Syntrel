@@ -48,9 +48,11 @@ with tempfile.TemporaryDirectory() as folder:
     path.write_text(source)
     for mode in ("--both", "--aot"):
         run("test", mode, path)
-    report = run("emit-object", example, "demo", Path(folder) / "example.o",
-                 "riscv64-none", "--stack-guard", "--report")
-    assert "runtime" not in report and "undefined" not in report, report
+    if "riscv64-none\t" in run("targets"):
+        report = run("emit-object", example, "demo", Path(folder) / "example.o",
+                     "riscv64-none", "--stack-guard", "--report")
+        assert "runtime" not in report and "undefined" not in report, report
+        assert "array_checks_elided\t5\n" in report, report
     for body, error in [
         ("val x = selected_sum(array.fill(2 as UInt[64], 3), array.fill(true, 4))",
          "expected Array[Bool, 3], found Array[Bool, 4]"),
