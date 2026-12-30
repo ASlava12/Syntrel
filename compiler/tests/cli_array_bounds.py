@@ -34,11 +34,14 @@ with tempfile.TemporaryDirectory() as folder:
                         ("guarded", 1), ("signed_index", 0), ("empty_read", 0),
                         ("offset", 0), ("unsafe_write", 2), ("even", 2), ("odd", 1),
                         ("triples", 1), ("mixed", 1), ("uneven", 0), ("dynamic", 0),
-                        ("wrapped", 0), ("write_pairs", 3), ("incomplete_write", 2)):
+                        ("wrapped", 0), ("write_pairs", 3), ("incomplete_write", 2),
+                        ("rows", 2), ("pair_rows", 4), ("cube", 3),
+                        ("change", 0), ("grow", 0), ("write_row", 2)):
         check_count(fixture, name, count)
     for args in (("wrong",), ("after",), ("merge", "true"), ("unsafe_write", "3"),
                  ("signed_index", "-1"), ("empty_read", "0"), ("offset", "2"),
                  ("odd",), ("incomplete_write",), ("uneven", "false"), ("dynamic", "1"), ("wrapped",),
+                 ("change", "true"), ("grow", "true"), ("write_row", "true"),
                  ("unsafe_write", str(2**64 - 1))):
         for mode in ("run", "jit"):
             run(mode, fixture, *args, invalid=True)

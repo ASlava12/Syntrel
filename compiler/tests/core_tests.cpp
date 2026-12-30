@@ -107,6 +107,39 @@ Module loop_program() {
     Function wrapper{"main",{},u8,{{{}, {constant(0,number(u8,10)),op(1,u8,Op::Call,{0},"sum")},ret(1)}},site};
     return {{std::move(loop),std::move(wrapper)}};
 }
+void array_bound_joins() {
+    const auto index=Type::natural(64);
+    auto elided=[](const Function& f,Reg access) {
+        auto module=VerifiedModule::verify({{f}});
+        return detail::proven_array_indices(module.function(f.name)).contains(access);
+    };
+    // Two edges from one comparison lead to the same block parameter.
+    Function parallel{"parallel",{{0,Type::array(u8,4)},{1,index}},u8,{
+        {{},{constant(2,number(index,4)),op(3,bool_t,Op::Less,{1,2}),
+             constant(4,number(index,0))},branch(3,{1,{1}},{1,{4}})},
+        {{{5,index}},{op(6,u8,Op::Index,{0,5})},ret(6)}},site};
+    check(elided(parallel,6),"guard or zero bounds both edges");
+    parallel.blocks[0].exit.edges[1].arguments={1};
+    check(!elided(parallel,6),"parallel false edge invalidates bound");
+
+    // Successively longer paths deliver larger indices to one read.
+    // Even after the work limit is reached, the last path must be safe.
+    for (unsigned count:{3u,12u}) {
+        Function f{"delayed",{{0,Type::array(u8,count-1)}},u8,{},site};
+        for (unsigned i=0;i<count;++i) {
+            const Reg value=1+i;
+            Terminator end=jump(count,{value});
+            if (i+1<count) {
+                const Reg flag=100+i;
+                f.parameters.push_back({flag,bool_t});
+                end=branch(flag,{count,{value}},{i+1,{}});
+            }
+            f.blocks.push_back({{},{constant(value,number(index,i))},end});
+        }
+        f.blocks.push_back({{{200,index}},{op(201,u8,Op::Index,{0,200})},ret(201)});
+        check(!elided(f,201),"late incoming value requires a checked read");
+    }
+}
 void control() {
     auto m=VerifiedModule::verify(loop_program());
     check(interpret(m,"main")==number(u8,55),"loop-carried data and call");
@@ -1218,7 +1251,7 @@ void transfer_verification() {
 }
 int main() {
     try {
-        numeric(); array_congruences(); control(); invalid(); aggregate_verification(); named_product_verification(); sum_verification(); contract_verification(); refinement_verification(); checked_conversion_verification(); checked_construction_verification(); blob_verification(); shared_capture_release(); sequence_verification(); array_verification(); view_indices(); indexed_assignment_verification(); transfer_verification(); stream_verification();
+        numeric(); array_congruences(); array_bound_joins(); control(); invalid(); aggregate_verification(); named_product_verification(); sum_verification(); contract_verification(); refinement_verification(); checked_conversion_verification(); checked_construction_verification(); blob_verification(); shared_capture_release(); sequence_verification(); array_verification(); view_indices(); indexed_assignment_verification(); transfer_verification(); stream_verification();
         std::cout << "Core: " << checks << " checks, 0 failures\n";
         return 0;
     } catch (const std::exception& e) {

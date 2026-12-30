@@ -1,6 +1,7 @@
 #pragma once
 #include "lang/mir.hpp"
 #include <algorithm>
+#include <deque>
 #include <numeric>
 #include <unordered_map>
 #include <unordered_set>
@@ -88,20 +89,19 @@ inline std::unordered_map<Reg,Congruence> strides(const Function& f) {
 }
 }
 
-// Inclusive upper bounds for UInt[64] registers in verified MIR. Each block
-// is visited once. A predecessor not yet visited (including a loop backedge)
-// contributes the full domain. A fresh comparison can refine it again.
+// Join inclusive upper bounds at block parameters. An unchanged value
+// forwarded around a nested loop keeps the bound from its outer guard.
+// All edges participate, including parallel edges and loop backedges.
 inline std::unordered_set<Reg> proven_array_indices(const Function& f) {
     using U=std::uint64_t;
     struct Incoming {
-        std::size_t pending{};
         std::vector<U> upper;
+        unsigned visits{};
+        bool queued{};
     };
     std::vector<Incoming> incoming(f.blocks.size());
     std::unordered_map<Reg,const Type*> types;
     for (const auto& p:f.parameters) types.emplace(p.id,&p.type);
-    for (const auto& b:f.blocks)
-        for (const auto& edge:b.exit.edges) ++incoming[edge.target].pending;
     std::unordered_set<Reg> proven;
     std::unordered_map<Reg,U> upper;
     std::unordered_map<Reg,U> constants;
@@ -114,15 +114,23 @@ inline std::unordered_set<Reg> proven_array_indices(const Function& f) {
         return stride==strides.end()?hi:stride->second.tighten(hi);
     };
 
-    for (std::size_t n=0;n<f.blocks.size();++n) {
+    std::deque<BlockId> pending{0};
+    incoming[0].queued=true;
+    while (!pending.empty()) {
+        const auto n=pending.front();
+        pending.pop_front();
         upper.clear();
         constants.clear();
         const auto& b=f.blocks[n];
         auto& in=incoming[n];
+        in.queued=false;
+        // Bound compile time even for graphs with many staggered joins.
+        // On the last visit use the entire domain, then propagate it.
+        if (++in.visits==8) std::fill(in.upper.begin(),in.upper.end(),UINT64_MAX);
         for (std::size_t i=0;i<b.parameters.size();++i) {
             const auto& p=b.parameters[i];
             types.emplace(p.id,&p.type);
-            if (!in.pending && !in.upper.empty() && u64(p.type)) upper.emplace(p.id,in.upper[i]);
+            if (u64(p.type)) upper.emplace(p.id,in.upper[i]);
         }
         const Instruction* test=nullptr;
         for (const auto& inst:b.instructions) {
@@ -134,7 +142,10 @@ inline std::unordered_set<Reg> proven_array_indices(const Function& f) {
                 const auto& a=*types.at(args[0]);
                 if (a.is_array() && !a.indirect_array() && u64(*types.at(args[1]))) {
                     const auto hi=bound(args[1]);
+                    // A later predecessor can invalidate a provisional proof.
+                    // Only the final set is exposed to code generation.
                     if (hi<a.extent) proven.insert(id);
+                    else proven.erase(id);
                     // The checked result is available only on success.
                     if (inst.op==Op::CheckIndex && a.extent)
                         upper.emplace(id,std::min<U>(hi,a.extent-1));
@@ -158,9 +169,8 @@ inline std::unordered_set<Reg> proven_array_indices(const Function& f) {
         for (std::size_t k=0;k<b.exit.edges.size();++k) {
             const auto& e=b.exit.edges[k];
             auto& target=incoming[e.target];
-            --target.pending;
-            if (e.target<=n) continue;
-            if (target.upper.empty()) target.upper.resize(e.arguments.size());
+            bool changed=!target.visits && !target.queued;
+            if (changed) target.upper.resize(e.arguments.size());
             // On true edges x < y and x <= y bound x. On false edges
             // they bound y, with strictness inverted. Swap x,y for >,>=.
             std::optional<Reg> refined;
@@ -173,7 +183,10 @@ inline std::unordered_set<Reg> proven_array_indices(const Function& f) {
                 refined=test->operands[side];
                 const auto limit=bound(test->operands[1-side]);
                 if (strict==(k==0)) {
-                    if (limit) cap=limit-1;
+                    // No unsigned index is below zero. If the limit
+                    // grows, this block is revisited and the edge reopens.
+                    if (!limit) continue;
+                    cap=limit-1;
                 } else cap=limit;
             }
             // Merge parallel edges independently, even at the same target.
@@ -181,7 +194,15 @@ inline std::unordered_set<Reg> proven_array_indices(const Function& f) {
                 const auto r=e.arguments[i];
                 auto hi=bound(r);
                 if (refined==r) hi=std::min(hi,cap);
-                target.upper[i]=std::max(target.upper[i],hi);
+                if (hi<=target.upper[i]) continue;
+                // Widen a growing loop parameter immediately. The next
+                // comparison can still narrow it on the guarded edge.
+                target.upper[i]=e.target<=n && target.visits?UINT64_MAX:hi;
+                changed=true;
+            }
+            if (changed && !target.queued) {
+                target.queued=true;
+                pending.push_back(e.target);
             }
         }
     }

@@ -190,3 +190,96 @@ function incomplete_write() -> UInt[64]:
         values[i + 1] = 7
         i += 2
     return values[1]
+
+function triangle[comptime N](values: Array[UInt[64], N]) -> UInt[64]:
+    var total: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < N:
+        var j: UInt[64] = 0
+        while j < i:
+            total += values[i] + values[j]
+            j += 1
+        i += 1
+    return total
+
+function rows() -> UInt[64]:
+    return triangle(array.fill(2 as UInt[64], 4))
+
+function pair_rows() -> UInt[64]:
+    val values = array.fill(1 as UInt[64], 8)
+    var total: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < values.length():
+        var j: UInt[64] = 0
+        while j < i:
+            total += values[i] + values[i + 1] + values[j] + values[j + 1]
+            j += 2
+        i += 2
+    return total
+
+function change(bump: Bool) -> UInt[64]:
+    val values = array.fill(1 as UInt[64], 4)
+    var total: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < 4:
+        var j: UInt[64] = 0
+        while j < 2:
+            total += values[i]
+            if bump:
+                i += 1
+            j += 1
+        i += 1
+    return total
+
+function grow(bump: Bool) -> UInt[64]:
+    val values = array.fill(1 as UInt[64], 4)
+    var total: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < 4:
+        var j: UInt[64] = 0
+        while j < i:
+            total += values[j]
+            if bump and i == 3:
+                i = 5
+            j += 1
+        i += 1
+    return total
+
+function write_row(bump: Bool) -> UInt[64]:
+    var values = array.fill(0 as UInt[64], 4)
+    var i: UInt[64] = 0
+    while i < 4:
+        var j: UInt[64] = 0
+        while j < 2:
+            values[i] = i
+            if bump:
+                i += 1
+            j += 1
+        i += 1
+    return values[3]
+
+function cube() -> UInt[64]:
+    val values = array.fill(1 as UInt[64], 5)
+    var total: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < values.length():
+        var j: UInt[64] = 0
+        while j < i:
+            var k: UInt[64] = 0
+            while k < j:
+                total += values[i] + values[j] + values[k]
+                k += 1
+            j += 1
+        i += 1
+    return total
+
+@test
+function nested_bounds():
+    assert rows() == 24
+    assert pair_rows() == 24
+    assert triangle(array.fill(2 as UInt[64], 0)) == 0
+    assert triangle(array.fill(2 as UInt[64], 1)) == 0
+    assert change(false) == 8
+    assert grow(false) == 6
+    assert write_row(false) == 3
+    assert cube() == 30
