@@ -210,6 +210,7 @@ function independent_list():
     numeric = run("test", "cases.lsyn", status=1)
     assert "3 passed, 1 failed" in numeric.stdout and "checked_counter" in numeric.stderr, numeric
     limited = run("test", "--list-elements", "2", "cases.lsyn", status=1)
+    assert "previous value used here" in limited.stderr and "cases.lsyn:29:" in limited.stderr, limited
     assert "2 passed, 2 failed" in limited.stdout and "independent_list" in limited.stderr, limited
 
     for declaration in ["@test\n@test\nfunction duplicate():", "@entry\n@test\nfunction both():",

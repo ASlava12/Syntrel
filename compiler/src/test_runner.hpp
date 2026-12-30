@@ -1,6 +1,8 @@
 #pragma once
 #include "lang/jit.hpp"
 #include "source_project.hpp"
+#include "data_cost.hpp"
+#include <algorithm>
 
 namespace lang {
 enum class TestMode { Interpret,Jit,Both,Aot };
@@ -30,7 +32,29 @@ inline void run_test(const SourceProject& project,const VerifiedModule& module,
     auto compiled=[&] {
         NativeOptions options;
         options.process_limits=limits;
-        JitProgram::compile(module,function.name,options).execute({},limits);
+        try { JitProgram::compile(module,function.name,options).execute({},limits); }
+        catch (const Diagnostic& d) {
+            if (d.code!="E_LIMIT" || d.span.file.empty()) throw;
+            // Native failures carry a span rather than the interpreter PC.
+            // Suppress a hint if different instantiations disagree.
+            std::vector<RelatedSpan> notes;
+            for (const auto& fn:module.get().functions) for (BlockId b=0;b<fn.blocks.size();++b) {
+                const auto& block=fn.blocks[b];
+                for (std::size_t i=0;i<block.instructions.size();++i) {
+                    if (block.instructions[i].span!=d.span) continue;
+                    auto uses=detail::previous_value_uses(module,fn,b,i);
+                    if (uses.empty()) continue;
+                    if (!notes.empty() && (notes.size()!=uses.size() ||
+                        !std::equal(notes.begin(),notes.end(),uses.begin(),[](const auto& a,const auto& b) {
+                            return a.label==b.label && a.span==b.span;
+                        }))) throw;
+                    notes=std::move(uses);
+                }
+            }
+            if (notes.empty()) throw;
+            notes.insert(notes.end(),d.related.begin(),d.related.end());
+            throw Diagnostic(d.code,d.what(),d.span,std::move(notes));
+        }
     };
     if (mode==TestMode::Interpret) return interpreted();
     if (mode==TestMode::Jit) return compiled();
