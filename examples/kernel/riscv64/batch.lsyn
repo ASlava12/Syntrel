@@ -1,0 +1,8 @@
+# The coordinator calls this once at startup and after each accepted report.
+# Job zero ends the batch. A count of zero is a valid job.
+function next_job(completed: UInt[64]) -> (UInt[64], UInt[64]):
+    effects []
+    val counts = Array::[UInt[64], 6](100003, 0, 3, 3, 4097, 100003)
+    if completed >= counts.length():
+        return (0, 0)
+    return (completed + 1, counts[completed])
