@@ -100,7 +100,7 @@ with tempfile.TemporaryDirectory() as work:
 
     # First-error partitions previously exhausted the coverage budget
     # at 48 slots. The last row is essential even after a long Ok prefix.
-    for width in (48, 64, 128, 192):
+    for width in (48, 64, 128, 192, 288):
         subject = f"Array[Result[Int, Bool], {width}]"
         def first_error(i):
             return "[" + ", ".join(["Ok(_)"] * i + ["Err(_)"] +
@@ -134,6 +134,17 @@ with tempfile.TemporaryDirectory() as work:
             assert "Check index 191." in msg, msg
             split = [prior[-1].replace("Ok(_)", f"Ok({flag})", 1) for flag in ("false", "true")]
             check(subject.replace("Int", "Bool"), prior[:-1] + split + ["[*_]"])
+
+    # Only complementary tags with no payload constraints or captures
+    # are unconditional discards. A duplicate remains unreachable.
+    single = "Array[Result[Int, Bool], 1]"
+    check(single, ["[Ok(_) | Ok(_)]", "[Err(_)]"], "E_PATTERN")
+    check(single, ["[Err(_) | Ok(_)]", "[Ok(_)]"], "E_PATTERN")
+    check(single, ["[Ok(1) | Err(_)]"], "E_MATCH")
+    check(single, ["[Ok(_) | _]"], "E_MUST_USE")
+    check(single, ["[Ok(x) | Err(_)]"], "E_PATTERN")
+    check("Array[Result[Int, Result[Int, Bool]], 1]", ["[Err(_) | Ok(_)]"], "E_MUST_USE")
+    check(triple, ["[Ok(_) | Err(_), *_, Err(_) | Ok(_)]"], "E_MUST_USE")
 
     # Prior Err arms force the first slot to Ok, but do not determine
     # its payload. Exhaust all subsets of the four possible error pairs.
@@ -459,6 +470,32 @@ function exact_one(items: List[Result[Int, Bool]]) -> Int:
             ignore pending
             return 0
 
+function produce(inout calls: Int) -> Result[Int, Bool]:
+    calls += 1
+    return Err(false)
+
+function evaluate_once(inout calls: Int) -> Int:
+    return match produce(inout calls):
+        case Ok(_) | Err(_):
+            7
+
+function discard_pair(items: Array[Result[Int, Int], 2]) -> Int:
+    return match items:
+        case [Err(_) | Ok(_), Ok(_) | Err(_)]:
+            7
+
+function extract(items: Array[Result[Int, Int], 2]) -> Int:
+    return match items:
+        case [Ok(_) | Err(_), Ok(x) | Err(x)]:
+            x
+
+function partial(items: Array[Result[Int, Int], 2]) -> Int:
+    return match items:
+        case [Ok(_) | Err(_), Ok(1) | Err(_)]:
+            1
+        case [Ok(_) | Err(_), Ok(_)]:
+            0
+
 function correlated(items: Array[Result[Bool, Bool], 2]) -> Int:
     return match items:
         case [Err(_), Ok(_) | Err(_)]:
@@ -508,6 +545,16 @@ function read_job(item: Job) -> Int:
 
 @test
 function alternatives():
+    var calls = 0
+    assert evaluate_once(inout calls) == 7
+    assert calls == 1
+    assert discard_pair(Array(Ok(3), Err(4))) == 7
+    assert discard_pair(Array(Err(3), Ok(4))) == 7
+    assert extract(Array(Ok(3), Ok(4))) == 4
+    assert extract(Array(Err(3), Err(5))) == 5
+    assert partial(Array(Err(3), Ok(1))) == 1
+    assert partial(Array(Ok(3), Ok(2))) == 0
+    assert partial(Array(Ok(3), Err(2))) == 1
     assert correlated(Array(Err(true), Ok(true))) == -1
     assert correlated(Array(Ok(true), Err(false))) == 1
     assert correlated(Array(Ok(false), Err(true))) == 2

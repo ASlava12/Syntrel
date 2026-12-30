@@ -3508,7 +3508,7 @@ class Coverage {
     static bool any(const TypedPattern* p) {
         if (!p || unrestricted(*p)) return true;
         if (p->kind!=PatternKind::Alternative) return false;
-        if (p->exhaustive_choices) return true;
+        if (p->exhaustive_choices || p->discard_all_tags) return true;
         // typed_pattern has already rejected unreachable alternatives.
         // Thus a list of literals has no duplicates, as does a list of
         // tags whose payload fields are all unconstrained. Count only
@@ -4566,7 +4566,7 @@ public:
                 }
                 node=std::move(choices);
             } else {
-                for (std::size_t i=0;i<node.children.size();++i) {
+                if (!node.explicit_results_handled) for (std::size_t i=0;i<node.children.size();++i) {
                     if (&node==&root && known_ok && node.children[i].kind==PatternKind::Wildcard) {
                         auto position=node.gap && i>=*node.gap?type.extent-(node.children.size()-i):i;
                         if (position<known_ok) continue;
@@ -9906,8 +9906,15 @@ private:
                     fail("E_NAME","duplicate pattern capture '"+input.name+"'",s,{{"previous capture",prior.span}});
                 captures.push_back({input.name,expected,s,true,std::move(extents)});
             }
-            for (const auto& child:input.children)
-                out.children.push_back(typed_pattern(child,expected.elements.front(),captures,nesting+1));
+            const auto& element=expected.elements.front();
+            out.explicit_results_handled=element.is_result() &&
+                !element.type_arguments[0].contains_result() && !element.type_arguments[1].contains_result();
+            for (const auto& child:input.children) {
+                out.children.push_back(typed_pattern(child,element,captures,nesting+1));
+                const auto& item=out.children.back();
+                if (item.kind!=K::Constructor && !item.discard_all_tags)
+                    out.explicit_results_handled=false;
+            }
             return out;
         }
         if (input.kind==K::Value) {
@@ -9962,6 +9969,18 @@ private:
                 auto& sizes=capture.extents;
                 std::sort(sizes.begin(),sizes.end());
                 sizes.erase(std::unique(sizes.begin(),sizes.end()),sizes.end());
+            }
+            // Both tags are distinct and every payload is an explicit
+            // wildcard. This proves reachability of both alternatives and
+            // exhaustiveness, but does not discharge nested obligations.
+            if (out.children.size()==2 && expected.is_result() &&
+                out.children[0].variant!=out.children[1].variant &&
+                std::all_of(out.children.begin(),out.children.end(),[](const TypedPattern& p) {
+                    return p.kind==PatternKind::Constructor && p.children.size()==1 &&
+                           p.children.front().kind==PatternKind::Wildcard;
+                })) {
+                out.discard_all_tags=true;
+                return out;
             }
             Coverage coverage(s);
             PatternMatrix rows;

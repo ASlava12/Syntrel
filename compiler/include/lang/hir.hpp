@@ -541,6 +541,10 @@ struct TypedPattern {
     std::optional<std::size_t> gap{}; // number of elements before *_
     // Coverage only. Lowering still visits the original choices and binds captures.
     bool exhaustive_choices{};
+    // Explicit, binding-free Ok(_) | Err(_) in either order.
+    bool discard_all_tags{};
+    // Only the explicit sequence elements. A rest still needs its own proof.
+    bool explicit_results_handled{};
 };
 struct TypedCase;
 struct ResolvedAccess {

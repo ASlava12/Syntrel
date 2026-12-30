@@ -1951,7 +1951,7 @@ private:
     }
     void match_pattern(const TypedPattern& p,Slot subject,const State& failure,const ViewBounds* view=nullptr) {
         using K=PatternKind;
-        if (p.kind==K::Wildcard) return;
+        if (p.kind==K::Wildcard || p.discard_all_tags) return;
         if (p.kind==K::Capture) {
             state_.values.insert_or_assign(*p.local,state_.values.at(subject));
             return;
@@ -1994,7 +1994,7 @@ private:
                                    {copy(length),number(p.children.size())},p.span),failure,p.span);
             for (std::size_t i=0;i<p.children.size();++i) {
                 const auto& child=p.children[i];
-                if (child.kind==K::Wildcard) continue;
+                if (child.kind==K::Wildcard || child.discard_all_tags) continue;
                 auto index=p.gap && i>=*p.gap?
                     operation(Op::Sub,u64,{copy(length),number(p.children.size()-i)},child.span):number(i);
                 auto value=operation(Op::Index,child.type,{copy(subject),absolute(index)},child.span);
@@ -2019,7 +2019,7 @@ private:
         }
         for (std::size_t i=0;i<p.children.size();++i) {
             const auto& child=p.children[i];
-            if (child.kind==K::Wildcard) continue;
+            if (child.kind==K::Wildcard || child.discard_all_tags) continue;
             auto copy=temporary(state_.values.at(subject));
             auto value=operation(p.kind==K::Constructor?Op::VariantProject:Op::Project,child.type,{copy},child.span,{},p.indices[i],p.variant);
             match_pattern(child,value,failure);

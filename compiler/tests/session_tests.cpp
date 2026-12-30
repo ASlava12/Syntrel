@@ -1062,6 +1062,40 @@ function unrelated() -> Int:
     rejects("E_MUST_USE",[&]{session.compile(covered_gap("Err(_)"));});
     rejects("E_MUST_USE",[&]{hir::compile(covered_gap("Err(_)"));});
     check(session.compile(covered_gap("Ok(_)")).module.get()==covered.module.get(),"restore covered gap");
+
+    // Exhaustive tag discards must not read the element. A capture or
+    // literal constraint in the same position still needs a real read.
+    auto tags=frontend::parse(R"LANG(function inspect(items: Array[Result[Int, Int], 2]) -> Int:
+    return match items:
+        case [Err(_) | Ok(_), Ok(_) | Err(_)]:
+            7
+
+function extract(items: Array[Result[Int, Int], 2]) -> Int:
+    return match items:
+        case [Ok(_) | Err(_), Ok(x) | Err(x)]:
+            x
+
+function partial(items: Array[Result[Int, Int], 2]) -> Int:
+    return match items:
+        case [Ok(_) | Err(_), Ok(1) | Err(_)]:
+            1
+        case [Ok(_) | Err(_), Ok(_)]:
+            0
+)LANG","tag-discard.lsyn");
+    auto module=session.compile(tags).module;
+    auto operations=[&](const std::string& name,Op op) {
+        std::size_t count=0;
+        for (const auto& block:module.function(name).blocks)
+            for (const auto& inst:block.instructions) count+=inst.op==op;
+        return count;
+    };
+    check(operations("inspect",Op::Index)==0 && operations("inspect",Op::IsVariant)==0,
+          "complete tag discards need no element reads or tag tests");
+    check(operations("extract",Op::Index)==1 && operations("extract",Op::VariantProject)>0,
+          "payload capture retains its element read");
+    check(operations("partial",Op::Index)==2 && operations("partial",Op::IsVariant)>0,
+          "partial alternatives retain both tests");
+    check(session.compile(tags).report.misses==0,"warm discard pattern summary");
 }
 
 void array_queries() {
