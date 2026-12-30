@@ -3139,3 +3139,26 @@ syntrel emit-object "$src" delegated delegated.o riscv64-virt --stack-guard --re
 Если передать `x & 7`, через обе функции станет доступна ячейка 2
 с обработчиком `audit`. Тест QEMU проверяет этот случай на входах
 `0x52002` и `0x5200a`.
+
+### Передача обработчика через косвенный вызов (ADR 1166)
+
+В [forwarded.lsyn](forwarded.lsyn) функция `boot` делает два независимых
+выбора. Бит с маской `8` направляет вызов в `apply` или через `relay`.
+Младший бит определяет обработчик `dec` или `inc`. Выражение
+`send(handler, x >> 12)` передаёт выбранный обработчик вместе с числом.
+
+```sh
+src=examples/kernel/riscv64/forwarded.lsyn
+syntrel step-graph "$src" boot
+syntrel step-bound "$src" boot
+syntrel run --steps 37 "$src" boot 339976
+syntrel jit --steps 37 "$src" boot 331777
+syntrel emit-object "$src" boot forwarded.o riscv64-virt --stack-guard --report
+```
+
+Оба запуска возвращают 83. В графе у вызова в `boot` две цели,
+`apply` и `relay`. Внутри `apply` возможны `inc` и `dec`.
+В этой сборке верхняя граница равна 37 шагам при глубине 4.
+Максимальный путь в объекте RV64 проходит через `relay`, `apply`
+и `dec`. Он занимает 400 байт. С двумя защитными кадрами
+по 256 байт требуется 912 байт стека.

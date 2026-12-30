@@ -3,13 +3,14 @@
 #include <llvm/IR/Instructions.h>
 #include <llvm/Transforms/Utils/CallPromotionUtils.h>
 #include <map>
-#include <set>
+#include <unordered_set>
 #include <unordered_map>
 #include <vector>
 
 namespace lang::detail {
 using FiniteCalls=std::unordered_map<const Instruction*,std::vector<const Function*>>;
 using CallbackArrays=std::unordered_map<const Function*,std::unordered_map<Reg,const Type*>>;
+using ExternalCalls=std::unordered_set<const Function*>;
 using CallbackIndices=std::unordered_map<const Function*,IndexDomains>;
 
 // Every published fact must already be safe: an unvisited caller or
@@ -17,14 +18,14 @@ using CallbackIndices=std::unordered_map<const Function*,IndexDomains>;
 // both arguments and results propagate around cycles without assuming
 // that the first path into a function is its only input.
 inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& tables,
-                                        const FiniteCalls& known) {
+                                        const FiniteCalls& known,const ExternalCalls& external) {
     if (tables.empty()) return {};
     struct Call { const Function* fn; const Instruction* site; };
     struct State {
         std::vector<Call> callers,calls;
         IndexDomains values;
         IndexDomain result;
-        bool external{},referenced{},needed{},queued{};
+        bool external{},needed{},queued{};
         unsigned visits{};
         IndexDomain get(Reg id) const {
             auto it=values.find(id);
@@ -33,37 +34,24 @@ inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& t
     };
     using array_bounds::u64;
     std::unordered_map<const Function*,State> states;
-    // Unknown sites may invoke any compatible function value. Group by
-    // necessary ABI properties only, including after effect widening.
-    std::set<std::pair<std::size_t,TypeKind>> unresolved;
-    for (std::size_t i=0;i<code.discovered.size();++i) {
-        auto* f=code.discovered[i];
+    for (auto* f:code.discovered) {
         auto& state=states[f];
-        if (code.parents[i]==SIZE_MAX || std::none_of(f->parameters.begin(),f->parameters.end(),
+        if (external.contains(f) || std::none_of(f->parameters.begin(),f->parameters.end(),
                 [](const Binding& p){return u64(p.type);})) state.external=true;
         const auto& reached=code.blocks.at(f->name);
         for (std::size_t b=0;b<f->blocks.size();++b) if (reached[b])
             for (const auto& inst:f->blocks[b].instructions) {
-                for (const auto& task:inst.task_callees) states[code.definitions.at(task)].external=true;
-                if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate)
-                    states[code.definitions.at(inst.callee)].referenced=true;
                 auto link=[&](const Function* target) {
                     state.calls.push_back({target,&inst});
                     states[target].callers.push_back({f,&inst});
                 };
                 if (inst.op==Op::Call) link(code.definitions.at(inst.callee));
                 else if (inst.op==Op::CallIndirect) {
-                    auto it=known.find(&inst);
-                    if (it==known.end() || it->second.empty())
-                        unresolved.emplace(inst.operands.size()-1,inst.result.type.kind);
-                    else
+                    if (auto it=known.find(&inst);it!=known.end())
                         for (auto* target:it->second) link(target);
                 }
             }
     }
-    for (auto& [f,state]:states)
-        if (state.referenced && unresolved.contains({f->visible_parameter_count(),f->result.kind}))
-            state.external=true;
     // Follow arguments upstream and known UInt64 returns downstream.
     std::vector<const Function*> dependencies;
     for (auto* f:code.discovered) if (tables.contains(f)) dependencies.push_back(f);
@@ -146,10 +134,11 @@ inline CallbackIndices callback_indices(const auto& code,const CallbackArrays& t
 }
 
 // A call site pays for exactly one target. Follow callable values through
-// SSA joins, widening and parameters whose callers are all direct. An
+// SSA joins, widening and parameters with complete caller sets. An
 // unknown producer poisons the entire set, including across loop backedges.
 inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
-                                 const CallbackIndices& indices) {
+                                 const CallbackIndices& indices,const FiniteCalls& known,
+                                 const ExternalCalls& open) {
     using Path=std::vector<std::size_t>;
     struct Key {
         std::string_view name;
@@ -206,13 +195,15 @@ inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
     std::vector<std::pair<Key,const Function*>> work;
     std::vector<std::pair<Key,const Instruction*>> indirect;
     FiniteCalls calls;
-    auto external=[&](const Function& fn) {
-        for (const auto& p:fn.parameters) fields(p.type,[&](const Path& path) {
-            work.emplace_back(Key{fn.name,p.id,path},nullptr);
-        });
-    };
-    for (std::size_t i=0;i<code.discovered.size();++i)
-        if (code.parents[i]==SIZE_MAX) external(*code.discovered[i]);
+    // Even an unknown caller cannot replace an immutable closure
+    // environment. Only its explicit arguments have unknown origins.
+    for (auto* fn:open)
+        for (std::size_t j=0;j<fn->visible_parameter_count();++j) {
+            const auto& p=fn->parameters[j];
+            fields(p.type,[&](const Path& path) {
+                work.emplace_back(Key{fn->name,p.id,path},nullptr);
+            });
+        }
     for (auto* f:code.discovered) {
         const auto& reached=code.blocks.at(f->name);
         const auto arrays=tables.find(f);
@@ -224,18 +215,27 @@ inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
         for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
             const auto& block=f->blocks[i];
             for (const auto& inst:block.instructions) {
-                for (const auto& task:inst.task_callees) external(*code.definitions.at(task));
+                auto pass=[&](const Function& target,std::size_t first,std::size_t count) {
+                    for (std::size_t j=0;j<count;++j) {
+                        const auto& p=target.parameters[first+j];
+                        fields(p.type,[&](const Path& path) {
+                            auto arg=inst.operands.at(j+call_argument_offset(inst.op));
+                            flow[{f->name,arg,path}].users.push_back({target.name,p.id,path});
+                        });
+                    }
+                };
                 if (inst.op==Op::Call) {
                     const auto* target=code.definitions.at(inst.callee);
                     calls[&inst].push_back(target);
-                    for (std::size_t j=0;j<target->parameters.size();++j) {
-                        const auto& p=target->parameters[j];
-                        fields(p.type,[&](const Path& path) {
-                            flow[{f->name,inst.operands.at(j),path}].users.push_back({target->name,p.id,path});
-                        });
-                    }
+                    pass(*target,0,target->visible_parameter_count());
                 } else if (inst.op==Op::CallIndirect) {
                     indirect.emplace_back(Key{f->name,inst.operands.front()},&inst);
+                    if (auto it=known.find(&inst);it!=known.end())
+                        for (auto* target:it->second) pass(*target,0,target->visible_parameter_count());
+                } else if (inst.op==Op::ClosureCreate) {
+                    // Trailing captures come from construction, not invocation.
+                    const auto& target=*code.definitions.at(inst.callee);
+                    pass(target,target.visible_parameter_count(),target.capture_count);
                 }
                 if (inst.op==Op::MakeVariant) {
                     // Only the active payload supplies values. An absent
@@ -253,7 +253,6 @@ inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
                     Key dest{f->name,inst.result.id,path};
                     if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
                         const auto* target=code.definitions.at(inst.callee);
-                        external(*target);
                         work.emplace_back(dest,target);
                     } else if (inst.op==Op::FunctionWiden)
                         flow[{f->name,inst.operands.front()}].users.push_back(dest);
@@ -354,25 +353,55 @@ inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
 
 inline FiniteCalls finite_calls(const auto& code) {
     CallbackArrays tables;
+    ExternalCalls roots;
+    // Equal signatures have equal parameter and result kinds even after
+    // effect widening. Coarser matches can only inhibit an optimization.
+    struct Group {
+        std::vector<const Function*> targets;
+        std::vector<const Instruction*> sites;
+    };
+    std::map<std::vector<TypeKind>,Group> groups;
+    auto group=[&](const Type& callable)->Group& {
+        std::vector<TypeKind> kinds;
+        for (const auto& t:callable.elements) kinds.push_back(t.kind);
+        return groups[kinds];
+    };
     for (std::size_t i=0;i<code.discovered.size();++i) {
         auto* f=code.discovered[i];
+        if (code.parents[i]==SIZE_MAX) roots.insert(f);
+        const auto& reached=code.blocks.at(f->name);
+        std::unordered_map<Reg,const Type*> callable;
         auto remember=[&](const Binding& p) {
             if (p.type.is_array() && p.type.contains_callable()) tables[f].emplace(p.id,&p.type);
+            if (p.type.is_callable()) callable.emplace(p.id,&p.type);
         };
         for (const auto& p:f->parameters) remember(p);
-        for (const auto& b:f->blocks) {
+        for (std::size_t j=0;j<f->blocks.size();++j) if (reached[j]) {
+            const auto& b=f->blocks[j];
             for (const auto& p:b.parameters) remember(p);
-            for (const auto& inst:b.instructions) remember(inst.result);
+            for (const auto& inst:b.instructions) {
+                remember(inst.result);
+                for (const auto& task:inst.task_callees) roots.insert(code.definitions.at(task));
+                if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate)
+                    group(inst.result.type).targets.push_back(code.definitions.at(inst.callee));
+                if (inst.op==Op::CallIndirect)
+                    group(*callable.at(inst.operands.front())).sites.push_back(&inst);
+            }
         }
     }
-    // Start with unrestricted indirect arguments and results. Each round consumes
-    // only complete target sets from the preceding round. A chain of
-    // indexed selectors can expose another refinement at each step.
+    // Start with unrestricted indirect arguments and results. Each round
+    // consumes only complete target sets from the preceding round.
     FiniteCalls known;
     for (unsigned round=0;round<8;++round) {
-        auto indices=callback_indices(code,tables,known);
-        auto calls=resolve_calls(code,tables,indices);
-        if (tables.empty() || calls==known) return calls;
+        auto open=roots;
+        for (const auto& [_,g]:groups) {
+            if (std::any_of(g.sites.begin(),g.sites.end(),[&](const auto* site) {
+                    return !known.contains(site) || known.at(site).empty();
+                })) open.insert(g.targets.begin(),g.targets.end());
+        }
+        auto indices=callback_indices(code,tables,known,open);
+        auto calls=resolve_calls(code,tables,indices,known,open);
+        if (groups.empty() || calls==known) return calls;
         if (round==0 && std::none_of(calls.begin(),calls.end(),[](const auto& entry) {
                 const auto* site=entry.first;
                 return site->op==Op::CallIndirect;

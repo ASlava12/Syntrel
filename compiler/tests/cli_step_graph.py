@@ -733,6 +733,52 @@ function check_indirect(x: UInt[64]) -> Bool:
                 out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "delegated", str(arg)], timeout=10)
                 assert int(out) == 83, (arg, out)
 
+    # Resolve send first, then its handler argument. The two independent
+    # selections must both be charged, including through a closure.
+    forwarded = (build_elf.SRC / "forwarded.lsyn").read_text()
+    captured = forwarded.replace("    return send(handler, x >> 12) + 1", """    val wrap: Handler = (n) => send(handler, n)
+    return wrap(x >> 12) + 1""")
+    for source in (forwarded, captured):
+        path.write_text(source)
+        functions = graph("boot")
+        budget = automatic("boot", functions)
+        choices = [{functions[i][0] for i in site} for _, blocks, _, _, _ in functions.values()
+                   for _, _, _, sites in blocks.values() for site in sites if len(site) > 1]
+        assert len(choices) == 2 and {"inc", "dec"} in choices and {"apply", "relay"} in choices, choices
+        for mode in ("run", "jit"):
+            for arg in (0x53000, 0x51001, 0x53008, 0x51009):
+                out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "boot", str(arg)], timeout=10)
+                assert int(out) == 83, (arg, out)
+    # Equal arity and return kind do not make a handler compatible
+    # with a sender. Keep the two callable fields separate.
+    packed = forwarded[:forwarded.index("function boot")] + """struct Pair:
+    first: Handler
+    second: Handler
+
+function invoke(pair: Pair) -> UInt[64]:
+    return pair.first(82)
+
+function boot(x: UInt[64]) -> UInt[64]:
+    val send: (Pair) -> UInt[64] effects [] = invoke
+    return send(Pair(inc, dec))
+"""
+    path.write_text(packed)
+    functions = graph("boot")
+    automatic("boot", functions)
+    assert {functions[i][0] for name, blocks, _, _, _ in functions.values() if name == "invoke"
+            for _, _, _, sites in blocks.values() for site in sites for i in site} == {"inc"}
+    # A direct call cannot override an unresolved indirect source.
+    path.write_text(forwarded[:forwarded.index("function boot")] + """type Sender = (Handler, UInt[64]) -> UInt[64] effects []
+distinct type Wrapped = Sender
+
+function boot(x: UInt[64]) -> UInt[64]:
+    if x == 0:
+        return apply(inc, x)
+    val send = Wrapped(apply) as Sender
+    return send(dec, x)
+""")
+    unsupported("boot", b"unknown indirect call target in boot", b"unknown indirect call target in apply")
+
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.
     path.write_text("""function inc(x: Int) -> Int:

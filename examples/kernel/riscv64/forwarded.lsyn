@@ -1,0 +1,24 @@
+function inc(x: UInt[64]) -> UInt[64]:
+    return x + 1
+
+function dec(x: UInt[64]) -> UInt[64]:
+    var data = array.fill(x, 32)
+    data[x & 31] = x - 1
+    return data[x & 31]
+
+type Handler = (UInt[64]) -> UInt[64] effects []
+
+function apply(f: Handler, n: UInt[64]) -> UInt[64]:
+    return f(n)
+
+function relay(f: Handler, n: UInt[64]) -> UInt[64]:
+    return apply(f, n)
+
+function boot(x: UInt[64]) -> UInt[64]:
+    var send: (Handler, UInt[64]) -> UInt[64] effects [] = apply
+    if (x & 8) != 0:
+        send = relay
+    var handler: Handler = dec
+    if (x & 1) != 0:
+        handler = inc
+    return send(handler, x >> 12) + 1

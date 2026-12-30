@@ -537,36 +537,57 @@ function boot(x: UInt[64]) -> UInt[64]:
             execute(0, b"")
     assert limits[0] < limits[1], limits
 
-    # An unresolved site can still reach dispatch with slot 2. Narrowing
-    # from the direct call alone would incorrectly remove audit.
+    # A handler passed through either sender needs the same reserve.
+    _, reserve = emit(src / "forwarded.lsyn", "boot", page)
+    for arg, status in [(0x53000, 0), (0x51001, 0), (0x53008, 0), (0x51009, 0), (8, 2)]:
+        assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {arg}"))
+        link()
+        execute(status, b"")
+
+    # A distinct wrapper is opaque to the target analysis. An unresolved
+    # call can pass a different handler or index than the direct call.
     source = masked.read_text()
-    callback.write_text(source[:source.index("function boot")] +
-                        source[source.index("function dispatch"):source.index("function route")] +
-                        """function other(slot: UInt[64], n: UInt[64]) -> UInt[64]:
+    numeric = (source[:source.index("function boot")] +
+               source[source.index("function dispatch"):source.index("function route")] + """function other(slot: UInt[64], n: UInt[64]) -> UInt[64]:
     return n + 1
 
-function forwarder(f: (UInt[64], UInt[64]) -> UInt[64] effects []) -> (UInt[64], UInt[64]) -> UInt[64] effects []:
-    return f
+type Handler = (UInt[64], UInt[64]) -> UInt[64] effects []
+distinct type Wrapped = Handler
 
 function boot(x: UInt[64]) -> UInt[64]:
     if (x & 8) == 0:
         return dispatch(x & 5, x >> 12)
-    val forward: ((UInt[64], UInt[64]) -> UInt[64] effects []) -> (UInt[64], UInt[64]) -> UInt[64] effects [] effects [] = forwarder
-    var initial: (UInt[64], UInt[64]) -> UInt[64] effects [] = dispatch
+    var initial: Handler = dispatch
     if (x & 16) != 0:
         initial = other
-    val send = forward(initial)
+    val send = Wrapped(initial) as Handler
     return send(x & 7, x >> 12)
 """)
-    emit(callback, "boot", page, unknown=b"indirect call")
-    for arg in (0x53000, 0x5200a, 0x5201a):
-        injected.write_text(template.replace("li t0, 0x53000", f"li t0, {arg}"))
-        assemble(injected)
-        link()
-        execute(0, b"")
+    source = (src / "forwarded.lsyn").read_text()
+    higher = source[:source.index("function boot")] + """type Sender = (Handler, UInt[64]) -> UInt[64] effects []
+distinct type Wrapped = Sender
 
-    # The indirect forwarder's parameter is opaque. A dynamic read
-    # must keep the indirect call even when the other slot is known.
+function boot(x: UInt[64]) -> UInt[64]:
+    if (x & 8) == 0:
+        return apply(inc, x >> 12) + 1
+    var initial: Sender = apply
+    if (x & 16) != 0:
+        initial = relay
+    val send = Wrapped(initial) as Sender
+    return send(dec, x >> 12) + 1
+"""
+    for program, args in [(numeric, (0x53000, 0x5200a, 0x5201a)),
+                          (higher, (0x51000, 0x53008, 0x53018))]:
+        callback.write_text(program)
+        emit(callback, "boot", page, unknown=b"indirect call")
+        for arg in args:
+            injected.write_text(template.replace("li t0, 0x53000", f"li t0, {arg}"))
+            assemble(injected)
+            link()
+            execute(0, b"")
+
+    # The forwarder's callback argument flows through its return
+    # into the array even when the forwarder is selected indirectly.
     callback.write_text(choice[:choice.index("function boot")] + """function forwarder(f: (UInt[64]) -> UInt[64] effects []) -> (UInt[64]) -> UInt[64] effects []:
     return f
 
@@ -577,10 +598,9 @@ function boot(x: UInt[64]) -> UInt[64]:
     items[1] = forward(inc)
     return apply(items[x & 1], x >> 12) + 1
 """)
-    emit(callback, "boot", page, unknown=b"indirect call")
+    _, reserve = emit(callback, "boot", page)
     for argument in (0x53000, 0x51001):
-        injected.write_text(template.replace("li t0, 0x53000", f"li t0, {argument}"))
-        assemble(injected)
+        assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {argument}"))
         link()
         execute(0, b"")
 
