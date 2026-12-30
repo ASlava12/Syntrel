@@ -138,7 +138,7 @@ function probe(args: List[Text]) -> Result[ExitStatus, ProcessError]:
             case Err(ProcessError.InvalidArgument(index)):
                 if index == 1:
                     return Ok(ExitStatus(0))
-            case _:
+            case Ok(_) | Err(_):
                 pass
         return Ok(ExitStatus(3))
 
@@ -211,7 +211,7 @@ file(WRITE "${budget}" [=[function attempt(tool: Text) -> Bool:
     match process.capture(tool, [], 0):
         case Err(ProcessError.TimedOut):
             return true
-        case _:
+        case Ok(_) | Err(_):
             return false
 
 function invoke(check: (Text) -> Bool effects [io], tool: Text) -> Bool:
@@ -253,7 +253,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ProcessPipelineError]:
         match process.capture(args[0], [], 0):
             case Err(ProcessError.TimedOut):
                 pass
-            case _:
+            case Ok(_) | Err(_):
                 return Ok(ExitStatus(4))
     if args.length() == 1:
         val last = process.pipeline([[args[0], "raw"]], 5000)?

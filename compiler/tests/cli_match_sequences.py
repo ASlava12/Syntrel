@@ -12,7 +12,8 @@ cli = Path(sys.argv[1]).resolve()
 
 def program(subject, arms):
     return f"function read(item: {subject}) -> Int:\n    return match item:\n" + "".join(
-        f"        case {arm}:\n            {i}\n" for i, arm in enumerate(arms))
+        f"        case {arm}:\n" + ("            ignore pending\n" if arm == "pending" else "") +
+        f"            {i}\n" for i, arm in enumerate(arms))
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -35,7 +36,10 @@ with tempfile.TemporaryDirectory() as work:
             arm = "[" + ", ".join(cells) + "]"
             check(f"List[{result_type}]", [arm], "E_MUST_USE")
             check(f"Array[{result_type}, {explicit + 1}]", [arm], "E_MUST_USE")
-            check(f"Array[{result_type}, {explicit}]", [arm, "_"] if explicit else [arm])
+            if explicit:
+                check(f"Array[{result_type}, {explicit}]", [arm, "pending"])
+            else:
+                check(f"Array[{result_type}, 0]", [arm])
     for subject, arm in [
         ("List[Result[Int, Bool]]", "[Ok(value), *_] if value == 9"),
         ("List[Option[Result[Int, Bool]]]", "[None, *_]"),
@@ -63,12 +67,63 @@ with tempfile.TemporaryDirectory() as work:
     ]:
         check(subject, arms, "E_MUST_USE")
     check(result_type, ["Ok(_)", "Err(_)"])
-    check(pair, ["(true, Err(_))", "(true, _)", "_"])
-    check(pair, ["(true, Err(_))", "(true, _) | (false, Ok(_))", "_"])
-    check(pair, ["(true, Err(false))", "(true, Err(true))", "(true, _)", "_"])
-    check("List[Result[Int, Bool]]", ["[Ok(_), Err(_)]", "[Ok(value), _]", "_"])
+    check(pair, ["(true, Err(_))", "(true, _)", "pending"])
+    check(pair, ["(true, Err(_))", "(true, _) | (false, Ok(_))", "pending"])
+    check(pair, ["(true, Err(false))", "(true, Err(true))", "(true, _)", "pending"])
+    check("List[Result[Int, Bool]]", ["[Ok(_), Err(_)]", "[Ok(value), _]", "pending"])
     check("Option[Result[Int, Bool]]", ["Some(Err(_))", "Some(_)", "None"])
-    check("(Bool, Option[Result[Int, Bool]])", ["(true, Some(Err(_)))", "(true, _)", "_"])
+    check("(Bool, Option[Result[Int, Bool]])", ["(true, Some(Err(_)))", "(true, _)", "pending"])
+
+    # A fallback is a handler for a remaining Result tag only if the
+    # other tag was exhausted, and no nested error can escape.
+    for arms in [["_"], ["Ok(1)", "_"], ["Err(true)", "_"],
+                 ["Ok(_) if false", "_"], ["Ok(_) | _"]]:
+        check(result_type, arms, "E_MUST_USE")
+    for arms in [["Ok(_)", "_"], ["Err(_)", "_"], ["Err(false)", "Err(true)", "_"]]:
+        check(result_type, arms)
+    check("Result[Int, Result[Int, Bool]]", ["Ok(_)", "_"], "E_MUST_USE")
+    check("Result[Result[Int, Bool], Bool]", ["Err(_)", "_"], "E_MUST_USE")
+    check("List[Result[Int, Bool]]", ["_"], "E_MUST_USE")
+    check("List[Result[Int, Bool]]", ["[Ok(_)]", "_"], "E_MUST_USE")
+    check("Option[List[Result[Int, Bool]]]", ["None", "_"], "E_MUST_USE")
+    check("Option[Result[Int, Bool]]", ["Some(Err(_))", "_"])
+    check("Array[Result[Int, Bool], 0]", ["_"])
+    check("Array[Result[Int, Bool], 1]", ["_"], "E_MUST_USE")
+    check(pair, ["(true, Err(_))", "_"], "E_MUST_USE")
+    check(pair, ["(true, Err(_))", "(false, Err(_))", "_"])
+
+    # Enumerate both tags at each array position. A final wildcard is
+    # safe only when every remaining pair is entirely successful.
+    pairs = list(itertools.product(("Ok(_)", "Err(_)"), repeat=2))
+    for mask in range(15):
+        handled = ["[" + ", ".join(tags) + "]" for i, tags in enumerate(pairs) if mask & (1 << i)]
+        check("Array[Result[Int, Bool], 2]", handled + ["_"], None if mask == 14 else "E_MUST_USE")
+
+    def check_branch(body, error=None):
+        src.write_text("function inspect(item: Result[Int, Bool]):\n" + body + "\n")
+        result = subprocess.run([cli, "check", src], capture_output=True, text=True, timeout=20)
+        assert result.returncode == int(error is not None), (body, result)
+        if error:
+            assert f"error[{error}]" in result.stderr, (body, result)
+
+    check_branch("""    if case Ok(x) = item:
+        assert x == 9
+    else:
+        pass""")
+    check_branch("""    if case Ok(x) = item if x > 0:
+        pass
+    else:
+        pass""", "E_MUST_USE")
+    check_branch("""    while case Ok(x) = item:
+        break""", "E_MUST_USE")
+    check_branch("""    for case Ok(x) in [item]:
+        pass""", "E_MUST_USE")
+    check_branch("""    match item:
+        case _:
+            assert false""")
+    check_branch("""    match item:
+        case _:
+            assert true""", "E_MUST_USE")
 
     width = 24
 

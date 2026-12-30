@@ -64,12 +64,12 @@ function verify():
     assert match json.deserialize::[Label]("{\"name\":\"猫猫\"}"):
         case Err(json.BindError.Constraint(_, 0)):
             true
-        case _:
+        case Ok(_) | Err(_):
             false
     assert match json.deserialize::[Label]("{\"name\":\"\"}"):
         case Err(json.BindError.Constraint(_, 0)):
             true
-        case _:
+        case Ok(_) | Err(_):
             false
     assert match json.deserialize::[Label]("{\"name\":\"猫\"}"):
         case Ok(label):

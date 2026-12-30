@@ -1032,7 +1032,7 @@ function unrelated() -> Int:
     auto array_match=[](int extent) {
         return frontend::parse("function inspect(items: Array[Result[Int, Bool], "+std::to_string(extent)+
             "]) -> Int:\n    match items:\n        case [Ok(x), *_]:\n            return x\n"
-            "        case _:\n            return 0\n","result-gap.lsyn");
+            "        case [Err(_)]:\n            return 0\n","result-gap.lsyn");
     };
     auto exact=session.compile(array_match(1));
     check(session.compile(array_match(1)).report.misses==0,"warm empty gap");

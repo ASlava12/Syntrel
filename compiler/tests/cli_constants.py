@@ -311,12 +311,12 @@ ignore Code(3)
 assert match Tag.try_create("abc", true, 2):
     case Err(ConstructionError.InvariantViolation):
         true
-    case _:
+    case Ok(_) | Err(_):
         false
 assert match Tag.try_create("猫", false, 1):
     case Err(ConstructionError.InvariantViolation):
         true
-    case _:
+    case Ok(_) | Err(_):
         false
 """
     src.write_text(contracts)
@@ -737,7 +737,7 @@ const BAD: Result[Int, Text] = Err("bad")
 const CODE = match GOOD:
     case Ok(val v) if v > 0:
         v
-    case _:
+    case Ok(_) | Err(_):
         1 // 0
 const OUT = match BAD:
     case Ok(_):

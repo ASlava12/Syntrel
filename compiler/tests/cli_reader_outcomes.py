@@ -57,7 +57,7 @@ function first(yes: Bool) -> Result[Text, Text]:
         match rows.next():
             case Some(Ok(line)):
                 return Ok(line)
-            case _:
+            case None | Some(Err(_)):
                 return Err("bad")
 
 match checked(false):
@@ -133,7 +133,7 @@ function empty(item: Option[Result[Bytes, FileError]]) -> Bool:
     match item:
         case Some(Ok(_)):
             return false
-        case _:
+        case None | Some(Err(_)):
             return true
 
 function collect(yes: Bool):
@@ -241,7 +241,7 @@ function chunk(ok: Bool) -> Result[Bytes, Text]:
         match stream.next():
             case Some(Ok(data)):
                 Ok(data)
-            case _:
+            case None | Some(Err(_)):
                 Err("empty")
 
 match chunk(false):
@@ -408,7 +408,7 @@ with val outer = files.lines("{data}"):
                 match rows.next():
                     case Some(Ok(line)):
                         line
-                    case _:
+                    case None | Some(Err(_)):
                         ""
             case None:
                 ""

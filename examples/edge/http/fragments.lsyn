@@ -21,8 +21,8 @@ function incremental(borrow chunk: Bytes, count: UInt[64]) -> Bytes:
             return b""
     for i in range(0 as UInt[64], count):
         assert buffer.push(chunk) == Ok(None)
-    match buffer.push(b"\r\n\r\n"):
-        case Ok(Some((data, rest))) if rest.is_empty():
+    match buffer.push(b"\r\n\r\n").ok():
+        case Some(Some((data, rest))) if rest.is_empty():
             return data
         case _:
             return b""

@@ -107,7 +107,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         match parse_int(invalid):
             case Err(IntParseError.InvalidSyntax):
                 pass
-            case _:
+            case Ok(_) | Err(_):
                 return Ok(ExitStatus(4))
     return Ok(ExitStatus(0))
 ]=])

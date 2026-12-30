@@ -5,7 +5,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             match item:
                 case Ok("header"):
                     break
-                case _:
+                case Ok(_) | Err(_):
                     return Ok(ExitStatus(3))
 
     for item in stdin.text_chunks(8):

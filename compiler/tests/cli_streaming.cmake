@@ -49,28 +49,28 @@ function main(args: List[Text]) -> Result[ExitStatus, ProcessPipelineError]:
     match process.pipeline([], 5000):
         case Err(ProcessPipelineError.Empty):
             pass
-        case _:
+        case Ok(_) | Err(_):
             return Ok(ExitStatus(11))
     match process.pipeline([[tool, "closed"], ["./missing"], [cat]], 5000):
         case Err(ProcessPipelineError.Stage(index, ProcessError.NotFound)):
             assert index == 1
-        case _:
+        case Ok(_) | Err(_):
             return Ok(ExitStatus(12))
     match process.pipeline([[cat], [tool, "a", "\0"]], 5000):
         case Err(ProcessPipelineError.Stage(index, ProcessError.InvalidArgument(argument))):
             assert index == 1
             assert argument == 1
-        case _:
+        case Ok(_) | Err(_):
             return Ok(ExitStatus(13))
     match process.pipeline([[tool, "closed"], [tool, "descendant", args[1]]], 300):
         case Err(ProcessPipelineError.Capture(ProcessError.TimedOut)):
             pass
-        case _:
+        case Ok(_) | Err(_):
             return Ok(ExitStatus(14))
     match process.pipeline([[tool, "large"], [cat]], 5000):
         case Err(ProcessPipelineError.Capture(ProcessError.OutputLimit)):
             pass
-        case _:
+        case Ok(_) | Err(_):
             return Ok(ExitStatus(15))
     return Ok(ExitStatus(0))
 ]=])

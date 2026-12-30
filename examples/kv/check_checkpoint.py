@@ -285,9 +285,9 @@ function main(args: List[Text]) -> ExitStatus:
             match files.append_bytes(path, b"!", 3, b"abc"):
                 case Ok(false):
                     return ExitStatus(0)
-                case _:
+                case Ok(true) | Err(_):
                     return ExitStatus(1)
-        case _:
+        case Ok(true) | Err(_):
             return ExitStatus(1)
 """)
     db.write_bytes(b"def")
@@ -300,7 +300,7 @@ function main(args: List[Text]) -> ExitStatus:
     match files.append_bytes(args[0], b"!", 3, b"abc"):
         case Ok(false):
             return ExitStatus(0)
-        case _:
+        case Ok(true) | Err(_):
             return ExitStatus(1)
 """)
     queued = root / "queued"

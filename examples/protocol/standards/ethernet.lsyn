@@ -58,7 +58,7 @@ public function scan(borrow data: Bytes, start: UInt[64] = 0, max_bytes: UInt[64
         val tag = match scan_Tag(data, cursor - 2, 4):
             case Ok(Some((value, _))):
                 value
-            case _:
+            case Ok(None) | Err(_):
                 return Ok(None)
         if tag.vid == 4095:
             return Err(Fault.ReservedVid)

@@ -67,7 +67,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         match codec.encode([value]):
             case Err(codec.JsonError.NonFinite):
                 pass
-            case _:
+            case Ok(_) | Err(_):
                 return Ok(ExitStatus(4))
     return Ok(ExitStatus(0))
 ]=])

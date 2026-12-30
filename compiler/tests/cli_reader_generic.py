@@ -62,7 +62,7 @@ function main() -> ExitStatus:
     match inspect():
         case Ok(true):
             return ExitStatus(0)
-        case _:
+        case Ok(false) | Err(_):
             return ExitStatus(1)
 ''')
     for command in modes(source):

@@ -19,5 +19,5 @@ function main(nodes: List[Text]) -> Result[ExitStatus, json.LineWriteError]:
                         return Ok(ExitStatus(0))
                     case None:
                         return Ok(ExitStatus(1))
-            case _:
+            case Ok(None) | Err(_):
                 return Ok(ExitStatus(2))

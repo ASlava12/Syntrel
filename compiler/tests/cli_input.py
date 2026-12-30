@@ -80,7 +80,7 @@ function main() -> ExitStatus:
         match relay(inout rows):
             case Some(Ok(line)):
                 assert line == "a"
-            case _:
+            case None | Some(Err(_)):
                 return ExitStatus(1)
         assert count(inout rows) == 2
     return ExitStatus(0)
@@ -594,7 +594,7 @@ function main() -> ExitStatus:
     match inspect():
         case Ok(true):
             return ExitStatus(0)
-        case _:
+        case Ok(_) | Err(_):
             return ExitStatus(1)
 ''')
     execute(program, [(b"", 0, b"", b"")])
@@ -668,7 +668,7 @@ function main() -> ExitStatus:
         match rows.next():
             case Some(Ok(line)):
                 assert line == "d"
-            case _:
+            case None | Some(Err(_)):
                 return ExitStatus(2)
     return ExitStatus(0)
 ''')

@@ -4202,6 +4202,20 @@ class Coverage {
             stack_.check();
             tick();
             const auto& current=node.type;
+            // A fixed array has one possible error path per position.
+            // Grow a prefix ending at the probed element; the gap leaves
+            // all later elements unconstrained without expanding the array.
+            if (errors_only && current.is_array() && !rows.empty()) {
+                node.kind=PatternKind::Sequence;
+                const auto& element=current.elements.front();
+                for (std::uint32_t i=0;i<current.extent;++i) {
+                    node.children.push_back({PatternKind::Wildcard,element,{},{},{},{},{},{},span_});
+                    node.gap=node.children.size();
+                    if (self(self,node.children.back())) return true;
+                    node.children.back()={PatternKind::Wildcard,element,{},{},{},{},{},{},span_};
+                }
+                return false;
+            }
             if ((!errors_only && current.is_result()) || (!current.is_product() && !current.is_sum()))
                 return subject_useful(rows,&root,type,view);
             auto fields=[&](const Type& payload) {
@@ -4221,9 +4235,17 @@ class Coverage {
                 return fields(current);
             }
             node.kind=PatternKind::Constructor;
+            // A whole-subject fallback handles Err when prior arms have
+            // already covered every Ok. The error payload can itself contain
+            // another Result, so still probe the fields of the remaining tag.
+            bool handles_error=false;
+            if (&node==&root && current.is_result()) {
+                node.variant=0;
+                handles_error=!subject_useful(rows,&root,type,view);
+            }
             for (std::uint32_t tag=0;tag<current.elements.size();++tag) {
                 node.variant=tag;
-                if (current.is_result() && current.fields[tag]=="Err") {
+                if (current.is_result() && current.fields[tag]=="Err" && !handles_error) {
                     if (subject_useful(rows,&root,type,view)) return true;
                 } else if (fields(current.elements[tag])) return true;
             }
@@ -4241,17 +4263,21 @@ public:
         TypedPattern root{PatternKind::Wildcard,type,{},{},{},{},{},{},span_};
         return result_path(rows,type,view,root,root,false);
     }
-    void check_nested_discards(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
-                               TypedPattern& root) {
+    void check_discards(const PatternMatrix& rows,const Type& type,const ViewBounds* view,
+                        TypedPattern& root) {
         if (!type.contains_result()) return;
-        auto visit=[&](auto&& self,TypedPattern& node,bool nested) -> void {
+        if (view && type.is_array() && !view->extents.empty() &&
+            std::all_of(view->extents.begin(),view->extents.end(),[](auto n){return n==0;})) return;
+        auto visit=[&](auto&& self,TypedPattern& node) -> void {
             stack_.check();
             tick();
-            if (node.kind==PatternKind::Wildcard && nested && node.type.contains_result()) {
+            if (node.kind==PatternKind::Wildcard && node.type.contains_result()) {
                 auto original=std::move(node);
                 node=TypedPattern{PatternKind::Wildcard,original.type,{},{},{},{},{},{},original.span};
                 if (result_path(rows,type,view,root,node,true))
-                    fail("E_MUST_USE","'_' may discard an unhandled Result. Match Ok and Err or bind the value and handle it explicitly",original.span);
+                    fail("E_MUST_USE",original.type.is_collection()?
+                         "'_' may discard Result elements. Bind the collection and handle its elements or explicitly ignore it":
+                         "'_' may discard an unhandled Result. Match Ok and Err or bind the value and handle it explicitly",original.span);
                 node=std::move(original);
             } else if (node.kind==PatternKind::Alternative) {
                 // A different choice must not make an excluded error look
@@ -4259,15 +4285,15 @@ public:
                 auto choices=std::move(node);
                 for (auto& choice:choices.children) {
                     node=std::move(choice);
-                    self(self,node,nested);
+                    self(self,node);
                     choice=std::move(node);
                 }
                 node=std::move(choices);
             } else {
-                for (auto& child:node.children) self(self,child,true);
+                for (auto& child:node.children) self(self,child);
             }
         };
-        visit(visit,root,false);
+        visit(visit,root);
     }
     void require_reachable(const PatternMatrix& rows,const TypedPattern& pattern,const Type& type,
                            const ViewBounds* view,bool alternative=false) {
@@ -9959,9 +9985,16 @@ private:
                 selected.guard=expr(*arm.guard,nesting+1);
                 expect(selected.guard->type,Type::boolean(),selected.guard->span);
             }
-            // A false guard leaves the subject for the following arm.
-            if (!selected.guard || selected.guard->kind!=ExprKind::Literal || !selected.guard->literal->bits.isZero())
-                coverage.check_nested_discards(rows,type,view,selected.pattern);
+            // A false guard leaves the subject for the following arm. An
+            // immediate assertion failure explicitly rejects the whole input.
+            const bool rejects_input=selected.pattern.kind==PatternKind::Wildcard &&
+                !arm.body.empty() && arm.body.front().kind==StmtKind::Assert &&
+                !arm.body.front().expressions.empty() &&
+                arm.body.front().expressions.front().kind==ExprKind::Literal &&
+                arm.body.front().expressions.front().literal &&
+                arm.body.front().expressions.front().literal->bits.isZero();
+            if (!rejects_input && (!selected.guard || selected.guard->kind!=ExprKind::Literal || !selected.guard->literal->bits.isZero()))
+                coverage.check_discards(rows,type,view,selected.pattern);
             bool value_mode=nested || input.match_mode!=MatchMode::Statement;
             std::vector<Stmt> prefix=arm.body;
             std::optional<Stmt> tail;

@@ -30,5 +30,5 @@ function main(args: List[Text]) -> Result[ExitStatus, json.LineWriteError]:
                         decide(command.update)
                 json.write_line(status)?
                 return Ok(ExitStatus(0))
-            case _:
+            case Ok(None) | Err(_):
                 return Ok(ExitStatus(1))

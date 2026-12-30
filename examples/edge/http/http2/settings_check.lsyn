@@ -31,7 +31,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
     val received = match settings.scan(raw):
         case Ok(Some((value, _))):
             value
-        case _:
+        case Ok(None) | Err(_):
             ack
     val limit = settings.peer_limit(received).ok().value_or(16384)
     assert limit == 16385

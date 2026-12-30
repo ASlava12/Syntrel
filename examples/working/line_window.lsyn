@@ -35,8 +35,8 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
             (a, b, Some(path))
         case _:
             return usage()
-    match (start.parse_int::[UInt[64]](), length.parse_int::[UInt[64]]()):
-        case (Ok(skip), Ok(count)):
+    match (start.parse_int::[UInt[64]]().ok(), length.parse_int::[UInt[64]]().ok()):
+        case (Some(skip), Some(count)):
             with val rows = open_lines(file):
                 return print_lines(inout rows, skip, count)
         case _:

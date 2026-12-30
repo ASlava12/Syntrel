@@ -2279,6 +2279,18 @@ function packet(size: UInt[24], body: Bytes) -> Bytes:
     ensures result <= 7
     return (data[0] >> 2) & 7
 """, "packet", "PROVED")
+    rejected = """function rejected(x: UInt[64]) -> Bool:
+    requires x > 255
+    ensures result
+    match x.try_as::[UInt[8]]():
+        case Err(reason):
+            return reason == ConversionError.OutOfRange
+        case Ok(_):
+            return false
+"""
+    check(rejected, "rejected", "PROVED")
+    check(rejected.replace("OutOfRange", "ConstraintViolation"), "rejected",
+          "E_COUNTEREXAMPLE", "E_POSTCONDITION")
     narrow = """function packet(x: Int[64]) -> UInt[8]:
     val n = x.try_as::[UInt[8]]().ok().value_or(17)
     if x < 0:

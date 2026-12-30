@@ -83,7 +83,7 @@ function checked(xs: Array[Int, 3], step: Int) -> Int:
             a + b
         case Err(SequenceError.ZeroStep):
             -1
-        case _:
+        case Ok(_) | Err(_):
             0
 
 function multiple(xs: Array[Int, 3]) -> Int:

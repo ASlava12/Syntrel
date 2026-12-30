@@ -82,12 +82,12 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     assert match Label.try_create("", b""):
         case Err(ConstructionError.InvariantViolation):
             true
-        case _:
+        case Ok(_) | Err(_):
             false
     assert match Packet.try_create(b""):
         case Err(ConstructionError.InvariantViolation):
             true
-        case _:
+        case Ok(_) | Err(_):
             false
     assert match Packet.try_create(b"\x00"):
         case Ok(packet):
@@ -103,12 +103,12 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     assert match Sized.try_create("猫", b"x", 1):
         case Err(ConstructionError.InvariantViolation):
             true
-        case _:
+        case Ok(_) | Err(_):
             false
     assert match Sized.try_create("", b"", 3):
         case Err(ConstructionError.InvariantViolation):
             true
-        case _:
+        case Ok(_) | Err(_):
             false
     var label = Label("ёж🌳", b"")
     label.name = "\0"

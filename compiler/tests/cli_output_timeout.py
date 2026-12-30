@@ -85,7 +85,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
         case Err(ConsoleError.WriteFailed(n)):
             stdout.write_line(f"accepted {n}")?
             return Ok(ExitStatus(42))
-        case _:
+        case Ok(_) | Err(_):
             return Ok(ExitStatus(1))
 """)
     subprocess.run([cli, "build", *policy, program, binary], check=True, timeout=30)

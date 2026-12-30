@@ -14,5 +14,5 @@ function main(nodes: List[Text]) -> ExitStatus:
                 if ready(nodes, check.expected, check.reports):
                     return ExitStatus(0)
                 return ExitStatus(1)
-            case _:
+            case Ok(None) | Err(_):
                 return ExitStatus(2)

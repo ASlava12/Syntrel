@@ -14,7 +14,7 @@ function classify(borrow body: Bytes) -> Bytes:
             return b"\x00"
         case Err(StationReadError.InvalidUtf8(pos)):
             return pos.try_as::[UInt[8]]().ok().value_or(255).to_be_bytes()
-        case _:
+        case Ok(None) | Err(_):
             return b"\xff"
 
 @entry

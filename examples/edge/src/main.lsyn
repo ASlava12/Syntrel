@@ -7,8 +7,8 @@ from banner import render
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     if args.length() != 2:
         return Ok(ExitStatus(64))
-    val rounds = match numbers.parse_int(args[1]):
-        case Ok(n) if n >= 0:
+    val rounds = match numbers.parse_int(args[1]).ok():
+        case Some(n) if n >= 0:
             n
         case _:
             return Ok(ExitStatus(64))

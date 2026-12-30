@@ -58,7 +58,7 @@ with tempfile.TemporaryDirectory() as work:
     check(subject, partial + ["Some(record(z = 2, a = 0))", "_"])
     msg = check(subject, partial + ["Some(record(z = 2, a = 1))"], "E_PATTERN")
     assert "main.lsyn:7:14" in msg, msg
-    check("Result[Text, Bytes]", ['Ok("a")', 'Err(b"a")', 'Ok("b")', 'Err(b"c")', "_"])
+    check("Result[Text, Bytes]", ['Ok("a")', 'Err(b"a")', 'Ok("b")', 'Err(b"c")', "Ok(_) | Err(_)"])
 
     # Differential check against the finite domain. Verify each citation
     # independently, including mixed variants and guarded/alternative rows.
@@ -80,7 +80,7 @@ with tempfile.TemporaryDirectory() as work:
     for mask in range(16):
         handled = [f"Some(Err({x}))" for x in values if mask & (1 << x)]
         check(subject, handled + ["Some(_)", "None"], None if mask == 15 else "E_MUST_USE")
-        check(subject, handled + ["Some(_) if false", "_"])
+        check(subject, handled + ["Some(_) if false", "_"], None if mask == 15 else "E_MUST_USE")
         if mask != 15:
             check(subject, handled + ["Some(Err(_)) if false", "Some(_)", "None"], "E_MUST_USE")
 
@@ -102,11 +102,11 @@ with tempfile.TemporaryDirectory() as work:
                 assert covered <= set().union(*(prior[line] for line in sites[1:])), (arms, msg)
                 break
             if not guard:
-                if pattern == "Some(_)" and err - seen:
+                if pattern in ("Some(_)", "_") and err - seen:
                     check(subject, arms, "E_MUST_USE")
                     # Keep testing the same coverage matrix with an explicit
                     # tag check, so later unreachable-row citations still run.
-                    arms[-1] = "Some(Ok(_) | Err(_))"
+                    arms[-1] = "Some(Ok(_) | Err(_))" + (" | None" if pattern == "_" else "")
                 prior[3 + 2 * i] = covered
                 seen.update(covered)
         else:

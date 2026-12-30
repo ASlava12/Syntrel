@@ -3022,6 +3022,12 @@ class Induction:Ring {
             } else if (op==Op::IsVariant && (a.kind==Kind::Converted || a.kind==Kind::Rejected)) {
                 need(inst.index && *inst.index<=1);
                 put({Kind::Order,number(*inst.index==(a.kind==Kind::Rejected))});
+            } else if (op==Op::VariantProject && a.kind==Kind::Rejected) {
+                // try_integer only models fixed integers. Its rejection is a
+                // proved range violation, never a distinct-type constraint.
+                need(inst.variant==1 && inst.index==0 && inst.result.type==Type::conversion_error());
+                nodes.emplace(++serial,Node{0,{}}); // ConversionError.OutOfRange
+                put({Kind::Variant,{},{},{},serial});
             } else if (op==Op::VariantProject && a.kind==Kind::Converted) {
                 need(inst.variant==0 && inst.index==0);
                 put({Kind::Integer,a.value});

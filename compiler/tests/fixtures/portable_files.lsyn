@@ -5,7 +5,7 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
             match part:
                 case Err(FileError.TimedOut):
                     return Ok(ExitStatus(0))
-                case _:
+                case Ok(_) | Err(_):
                     return Ok(ExitStatus(3))
         return Ok(ExitStatus(4))
     val path = args[0]

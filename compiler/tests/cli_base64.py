@@ -70,7 +70,7 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     val head = b"GET / HTTP/1.1\r\nHost: local\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key:\t"
     val tail = b" \t\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: chat, binary\r\n\r\n"
     for key in args:
-        if case Ok(Some((req, _))) = offer.scan(head + key.encode_utf8() + tail):
+        if case Some(Some((req, _))) = offer.scan(head + key.encode_utf8() + tail).ok():
             if case Some(reply) = response.accept(req, [b"binary"]):
                 stdout.write_bytes(reply.header)?
             else:

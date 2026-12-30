@@ -299,12 +299,12 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     match mapped(false, "bad"):
         case Err("bad"):
             pass
-        case _:
+        case Ok(_) | Err(_):
             return Ok(ExitStatus(2))
     match piped(false, "error"):
         case Err("error"):
             pass
-        case _:
+        case Ok(_) | Err(_):
             return Ok(ExitStatus(3))
     return Ok(ExitStatus(0))
 ]=])

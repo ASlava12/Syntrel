@@ -16,6 +16,6 @@ function main() -> Result[ExitStatus, ConsoleError]:
         case Ok(Some((reading, tail))):
             assert reading == message and tail.is_empty()
             console.write_line(f"{reading.station} {reading.temperature}")?
-        case _:
+        case Ok(None) | Err(_):
             return Ok(ExitStatus(1))
     return Ok(ExitStatus(0))

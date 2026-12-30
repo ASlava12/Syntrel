@@ -264,12 +264,12 @@ function main() -> Result[ExitStatus, ConsoleError]:
         match other.next():
             case Some(Ok(line)):
                 stdout.write_line(line)?
-            case _:
+            case None | Some(Err(_)):
                 return Ok(ExitStatus(2))
         match other.next():
             case None:
                 return Ok(ExitStatus(0))
-            case _:
+            case Some(Ok(_) | Err(_)):
                 return Ok(ExitStatus(3))
 ''', [(b"a\nb\nc\nd\n", 0, b"c\nd\n"), (b"a\nlong\nd\n", 0, b"long\nd\n")])
 
@@ -286,7 +286,7 @@ function main() -> ExitStatus:
         match more.next():
             case Some(Ok(line)):
                 assert line == "third"
-            case _:
+            case None | Some(Err(_)):
                 return ExitStatus(1)
     return ExitStatus(0)
 ''', [(b"first\nsecond\nthird\n",)])
@@ -302,14 +302,14 @@ function main() -> ExitStatus:
         match reader.next():
             case Some(Ok(value)):
                 assert value == {expected}
-            case _:
+            case None | Some(Err(_)):
                 return ExitStatus(1)
         for part in reader:
             ignore part
         match reader.next():
             case None:
                 return ExitStatus(0)
-            case _:
+            case Some(Ok(_) | Err(_)):
                 return ExitStatus(2)
 ''', [(b"abc",)])
 
@@ -319,12 +319,12 @@ function main() -> ExitStatus:
         match rows.next():
             case Some(Err(FileError.TooLarge)):
                 pass
-            case _:
+            case None | Some(Ok(_) | Err(_)):
                 return ExitStatus(1)
         match rows.next():
             case None:
                 return ExitStatus(0)
-            case _:
+            case Some(Ok(_) | Err(_)):
                 return ExitStatus(2)
 ''', [(b"abc\nnext\n",)])
 
@@ -355,23 +355,23 @@ function main() -> ExitStatus:
                 match lines.next():
                     case Some(Ok(line)):
                         assert line == "one"
-                    case _:
+                    case None | Some(Err(_)):
                         return ExitStatus(1)
                 match bytes.next():
                     case Some(Ok(value)):
                         assert value == b"a"
-                    case _:
+                    case None | Some(Err(_)):
                         return ExitStatus(2)
                 break
             match lines.next():
                 case Some(Err(FileError.TooLarge)):
                     pass
-                case _:
+                case None | Some(Ok(_) | Err(_)):
                     return ExitStatus(3)
             match bytes.next():
                 case Some(Ok(value)):
                     assert value == b"b"
-                case _:
+                case None | Some(Err(_)):
                     return ExitStatus(4)
     return ExitStatus(0)
 ''', [(b"one\nlong\n",)])
@@ -392,7 +392,7 @@ function main() -> ExitStatus:
         match rest.next():
             case Some(Ok(value)):
                 assert value == "remaining"
-            case _:
+            case None | Some(Err(_)):
                 return ExitStatus(1)
     return ExitStatus(0)
 ''', [(b"skip\nremaining\n",)])
@@ -427,7 +427,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
             match {reader}.next():
                 case Some(Ok(line)):
                     stdout.write_line(line)?
-                case _:
+                case None | Some(Err(_)):
                     return Ok(ExitStatus(1))
     return Ok(ExitStatus(0))
 ''')
@@ -470,7 +470,7 @@ function main() -> Result[ExitStatus, ConsoleError]:
         match chunks.next():
             case Some(Ok(value)):
                 return value == b"a"
-            case _:
+            case None | Some(Err(_)):
                 return false
 
 function relay(inout first: Reader[Bytes], inout second: Reader[Text]) -> Bool:
@@ -484,12 +484,12 @@ function main() -> ExitStatus:
             match bytes.next():
                 case Some(Ok(part)):
                     assert part == b"b"
-                case _:
+                case None | Some(Err(_)):
                     return ExitStatus(1)
             match lines.next():
                 case Some(Err(FileError.TooLarge)):
                     return ExitStatus(0)
-                case _:
+                case None | Some(Ok(_) | Err(_)):
                     return ExitStatus(2)
 ''', [(b"one\nlong\n",)])
 
@@ -508,18 +508,18 @@ function main() -> ExitStatus:
         match get(inout lines):
             case Err(FileError.TooLarge):
                 pass
-            case _:
+            case Ok(_) | Err(_):
                 return ExitStatus(1)
         match lines.next():
             case None:
                 pass
-            case _:
+            case Some(Ok(_) | Err(_)):
                 return ExitStatus(2)
     with val fresh = stdin.text_chunks(3):
         match get(inout fresh):
             case Ok(value):
                 assert value == "abc"
-            case _:
+            case Err(_):
                 return ExitStatus(3)
     return ExitStatus(0)
 ''', [(b"abc\n",)])
@@ -568,7 +568,7 @@ function main() -> ExitStatus:
         match next_value(inout stream):
             case Some(Ok(line)):
                 assert line == "hello"
-            case _:
+            case None | Some(Err(_)):
                 return ExitStatus(1)
     return ExitStatus(0)
 ''', [(b"hello\n",)])
@@ -664,7 +664,7 @@ function main() -> ExitStatus:
         match rows.next():
             case Some(Ok(line)):
                 assert line == "data"
-            case _:
+            case None | Some(Err(_)):
                 return ExitStatus(1)
     return ExitStatus(0)
 ''', [(b"name\ndata\n",)])

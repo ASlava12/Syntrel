@@ -508,7 +508,7 @@ extend[H, E] HeaderBuffer[H, E]:
                 var candidate = header_piece(self.prefix, chunk, start, width)
                 var parsed = self.parse(candidate)
                 while width < available:
-                    if case Ok(None) = parsed:
+                    if case Some(None) = parsed.ok():
                         width = if width < available - width:
                             width + width
                         else:

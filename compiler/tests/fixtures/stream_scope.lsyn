@@ -32,7 +32,7 @@ function main(args: List[Text]) -> Result[ExitStatus, FileError]:
         match propagate(args[0], args[1]):
             case Err(FileError.NotFound):
                 pass
-            case _:
+            case Ok(_) | Err(_):
                 return Ok(ExitStatus(5))
     val (left, right) = with val group = tasks.scope(deterministic = true):
         val a = group.spawn(() => first(args[0]))

@@ -193,8 +193,8 @@ function respond(borrow server: net.Server, framed: Bool, peer: net.Peer, reply:
 
 # Only the pre-rotation index is visible while the staged file is written.
 function rotate(borrow server: net.Server, inout db: Database, draft: Store, row: Bytes, inout pending: Map[UInt[64], Pending], inout queue: List[Command]) -> Result[Bytes, net.Error]:
-    var plan = match load(db.path, db.prefix, false, true):
-        case Ok(overlay) if not overlay.has_tail() and overlay.byte_length() == db.store.byte_length():
+    var plan = match load(db.path, db.prefix, false, true).ok():
+        case Some(overlay) if not overlay.has_tail() and overlay.byte_length() == db.store.byte_length():
             match plan_rotation(overlay, row):
                 case Some(data):
                     data

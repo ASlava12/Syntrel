@@ -119,12 +119,12 @@ assert number == 5
 assert match parse("true"):
     case Err(Problem.Invalid(_)):
         true
-    case _:
+    case Ok(_) | Err(_):
         false
 assert match collected("true"):
     case Err([Problem.Invalid(_)]):
         true
-    case _:
+    case Ok(_) | Err(_):
         false
 function local(raw: Text) -> Result[Int, Problem]:
     val result = do -> Result[Int, Problem]:
@@ -1126,7 +1126,7 @@ function wrapped() -> Result[Int, Failure[Bool]]:
 assert match wrapped():
     case Err(Failure.Read(detail)):
         detail == "original"
-    case _:
+    case Ok(_) | Err(_):
         false
 """
     source.write_text(program)

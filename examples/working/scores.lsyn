@@ -12,8 +12,8 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         var total = 0
         var count = 0
         for raw in args:
-            val score = match numbers.parse_int(raw):
-                case Ok(value) if value >= 0 and value <= 100:
+            val score = match numbers.parse_int(raw).ok():
+                case Some(value) if value >= 0 and value <= 100:
                     value
                 case _:
                     console.write_line(f"Invalid score: {raw}")?

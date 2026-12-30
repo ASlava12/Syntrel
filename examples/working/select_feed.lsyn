@@ -4,7 +4,7 @@ function select_feed(candidate: Text, backup: Text) -> Reader[Text]:
         match incoming.next():
             case Some(Ok("# ready")):
                 return take incoming
-            case _:
+            case None | Some(Ok(_) | Err(_)):
                 with val previous = files.lines(backup):
                     return take previous
 
