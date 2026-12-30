@@ -669,13 +669,15 @@ all_done:
     .endif
     mv a2, sp
     li a3, 1
-    li a4, 1048576
-    li a5, 16
     addi a6, sp, 24
     mv a7, s1
     .ifdef ELF_TASKS
+    li a4, 1048576
+    li a5, 16
     call syntrel_entry_stack_as_report_slots
     .else
+    li a4, 1048576
+    li a5, 16
     call syntrel_entry_stack_as_report
     .endif
     li t0, 40

@@ -5123,6 +5123,40 @@ detail::PreparedNative detail::prepare_process(const VerifiedModule& input,const
     return prepare(native_graph(input,root),root,options,true,metadata);
 }
 
+// A step report is rooted at one entry. Join literal arguments across
+// every reachable direct call, including calls from different functions.
+// Never constrain the root, and let one dynamic argument erase the
+// ceiling for that parameter only. Indirect calls cannot be costed.
+static auto argument_ceilings(const NativeGraph& code) {
+    std::unordered_map<const Function*,detail::ArgumentCeilings> result;
+    for (auto* caller:code.discovered) {
+        const auto& reached=code.blocks.at(caller->name);
+        for (std::size_t i=0;i<caller->blocks.size();++i) if (reached[i]) {
+            std::unordered_map<Reg,std::uint64_t> literals;
+            for (const auto& inst:caller->blocks[i].instructions) {
+                const auto& type=inst.result.type;
+                if (inst.op==Op::Constant && type.kind==TypeKind::Unsigned && type.bits<=64)
+                    literals.emplace(inst.result.id,inst.literal->bits.getZExtValue());
+                if (inst.op!=Op::Call) continue;
+                const auto* callee=code.definitions.at(inst.callee);
+                if (callee==code.discovered.front()) continue;
+                auto& bounds=result[callee];
+                for (std::size_t j=0;j<callee->parameters.size();++j) {
+                    const auto& param=callee->parameters[j];
+                    if (param.type.kind!=TypeKind::Unsigned || param.type.bits>64 ||
+                        param.type.overflow!=OverflowPolicy::Checked) continue;
+                    auto arg=literals.find(inst.operands.at(j));
+                    auto& cap=bounds[param.id];
+                    cap=arg==literals.end()?UINT64_MAX:std::max(cap,arg->second);
+                }
+            }
+        }
+    }
+    for (auto& [fn,bounds]:result)
+        std::erase_if(bounds,[](const auto& item){return item.second==UINT64_MAX;});
+    return result;
+}
+
 StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
     // A function depends on its entry segment and every globally bounded
     // loop segment. Blocks depend on direct callees and uncut successors.
@@ -5142,6 +5176,7 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
         enum { Unseen,Active,Done } state=Unseen;
     };
     const auto code=native_graph(module,module.function(entry));
+    auto ceilings=argument_ceilings(code);
     std::unordered_map<std::string_view,std::size_t> ids;
     std::vector<Node> nodes(code.discovered.size());
     for (auto* f:code.discovered) ids.emplace(f->name,ids.size());
@@ -5153,7 +5188,7 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
         if (nodes[id].function) continue;
         const auto& f=*code.discovered[id];
         const auto& reached=code.blocks.at(f.name);
-        const auto visits=detail::loop_visits(f,code.definitions);
+        const auto visits=detail::loop_visits(f,code.definitions,ceilings[&f]);
         const auto base=nodes.size();
         nodes.resize(base+f.blocks.size());
         auto& root=nodes[id];
@@ -5242,13 +5277,14 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
 
 std::string step_graph(const VerifiedModule& module,std::string_view entry) {
     const auto code=native_graph(module,module.function(entry));
+    auto ceilings=argument_ceilings(code);
     std::unordered_map<std::string_view,std::size_t> ids;
     for (auto* f:code.discovered) ids.emplace(f->name,ids.size());
     std::ostringstream out;
     for (const auto* f:code.discovered) {
         const auto& reached=code.blocks.at(f->name);
         out<<"function\t"<<ids.at(f->name)<<'\t'<<f->name<<'\n';
-        const auto visits=detail::loop_visits(*f,code.definitions);
+        const auto visits=detail::loop_visits(*f,code.definitions,ceilings[f]);
         for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
             const auto& block=f->blocks[i];
             // consume() charges each instruction and the terminator once.

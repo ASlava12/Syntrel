@@ -10,6 +10,7 @@
 #include <unordered_set>
 
 namespace lang::detail {
+using ArgumentCeilings=std::unordered_map<Reg,std::uint64_t>;
 struct LoopVisits {
     std::unordered_map<BlockId,std::uint64_t> total,per_entry;
     std::unordered_map<BlockId,BlockId> at_most; // visits of child <= visits of parent
@@ -59,7 +60,8 @@ inline llvm::APInt range_bodies(llvm::APInt distance,llvm::APInt delta,
 // Analyze only single-entry cyclic components. An inner loop can restart
 // on every outer iteration, so a local trip count is not a visit bound.
 inline LoopVisits loop_visits(const Function& f,
-        const std::unordered_map<std::string_view,const Function*>& functions) {
+        const std::unordered_map<std::string_view,const Function*>& functions,
+        const ArgumentCeilings& ceilings) {
     using U=std::uint64_t;
     struct Input { BlockId from; Reg value; std::size_t edge; };
     std::unordered_map<Reg,std::vector<Input>> inputs;
@@ -452,6 +454,10 @@ inline LoopVisits loop_visits(const Function& f,
                 high=std::max(high.value_or(0),cap->second);
                 continue;
             }
+            if (auto arg=ceilings.find(r);arg!=ceilings.end()) {
+                high=std::max(high.value_or(0),arg->second);
+                continue;
+            }
             if (!inputs.contains(r)) return {};
             const auto& args=inputs.at(r);
             const bool paired=condition && parameter_block.contains(*condition) &&
@@ -559,8 +565,8 @@ inline LoopVisits loop_visits(const Function& f,
                 // A larger seed only lengthens a checked decrement loop.
                 // This is a ceiling, not the exact sequence needed by
                 // the triangular nested-loop formula below.
-                if (width<64) start=(U{1}<<width)-1;
-                else start=guarded_upper(r).value_or(UINT64_MAX);
+                const U domain=width<64?(U{1}<<width)-1:UINT64_MAX;
+                start=guarded_upper(r).value_or(domain);
                 uniform=false;
             } else valid=false;
         }

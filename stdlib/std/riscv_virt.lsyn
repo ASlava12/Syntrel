@@ -29,7 +29,12 @@ public function put_byte(value: UInt[8]) -> Bool:
         if (line_status() & 32) != 0:
             transmit(value)
             return true
-        remaining -= 1
+        # Poll twice per pass, returning immediately on the first
+        # ready sample. The total limit stays at 256 register reads.
+        if (line_status() & 32) != 0:
+            transmit(value)
+            return true
+        remaining -= 2
     return false
 
 # Fixed-width, high nibble first. No formatting buffer or heap.

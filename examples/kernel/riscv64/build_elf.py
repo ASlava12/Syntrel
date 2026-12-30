@@ -116,6 +116,7 @@ def kernel_budgets(cli, smp, results=False):
     check("memory", "write_source", "tasks.S", "addi a6, sp, 96", "console_floor")
     check("tasks", "console_input", "tasks.S", "addi a6, sp, 40", "console_floor")
     if smp:
+        check("tasks", "parallel_console", "tasks.S")
         check("tasks", "completion", "smp.S", "addi a6, sp, 48", "addi a7, s2, 16")
         check("ipi", "publish_job", "elf.S", "addi a6, sp, 48", "la a7, stack_bottom")
         check("ipi", "receive_job", "smp.S", "addi a6, sp, 48", "addi a7, s2, 16")
@@ -126,6 +127,7 @@ def kernel_budgets(cli, smp, results=False):
         check("tasks", "completion", "tasks.S", "addi a6, sp, 48", "la a7, trap_stack_bottom")
         check("tasks", "schedule", "tasks.S", "addi a6, sp, 16")
         check("tasks", "console", "tasks.S")
+        check("tasks", "report_slots", "tasks.S")
         check("trap", "fault", "start.S", "addi a6, sp, 28", "la a7, trap_stack_bottom")
     if results or smp:
         check("tasks", "parallel_row" if smp else "process_row", "elf.S", symbol="process_row")

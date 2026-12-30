@@ -61,6 +61,60 @@ function recurse(x: Int) -> Int:
     unsupported("trial", b"direct synchronous calls",
                 source=Path(__file__).parent / "fixtures/task_scalar_join.lsyn")
     original = path.read_text()
+    # Every direct call contributes to the entry-specific ceiling.
+    # An unknown argument affects only its own parameter. Forwarded or
+    # computed values cannot be treated as literals at the next call.
+    path.write_text("""function down(ignored: UInt[32], n: UInt[32]) -> UInt[32]:
+    var remaining = n
+    var ticks = ignored
+    while remaining > 0:
+        remaining -= 1
+        ticks += 1
+    return ticks
+
+function other() -> UInt[32]:
+    return down(0, 29)
+
+function both(seed: UInt[32]) -> UInt[32]:
+    return down(seed, 3) + other() + down(0, 7)
+
+function zero() -> UInt[32]:
+    return down(0, 0)
+
+function mix(n: UInt[32]) -> UInt[32]:
+    return down(0, 5) + down(0, n) + down(0, 2)
+
+function up(n: UInt[64]) -> UInt[64]:
+    var i: UInt[64] = 0
+    while i < n:
+        i += 1
+    return i
+
+function known() -> UInt[64]:
+    return up(11) + up(4)
+
+function dynamic(n: UInt[64]) -> UInt[64]:
+    return up(n) + up(1)
+
+function changed(n: UInt[64]) -> UInt[64]:
+    return up(8) + up(n + 1)
+""")
+    for name, visits, args, expected_value in [
+        ("both", 30, ["1"], 40), ("zero", 1, [], 0),
+        ("mix", 2**32, ["17"], 24), ("known", 12, [], 15),
+        ("down", 2**32, ["0", "7"], 7),
+    ]:
+        functions = graph(name)
+        counts = [n for _, _, total, _, _ in functions.values() for n in total.values()]
+        assert counts == [visits], (name, counts)
+        budget = automatic(name, functions)
+        for mode in ("run", "jit"):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path, name, *args],
+                                          timeout=10)
+            assert int(out) == expected_value, out
+    for name in ("up", "dynamic", "changed"):
+        unsupported(name, b"unknown loop visit bound")
+
     # The limit and the short-circuit boolean must travel on the same
     # edge. Include the strict and reversed forms and a scaled endpoint.
     guarded = """function guarded(n: UInt[64], flag: Bool) -> UInt[64]:
@@ -1847,14 +1901,15 @@ with tempfile.TemporaryDirectory() as work:
         build_elf.SRC = real
 
 # Compare coverage with the functions actually selected by each build.
-# Two known conservative overestimates still require separate analysis.
-for smp, groups, missing in [(False, build_elf.KERNEL, "report_slots"),
-                             (True, build_elf.SMP_KERNEL, "parallel_console")]:
+for smp, groups in [(False, build_elf.KERNEL), (True, build_elf.SMP_KERNEL)]:
     names = {fn for functions in groups.values() for fn in functions}
     names.update({"parallel_row", "watchdog"} if smp else {"process_row"})
     budgets = build_elf.kernel_budgets(cli, smp, results=True)
-    assert set(budgets) == names - {missing}, budgets
-    assert build_elf.step_report(cli, "tasks", missing).startswith("steps\t")
+    assert set(budgets) == names, budgets
+    if smp:
+        assert budgets["parallel_console"][2:] == (16777216, 16)
+    else:
+        assert budgets["report_slots"][2:] == (1048576, 16)
     for fn, (steps, calls, budget, levels) in budgets.items():
         assert 0 < steps <= budget and 0 < calls <= levels, fn
     assert budgets["console_input"][2:] == (4096, 16)
@@ -1863,6 +1918,9 @@ for smp, groups, missing in [(False, build_elf.KERNEL, "report_slots"),
 # Exercise the real call-site matching with a lower step limit, and a
 # clobbered argument between the setup and the call on the SMP path.
 for smp, source, marker, replacement, name in [
+    (True, "tasks.S", "li a4, 16777216", "li a4, 1", "tasks.parallel_console"),
+    (False, "tasks.S", "li a4, 1048576\n    li a5, 16\n    call syntrel_entry_stack_as_report_slots",
+     "li a4, 1\n    li a5, 16\n    call syntrel_entry_stack_as_report_slots", "tasks.report_slots"),
     (False, "tasks.S", "li a4, 8192", "li a4, 1", "tasks.schedule"),
     (True, "smp.S", "call syntrel_entry_stack_as_receive_job",
      "li a5, 0\n    call syntrel_entry_stack_as_receive_job", "ipi.receive_job"),
@@ -1884,3 +1942,38 @@ for smp, source, marker, replacement, name in [
                 raise AssertionError(name)
         finally:
             build_elf.SRC = real
+
+# Instrument only the MMIO operations of the actual put_byte body. A
+# one-read ready pulse detects any extra read after the device is ready.
+with tempfile.TemporaryDirectory() as work:
+    src = Path(work) / "poll.lsyn"
+    driver = (build_elf.SRC.parents[2] / "stdlib/std/riscv_virt.lsyn").read_text()
+    body = driver.split("public function put_byte(", 1)[1].split("    effects [io]\n", 1)[1].split("\n\n", 1)[0]
+    body = body.replace("line_status()", "sample(inout reads, ready)")
+    body = body.replace("transmit(value)", "writes += 1")
+    src.write_text("""function sample(inout reads: UInt[64], ready: UInt[64]) -> UInt[8]:
+    reads += 1
+    if reads == ready:
+        return 32
+    return 0
+
+function poll(inout reads: UInt[64], inout writes: UInt[64], ready: UInt[64]) -> Bool:
+""" + body + """
+
+function verify() -> UInt[64]:
+    var ready: UInt[64] = 0
+    while ready <= 257:
+        var reads: UInt[64] = 0
+        var writes: UInt[64] = 0
+        val success = poll(inout reads, inout writes, ready)
+        if ready == 0 or ready == 257:
+            if success or reads != 256 or writes != 0:
+                return ready
+        elif not success or reads != ready or writes != 1:
+            return ready
+        ready += 1
+    return ready
+""")
+    for mode in ("run", "jit"):
+        result = subprocess.check_output([cli, mode, "--steps", "3000000", src, "verify"], timeout=15)
+        assert int(result) == 258, result
