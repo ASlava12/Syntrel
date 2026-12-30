@@ -413,10 +413,91 @@ inline LoopVisits loop_visits(const Function& f,
         if (!found) return {};
         return loop;
     };
+    // Follow a UInt64 value and, when available, the condition on the
+    // edge that forwarded it. Short-circuit guards join a comparison
+    // and a boolean constant before branching on the joined parameter.
+    // Always follow the two arguments on the SAME incoming edge.
+    auto guarded_upper=[&](Reg value)->std::optional<U> {
+        const auto& flow=index_flow();
+        using Fact=std::tuple<Reg,std::optional<Reg>,bool>;
+        std::vector<Fact> pending{{value,{},false}};
+        std::set<Fact> seen;
+        std::optional<U> high;
+        while (!pending.empty()) {
+            auto [r,condition,truth]=pending.back();
+            pending.pop_back();
+            if (!seen.emplace(r,condition,truth).second) continue;
+            if (condition && defs.contains(*condition)) {
+                const auto& cmp=*defs.at(*condition);
+                if (cmp.op==Op::Constant && cmp.literal->bits.isZero()==truth) continue;
+                if (is_ordering(cmp.op) && cmp.operands.size()==2) {
+                    const bool reversed=cmp.op==Op::Greater || cmp.op==Op::GreaterEqual;
+                    const bool strict=cmp.op==Op::Less || cmp.op==Op::Greater;
+                    const unsigned side=reversed^!truth;
+                    if (cmp.operands[side]==r) {
+                        if (auto limit=literal(cmp.operands[1-side])) {
+                            if (strict==truth && !*limit) continue;
+                            high=std::max(high.value_or(0),*limit-(strict==truth));
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (auto n=literal(r)) {
+                high=std::max(high.value_or(0),*n);
+                continue;
+            }
+            auto cap=flow.upper.find(r);
+            if (cap!=flow.upper.end() && cap->second!=UINT64_MAX) {
+                high=std::max(high.value_or(0),cap->second);
+                continue;
+            }
+            if (!inputs.contains(r)) return {};
+            const auto& args=inputs.at(r);
+            const bool paired=condition && parameter_block.contains(*condition) &&
+                              parameter_block.at(*condition)==parameter_block.at(r);
+            for (std::size_t i=0;i<args.size();++i) {
+                const auto arg=args[i];
+                if (!flow.possible(arg.from,arg.edge)) continue;
+                const auto& exit=f.blocks[arg.from].exit;
+                if (paired) {
+                    const auto flag=inputs.at(*condition)[i].value;
+                    // A chain of short-circuit branches can forward the
+                    // tested flag itself on its already-decided edge.
+                    if (exit.kind==ExitKind::Branch && exit.value==flag && truth!=(arg.edge==0)) continue;
+                    // In (guard or a) or b, b can be an unrelated
+                    // forwarded parameter. The edge that evaluated b
+                    // carries the useful condition (guard or a)==false.
+                    if (exit.kind==ExitKind::Branch && !defs.contains(flag))
+                        pending.emplace_back(arg.value,exit.value,arg.edge==0);
+                    else pending.emplace_back(arg.value,flag,truth);
+                } else if (exit.kind==ExitKind::Branch)
+                    pending.emplace_back(arg.value,exit.value,arg.edge==0);
+                else pending.emplace_back(arg.value,std::nullopt,false);
+            }
+        }
+        return high;
+    };
+    // A scaled upper bound is useful for tables with a fixed number of
+    // fields per record. Do not truncate a product to obtain a ceiling.
+    auto checked_limit=[&](Reg r)->std::optional<U> {
+        if (auto it=defs.find(r);it!=defs.end() && it->second->op==Op::Mul) {
+            const auto& mul=*it->second;
+            if (mul.operands.size()!=2 || !array_bounds::u64(mul.result.type) ||
+                mul.result.type.overflow!=OverflowPolicy::Checked) return {};
+            const unsigned side=literal(mul.operands[0])?0:1;
+            const auto factor=literal(mul.operands[side]);
+            const auto count=guarded_upper(mul.operands[1-side]);
+            if (factor && count && *factor && *count<=UINT64_MAX/ *factor)
+                return *factor * *count;
+            return {};
+        }
+        return guarded_upper(r);
+    };
     auto analyze=[&](BlockId h,const Loop* outer,const Instruction& test,
                      const Origins& origins,bool mask_loop)->std::optional<Loop> {
         const auto& header=f.blocks[h];
-        bool reversed=false;
+        bool reversed=false,ceiling=false;
         std::optional<U> limit;
         const bool nonzero=test.op==Op::NotEqual;
         if (mask_loop || nonzero) {
@@ -439,9 +520,15 @@ inline LoopVisits loop_visits(const Function& f,
             reversed=!test.literal && literal(test.operands[0]).has_value();
             limit=test.literal?bits(*test.literal):literal(test.operands[reversed?0:1]);
             if (!limit) {
-                if (!outer || !outer->arithmetic || test.literal) return {};
-                reversed=forwarded(test.operands[0],*parent[h]);
-                if (!reversed && !forwarded(test.operands[1],*parent[h])) return {};
+                if (test.literal) return {};
+                const bool nested=outer && outer->arithmetic;
+                reversed=nested && forwarded(test.operands[0],*parent[h]);
+                if (!reversed && !(nested && forwarded(test.operands[1],*parent[h]))) {
+                    reversed=test.op==Op::Greater || test.op==Op::GreaterEqual;
+                    limit=checked_limit(test.operands[reversed?0:1]);
+                    if (!limit) return {};
+                    ceiling=true;
+                }
             }
         }
         const bool dependent=!limit;
@@ -450,6 +537,7 @@ inline LoopVisits loop_visits(const Function& f,
         auto param=std::find_if(header.parameters.begin(),header.parameters.end(),
                                [&](const Binding& p){return p.id==counter;});
         if (param==header.parameters.end() || (!mask_loop && param->type.overflow!=OverflowPolicy::Checked)) return {};
+        if (ceiling && !array_bounds::u64(param->type)) return {};
         const bool up=!mask_loop && !nonzero && ((test.op==Op::Less || test.op==Op::LessEqual)!=reversed);
         const bool inclusive=test.op==Op::LessEqual || test.op==Op::GreaterEqual;
         // Flip the sign bit to map signed comparisons to unsigned distances.
@@ -457,7 +545,7 @@ inline LoopVisits loop_visits(const Function& f,
         if (!mask_loop && width>64) return {};
         const U sign=param->type.is_signed()?U{1}<<(width-1):0;
         std::optional<U> start,step;
-        bool valid=true,uniform=true,clears=false;
+        bool valid=true,uniform=!ceiling,clears=false;
         U ones=0;
         std::vector<std::pair<Reg,bool>> pending;
         for (auto [from,r,_]:inputs.at(counter)) {
@@ -472,11 +560,7 @@ inline LoopVisits loop_visits(const Function& f,
                 // This is a ceiling, not the exact sequence needed by
                 // the triangular nested-loop formula below.
                 if (width<64) start=(U{1}<<width)-1;
-                else {
-                    const auto& bounds=index_flow().upper;
-                    if (auto it=bounds.find(r);it!=bounds.end()) start=it->second;
-                    else start=UINT64_MAX;
-                }
+                else start=guarded_upper(r).value_or(UINT64_MAX);
                 uniform=false;
             } else valid=false;
         }

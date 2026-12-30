@@ -67,35 +67,74 @@ def queue_images(out, count, results=False, slots=2, *, reader=1):
             stream.write(f'.quad queued_{i}, queued_end_{i}\n')
 
 
-def verify_loader_budget(report, assembly):
-    # Both single-hart and SMP kernels use the same call site in elf.S.
+def verify_budget(report, assembly, entry, symbol, setup):
+    # Check the literal limits and every instruction between them and
+    # the call. A changed ABI or an ambiguous call site needs review.
     assembly = "\n".join(line.partition("#")[0] for line in assembly.splitlines())
-    call = r"^[ \t]*call[ \t]+syntrel_entry_stack_as_validate[ \t]*$"
-    setup = (r"^[ \t]*li a4, (\d+)\s+li a5, (\d+)\s+addi a6, sp, 1016\s+"
-             r"la a7, stack_bottom\s*\n" + call)
-    limits = re.findall(setup, assembly, re.MULTILINE)
+    call = r"^[ \t]*call[ \t]+syntrel_entry_stack_as_" + re.escape(symbol) + r"[ \t]*$"
+    prefix = r"^[ \t]*li a4, (\d+)\s+li a5, (\d+)"
+    for instruction in setup:
+        prefix += r"\s+" + re.escape(instruction)
+    limits = re.findall(prefix + r"[ \t]*\n" + call, assembly, re.MULTILINE)
     if len(limits) != 1 or len(re.findall(call, assembly, re.MULTILINE)) != 1:
-        raise ValueError("Review loader.validate ABI and kernel limits in elf.S")
+        raise ValueError(f"Review {entry} ABI and kernel limits")
     match = re.fullmatch(r"steps\t(\d+)\ncall_depth\t(\d+)\n", report)
     if not match:
-        raise ValueError("Expected a finite step-bound report for loader.validate")
+        raise ValueError(f"Expected a finite step-bound report for {entry}")
     steps, depth = map(int, match.groups())
     budget, levels = map(int, limits[0])
     if not 0 < steps <= budget or not 0 < depth <= levels:
-        raise ValueError(f"loader.validate exceeds kernel limits ({steps}/{budget} steps, "
+        raise ValueError(f"{entry} exceeds kernel limits ({steps}/{budget} steps, "
                          f"{depth}/{levels} call depth)")
     return steps, depth, budget, levels
 
 
+def verify_loader_budget(report, assembly):
+    return verify_budget(report, assembly, "loader.validate", "validate",
+                         ("addi a6, sp, 1016", "la a7, stack_bottom"))
+
+
+def step_report(cli, module, fn):
+    return subprocess.check_output([cli, "step-bound", SRC / (module + ".lsyn"), fn],
+                                   text=True, timeout=20)
+
+
 def loader_budget(cli):
-    report = subprocess.check_output([cli, "step-bound", SRC / "loader.lsyn", "validate"],
-                                     text=True, timeout=20)
-    return verify_loader_budget(report, (SRC / "elf.S").read_text())
+    return verify_loader_budget(step_report(cli, "loader", "validate"), (SRC / "elf.S").read_text())
+
+
+def kernel_budgets(cli, smp, results=False):
+    budgets = {"validate": loader_budget(cli)}
+
+    def check(module, fn, source, *setup, symbol=None):
+        report = step_report(cli, module, fn)
+        assembly = (SRC / source).read_text()
+        budgets[fn] = verify_budget(report, assembly, f"{module}.{fn}", symbol or fn, setup)
+
+    check("loader", "dispatch", "elf.S", "addi a6, sp, 80", "la a7, stack_bottom")
+    check("memory", "descriptors", "sv39.inc", "addi a6, sp, 96")
+    check("memory", "write_source", "tasks.S", "addi a6, sp, 96", "console_floor")
+    check("tasks", "console_input", "tasks.S", "addi a6, sp, 40", "console_floor")
+    if smp:
+        check("tasks", "completion", "smp.S", "addi a6, sp, 48", "addi a7, s2, 16")
+        check("ipi", "publish_job", "elf.S", "addi a6, sp, 48", "la a7, stack_bottom")
+        check("ipi", "receive_job", "smp.S", "addi a6, sp, 48", "addi a7, s2, 16")
+        check("timer", "watchdog", "parallel_timer.S", "addi a6, sp, 16", symbol="tick")
+        for fn in SMP_KERNEL["tickets"]:
+            check("tickets", fn, "smp.S", "addi a6, sp, 16", "addi a7, s2, 16", symbol=r"\fn")
+    else:
+        check("tasks", "completion", "tasks.S", "addi a6, sp, 48", "la a7, trap_stack_bottom")
+        check("tasks", "schedule", "tasks.S", "addi a6, sp, 16")
+        check("tasks", "console", "tasks.S")
+        check("trap", "fault", "start.S", "addi a6, sp, 28", "la a7, trap_stack_bottom")
+    if results or smp:
+        check("tasks", "parallel_row" if smp else "process_row", "elf.S", symbol="process_row")
+    return budgets
 
 
 def build(out, first, second, cli, pending=(), results=False, slots=2, smp=False, *, reader=1):
     validate_reader(reader, len(pending) + 2)
-    loader_budget(cli)
+    kernel_budgets(cli, smp, results)
     out.mkdir(parents=True, exist_ok=True)
 
     def emit(source, fn, obj, export=None):

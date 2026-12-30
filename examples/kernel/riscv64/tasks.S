@@ -572,17 +572,15 @@ copy_buffer:
     li a1, 72
     addi a2, sp, 72
     li a3, 8
-    .ifdef SMP_ELF
-    li a4, 16777216             # bounded acquisition plus at most 64 UART bytes
-    .else
-    li a4, 1048576
-    .endif
-    li a5, 16
     addi a6, sp, 80
     console_floor
     .ifdef SMP_ELF
+    li a4, 16777216             # bounded acquisition plus at most 64 UART bytes
+    li a5, 16
     call syntrel_entry_stack_as_parallel_console
     .else
+    li a4, 1048576
+    li a5, 16
     call syntrel_entry_stack_as_console
     .endif
     bnez a0, error

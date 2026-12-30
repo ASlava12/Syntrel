@@ -593,14 +593,14 @@ report_next:
     li a1, 40
     addi a2, sp, 40
     li a3, 1
-    li a4, 1048576
-    li a5, 16
     addi a6, sp, 48
     .ifdef SMP_ELF
     la a7, stack_bottom
     .else
     la a7, trap_stack_bottom
     .endif
+    li a4, 1048576
+    li a5, 16
     call syntrel_entry_stack_as_process_row
     bnez a0, report_failed
     lbu t0, 40(sp)

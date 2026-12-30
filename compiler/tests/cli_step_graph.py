@@ -61,6 +61,65 @@ function recurse(x: Int) -> Int:
     unsupported("trial", b"direct synchronous calls",
                 source=Path(__file__).parent / "fixtures/task_scalar_join.lsyn")
     original = path.read_text()
+    # The limit and the short-circuit boolean must travel on the same
+    # edge. Include the strict and reversed forms and a scaled endpoint.
+    guarded = """function guarded(n: UInt[64], flag: Bool) -> UInt[64]:
+    if flag or n > 7:
+        return 0
+    var i: UInt[64] = 0
+    while i < n:
+        i += 1
+    return i
+"""
+    for guard, condition, visits, cap, scale, extra in [
+        ("flag or n > 7", "i < n", 8, 7, 1, 0),
+        ("flag or n >= 7", "n > i", 7, 6, 1, 0),
+        ("7 < n or flag", "i <= n", 9, 7, 1, 1),
+        ("flag or n == 0 or n > 7", "n * 2 > i", 15, 7, 2, 0),
+        ("n >= 8", "i < 3 * n", 22, 7, 3, 0),
+    ]:
+        path.write_text(guarded.replace("flag or n > 7", guard).replace("i < n", condition))
+        functions = graph("guarded")
+        assert list(functions[0][2].values()) == [visits], (guard, functions)
+        budget = automatic("guarded", functions)
+        for mode, n in product(("run", "jit"), (0, cap, cap+1, 2**64-1)):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path,
+                                           "guarded", str(n), "false"], timeout=10)
+            assert int(out) == (scale*n + extra if n <= cap else 0), (guard, n, out)
+
+    for bad in [
+        guarded.replace("flag or n", "flag and n"),
+        guarded.replace("flag or n > 7", "n > 7 and flag"),
+        guarded.replace("flag or n > 7", "n < 7 or flag"),
+        guarded.replace("n > 7", "n > 9223372036854775808").replace("i < n", "i < n * 2"),
+        guarded.replace("var i:", "var limit = n\n    var i:").replace("i < n:", "i < limit:")
+               .replace("i += 1", "limit += 1\n        i += 1"),
+        guarded.replace("i += 1", "if flag:\n            i += 1"),
+    ]:
+        path.write_text(bad)
+        unsupported("guarded", b"unknown loop visit bound")
+
+    # Exhaust both parenthesizations, both operators, all operand
+    # positions and four spellings of the guard. If n > 7 can pass
+    # through to the loop, there is no finite 64-bit visit count.
+    ops = {"and": operator.and_, "or": operator.or_}
+    for pos, x, y, left, guard in product(range(3), ops, ops, (False, True),
+                                        ("n > 7", "7 < n", "n >= 8", "8 <= n")):
+        terms = ["a", "b"]
+        terms.insert(pos, guard)
+        p, q, r = terms
+        expr = f"({p} {x} {q}) {y} {r}" if left else f"{p} {x} ({q} {y} {r})"
+        path.write_text(guarded.replace("flag: Bool", "a: Bool, b: Bool")
+                        .replace("flag or n > 7", expr))
+        required = True
+        for a, b in product((False, True), repeat=2):
+            values = [a, b]
+            values.insert(pos, True)
+            u, v, w = values
+            required &= ops[y](ops[x](u, v), w) if left else ops[x](u, ops[y](v, w))
+        visits = list(graph("guarded")[0][2].values())
+        assert visits == ([8] if required else []), (expr, visits)
+
     # Three choices (0, 2, 4) and one exhausted bucket at each level.
     # Visiting every node takes 4*(1+3+9) iterations. The bound also
     # includes the possible final failed header check.
@@ -1786,3 +1845,42 @@ with tempfile.TemporaryDirectory() as work:
                 raise AssertionError((steps, calls))
     finally:
         build_elf.SRC = real
+
+# Compare coverage with the functions actually selected by each build.
+# Two known conservative overestimates still require separate analysis.
+for smp, groups, missing in [(False, build_elf.KERNEL, "report_slots"),
+                             (True, build_elf.SMP_KERNEL, "parallel_console")]:
+    names = {fn for functions in groups.values() for fn in functions}
+    names.update({"parallel_row", "watchdog"} if smp else {"process_row"})
+    budgets = build_elf.kernel_budgets(cli, smp, results=True)
+    assert set(budgets) == names - {missing}, budgets
+    assert build_elf.step_report(cli, "tasks", missing).startswith("steps\t")
+    for fn, (steps, calls, budget, levels) in budgets.items():
+        assert 0 < steps <= budget and 0 < calls <= levels, fn
+    assert budgets["console_input"][2:] == (4096, 16)
+    assert budgets["dispatch"][2:] == (4096, 16)
+
+# Exercise the real call-site matching with a lower step limit, and a
+# clobbered argument between the setup and the call on the SMP path.
+for smp, source, marker, replacement, name in [
+    (False, "tasks.S", "li a4, 8192", "li a4, 1", "tasks.schedule"),
+    (True, "smp.S", "call syntrel_entry_stack_as_receive_job",
+     "li a5, 0\n    call syntrel_entry_stack_as_receive_job", "ipi.receive_job"),
+]:
+    with tempfile.TemporaryDirectory() as work:
+        real = build_elf.SRC
+        try:
+            build_elf.SRC = Path(work)
+            for item in real.iterdir():
+                if item.suffix in (".S", ".inc", ".lsyn"):
+                    (build_elf.SRC / item.name).write_bytes(item.read_bytes())
+            site = build_elf.SRC / source
+            site.write_text(site.read_text().replace(marker, replacement))
+            try:
+                build_elf.kernel_budgets(cli, smp)
+            except ValueError as exc:
+                assert name in str(exc), exc
+            else:
+                raise AssertionError(name)
+        finally:
+            build_elf.SRC = real
