@@ -424,8 +424,9 @@ AtomicExtents atomic_extents(const NativeGraph& code) {
                 if (atomic_arity(i.op)) {
                     const auto id=i.operands.front();
                     const auto& t=*types.at(id);
-                    uses.emplace_back(Key{fn.name,id},t.kind==TypeKind::Struct?
-                        std::string_view(t.type_arguments.front().nominal):std::string_view{});
+                    if (!atomic_lock_cell(t))
+                        uses.emplace_back(Key{fn.name,id},t.kind==TypeKind::Struct?
+                            std::string_view(t.type_arguments.front().nominal):std::string_view{});
                 }
                 if (i.op==Op::FunctionRef || i.op==Op::ClosureCreate)
                     external(*code.definitions.at(i.callee));
@@ -3438,8 +3439,9 @@ class Generator {
                     // ELF common storage coalesces independently emitted roots.
                     // The index is an i6, zero-extended before address arithmetic.
                     std::string_view bank_name;
-                    std::string symbol="__syntrel_atomic_words_v1";
                     const auto& target=types.at(inst.operands.at(0));
+                    const bool lock=atomic_lock_cell(target);
+                    std::string symbol=lock?"__syntrel_atomic_lock_v1":"__syntrel_atomic_words_v1";
                     auto* slot=args.at(0);
                     if (target.kind==TypeKind::Struct) {
                         // Encode the complete nominal identity, without a
@@ -3451,10 +3453,10 @@ class Generator {
                             symbol+=digits[c>>4];
                             symbol+=digits[c&15];
                         }
-                        slot=b_.CreateExtractValue(slot,{0});
+                        slot=lock?b_.getIntN(6,0):b_.CreateExtractValue(slot,{0});
                     }
-                    if (!atomic_sizes_) atomic_sizes_=atomic_extents(code_);
-                    const unsigned extent=atomic_sizes_->at(bank_name);
+                    if (!lock && !atomic_sizes_) atomic_sizes_=atomic_extents(code_);
+                    const unsigned extent=lock?1u:atomic_sizes_->at(bank_name);
                     auto* words=llvm::ArrayType::get(i64(),extent);
                     auto* bank=module_.getNamedGlobal(symbol);
                     if (!bank) {
@@ -3463,7 +3465,7 @@ class Generator {
                         bank->setAlignment(llvm::Align(64));
                         bank->setVisibility(llvm::GlobalValue::HiddenVisibility);
                     }
-                    if (extent<64) {
+                    if (!lock && extent<64) {
                         guard(b_.CreateICmpULT(slot,b_.getIntN(6,extent)),error_site,location,
                               SYNTREL_BAD_ARGUMENT,f.result);
                         if (extent==1) slot=b_.getIntN(6,0);

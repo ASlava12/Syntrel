@@ -707,13 +707,17 @@ function program() -> UInt[64]:
     output = smp_boot(8, writers, b"".join(blocks))
     assert sorted(output[i:i+64] for i in range(0, len(output), 64)) == sorted(blocks), output
 
-    # Hold the same lock recursively. The inner attempt must return busy
-    # without output. The outer early return must still release its guard.
+    # Zeroing slot 0 of a same-tag bank cannot release a live guard.
+    # The inner attempt must return busy, even with a full-width bank.
     locked = out / "locked.lsyn"
     source = (src / "tasks.lsyn").read_text()
     body = "                return console(data, count)"
     assert source.count(body) == 1
-    locked.write_text(source.replace(body, """                match atomic.try_lock::[Uart]():
+    locked.write_text(source.replace(body, """                val bank = atomic.named::[Uart]()
+                if bank.exchange(0) != 0:
+                    return 0
+                atomic.named::[Uart](63).store(1)
+                match atomic.try_lock::[Uart]():
                     case Some(unexpected):
                         with take unexpected:
                             return 0
@@ -725,11 +729,22 @@ function program() -> UInt[64]:
                     "riscv64-virt", "--stack-guard", "--export", "parallel_console"], check=True)
     smp_images(8, *([writer] * 8))
     smp_boot(8, writers, b"".join(blocks))
+
+    def atomic_symbols(path, prefix):
+        rows = subprocess.check_output(["llvm-nm", "-S", path]).splitlines()
+        return {bytes.fromhex(row[-1][len(prefix):].decode()).decode(): int(row[1], 16)
+                for row in map(bytes.split, rows) if row and row[-1].startswith(prefix)}
+
+    lock_prefix = b"__syntrel_atomic_lock_v1_"
+    word_prefix = b"__syntrel_atomic_words_v1_"
+    assert atomic_symbols(kernel, lock_prefix) == {"kernel::tasks::Uart": 8}
+    assert atomic_symbols(kernel, word_prefix)["kernel::tasks::Uart"] == 512
     obj.write_bytes(original)
 
     for misuse, diagnostic in [
         ("ignore atomic.try_lock::[Uart]()\n    return 0", b"E_RESOURCE"),
         ("with atomic.Guard::[Uart](()):\n        return 0", b"E_VISIBILITY"),
+        ("val cell = atomic.LockCell::[Uart](())\n    return 0", b"E_VISIBILITY"),
     ]:
         locked.write_text(source.split("    match atomic.try_lock::[Uart]():")[0] +
                           "    " + misuse + "\n")
@@ -933,7 +948,21 @@ function mixed(slot: UInt[6]) -> UInt[64]:
     # index starting at 63. Independent objects hand off through slot 0.
     ticket_source = (src / "tickets.lsyn").read_text()
     probe = out / "atomic_probe.lsyn"
-    probe.write_text(ticket_source.replace("            return true", """            val marker = atomic.word(0)
+    # Two independent roots use the same lock tag as the live serving
+    # counter. Locking and releasing must leave its nonzero value intact.
+    ticket_source += """
+function check_lock(ticket: UInt[64]) -> Bool:
+    effects [io]
+    match atomic.try_lock::[Serving]():
+        case Some(guard):
+            with take guard:
+                return atomic.named::[Serving]().load() == ticket
+        case None:
+            return false
+"""
+    probe.write_text(ticket_source.replace("            return true", """            if not check_lock(ticket):
+                return false
+            val marker = atomic.word(0)
             if marker.load() != ticket:
                 return false
             val counter = atomic.word(1)
@@ -944,7 +973,9 @@ function mixed(slot: UInt[6]) -> UInt[64]:
                 return false
             if marker.compare_exchange(ticket + 1, 0) != ticket or marker.load() != ticket:
                 return false
-            return true""").replace("    return atomic.named::[Serving]().compare_exchange", """    match (63 - ticket).try_as::[UInt[6]]():
+            return true""").replace("    return atomic.named::[Serving]().compare_exchange", """    if not check_lock(ticket):
+        return false
+    match (63 - ticket).try_as::[UInt[6]]():
         case Ok(slot):
             atomic.word(slot).store(ticket + 7)
             if atomic.word(slot).load() != ticket + 7:
@@ -956,6 +987,7 @@ function mixed(slot: UInt[6]) -> UInt[64]:
     for fn in ("wait_turn", "pass_turn"):
         subprocess.run([sys.argv[1], "emit-object", probe, fn, out / (fn + ".o"),
                         "riscv64-none", "--stack-guard", "--export", fn], check=True)
+        assert atomic_symbols(out / (fn + ".o"), lock_prefix) == {"kernel::tickets::Serving": 8}
     assert word_bytes(out / "wait_turn.o") == 16
     assert word_bytes(out / "pass_turn.o") == 512
     smp_images(8, *([identity] * 25))
@@ -1003,13 +1035,12 @@ function publish_job(hart: UInt[64], online: UInt[64], pid: UInt[64], total: UIn
                     "riscv64-virt", "--stack-guard", "--export", "publish_job"], check=True)
     smp_images(8, *([identity] * 25))
     names = subprocess.check_output(["llvm-nm", "-S", kernel]).splitlines()
-    prefix = b"__syntrel_atomic_words_v1_"
-    banks = {bytes.fromhex(line.split()[-1][len(prefix):].decode()).decode(): int(line.split()[1], 16)
-             for line in names if line.split()[-1].startswith(prefix)}
-    assert banks == {"kernel::tasks::Uart": 8, "kernel::tickets::NextTicket": 8, "kernel::tickets::Serving": 8,
-                     "kernel::mailbox::Published": 64, "kernel::mailbox::Serving": 8}, banks
+    assert atomic_symbols(kernel, lock_prefix) == {"kernel::tasks::Uart": 8, "kernel::tickets::Serving": 8}
+    assert atomic_symbols(kernel, word_prefix) == {
+        "kernel::tickets::NextTicket": 8, "kernel::tickets::Serving": 8,
+        "kernel::mailbox::Published": 64, "kernel::mailbox::Serving": 8}
     ranges = sorted((int(line.split()[0], 16), int(line.split()[1], 16)) for line in names
-                    if line.split()[-1].startswith(b"__syntrel_atomic_words_v1"))
-    assert len(ranges) == 6 and all(address % 64 == 0 for address, _ in ranges)
+                    if line.split()[-1].startswith((b"__syntrel_atomic_words_v1", lock_prefix)))
+    assert len(ranges) == 7 and all(address % 64 == 0 for address, _ in ranges)
     assert all(a + size <= b for (a, size), (b, _) in zip(ranges, ranges[1:]))
     smp_boot(8, [(i if i < 8 else None, b"E", i + 1) for i in range(25)])

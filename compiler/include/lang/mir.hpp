@@ -333,11 +333,16 @@ enum class Op {
     ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, StreamLineNext, FindAnyByte, StreamBind, ReaderNext, StreamEndParent, FloatPower, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, VariantText, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice, PreviousField, TcpClient, VirtUartStatus, VirtUartWrite, VirtTime, VirtCompare, VirtUserWrite, VirtProcessId, VirtSignal, VirtClearIpi,
     AtomicLoad, AtomicStore, AtomicAdd, AtomicSwap, AtomicCas
 };
+inline bool atomic_lock_cell(const Type& type) {
+    return type.kind==TypeKind::Struct && type.nominal=="std::atomic::LockCell";
+}
 inline bool atomic_target(const Type& type) {
     if (type==Type::natural(6)) return true;
-    if (type.kind!=TypeKind::Struct || type.nominal!="std::atomic::Named" ||
-        type.elements.size()!=1 || type.elements[0]!=Type::natural(6) ||
-        type.type_arguments.size()!=1) return false;
+    if (type.kind!=TypeKind::Struct || type.elements.size()!=1 || type.type_arguments.size()!=1)
+        return false;
+    if (atomic_lock_cell(type)) {
+        if (type.elements[0]!=Type::unit()) return false;
+    } else if (type.nominal!="std::atomic::Named" || type.elements[0]!=Type::natural(6)) return false;
     const auto& tag=type.type_arguments.front();
     return (tag.kind==TypeKind::Struct || tag.kind==TypeKind::Enum) &&
            tag.type_arguments.empty() && tag.nominal.find("::")!=std::string::npos;
