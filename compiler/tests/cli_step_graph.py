@@ -60,7 +60,7 @@ function recurse(x: Int) -> Int:
     unsupported("trial", b"direct synchronous calls",
                 source=Path(__file__).parent / "fixtures/task_scalar_join.lsyn")
     unsupported("validate", b"unknown loop visit bound", b"5 visits per entry", b"while true:",
-                b"while depth < N", b"std::frames::plan_runs",
+                b"while depth < N", b"std::frames::plan_runs", b"total visits bounded by the enclosing loop",
                 source=Path(__file__).resolve().parents[2] / "examples/kernel/riscv64/loader.lsyn")
 
     totals, depths = costs(graph("branch"), {})
@@ -296,7 +296,7 @@ function sequential() -> Int:
     def verify_batch(definitions, calls, expected):
         path.write_text("\n".join(definitions + ["function all_cases():"] + calls) + "\n")
         functions = graph("all_cases")
-        actual = {name: list(bounds.values()) for name, _, bounds, _ in functions.values()
+        actual = {name: list(bounds.values()) for name, _, bounds, _, _ in functions.values()
                   if name != "all_cases" and not name.startswith(("range::[", "<method:Range["))}
         assert actual == expected, (actual, expected)
         bound = automatic("all_cases", functions)
@@ -975,6 +975,95 @@ function local(depth: UInt[64], again: Bool) -> UInt[64]:
     local = graph("local")
     assert not local[0][2] and list(local[0][3].values()) == [5], local
     unsupported("local", b"unknown number of loop entries", b"5 visits per entry")
+
+    # Each parent pass either contributes at most one unit of depth or
+    # consumes it. A local bound alone cannot bound the number of entries.
+    walk = """function walk(n: UInt[64]) -> Int:
+    var depth: UInt[8] = 0
+    var i: UInt[64] = 0
+    var ticks = 0
+    while i < n:
+        if i < 5:
+            depth += 1
+        else:
+            while depth != 0:
+                ticks += 1
+                depth -= 1
+        i += 1
+    return ticks
+"""
+    path.write_text(walk)
+    functions = graph("walk")
+    _, blocks, total, local, parents = functions[0]
+    assert not total and list(local.values()) == [256], functions
+    child, = local
+    parent, = (i for i, (_, offset, edges, _) in blocks.items()
+               if len(edges) == 2 and walk.startswith("while i < n", offset))
+    assert parents == {child: parent}, functions
+    unsupported("walk", b"total visits bounded by the enclosing loop")
+    try:
+        costs(functions, {})
+    except CycleError:
+        pass
+    else:
+        raise AssertionError("relative visits without an anchor")
+    for n in (0, 1, 5, 6, 10, 255):
+        budget = costs(functions, {"walk": {parent: n+1}})[0][0]
+        for mode in ("run", "jit"):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "walk", str(n)],
+                                          timeout=10)
+            assert int(out) == (5 if n > 5 else 0)
+
+    # Exhaust all eight-pass schedules of increments and countdowns.
+    # The static parent tightens the total, even for many empty entries.
+    schedule = """function schedule(actions: UInt[8]) -> Int:
+    var depth: UInt[8] = 0
+    var i = 0
+    var bits = actions
+    var ticks = 0
+    while i < 8:
+        if (bits & 1) != 0:
+            depth += 1
+        else:
+            while depth != 0:
+                depth -= 1
+                ticks += 1
+        bits = bits >> 1
+        i += 1
+    return ticks
+"""
+    calls = []
+    for mask in range(256):
+        count = depth = 0
+        for bit in range(8):
+            if mask & (1 << bit):
+                depth += 1
+            else:
+                count += depth
+                depth = 0
+        calls.append(f"    assert schedule({mask}) == {count}")
+    verify_batch([schedule], calls, {"schedule": [9, 9]})
+
+    # A copied counter retained across the child is not its final value.
+    stale = walk.replace("while depth != 0:", "val old = depth\n            while depth != 0:")
+    stale = stale.replace("depth -= 1", "depth -= 1\n            depth = old")
+    for source in (
+        stale, walk.replace("UInt[8] = 0", "UInt[8] = 2"),
+        walk.replace("depth += 1", "depth += 2"),
+        walk.replace("depth += 1", "depth += 1\n            depth += 1"),
+        walk.replace("while depth != 0:", "depth += 1\n            while depth != 0:"),
+        walk.replace("depth -= 1", "depth -= 1\n            depth += 1"),
+        walk.replace("depth -= 1", "depth -= 1\n            depth = 7"),
+    ):
+        path.write_text(source)
+        functions = graph("walk")
+        assert functions[0][3] and not functions[0][4], (source, functions)
+        try:
+            costs(functions, {"walk": {parent: 11}})
+        except CycleError:
+            pass
+        else:
+            raise AssertionError(("unsound relative visit bound", source))
 
     # Clearing and shifting are distinct measures. Alternating both on
     # 255 needs eight clears and seven shifts, not just eight passes.

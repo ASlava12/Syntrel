@@ -5137,6 +5137,7 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
         const Block* block{}; // null for function roots
         std::vector<Dependency> dependencies;
         std::optional<std::uint64_t> per_entry;
+        bool bounded_by_parent{};
         StepBound cost{0,1};
         enum { Unseen,Active,Done } state=Unseen;
     };
@@ -5166,6 +5167,7 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
             if (auto it=visits.total.find(i);it!=visits.total.end())
                 root.dependencies.push_back({base+i,it->second,&block.exit.span});
             if (auto it=visits.per_entry.find(i);it!=visits.per_entry.end()) node.per_entry=it->second;
+            node.bounded_by_parent=visits.at_most.contains(i);
             for (const auto& inst:block.instructions) {
                 if (inst.op==Op::CallIndirect || inst.op==Op::TaskGroup || !inst.task_callees.empty())
                     issues.push_back({"step-bound requires direct synchronous calls in "+f.name,inst.span});
@@ -5196,9 +5198,12 @@ StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
                 const auto& name=target.function->name;
                 if (!target.block) issues.push_back({"recursive call to "+name,*edge.site});
                 else {
-                    auto reason=target.per_entry?
-                        "unknown number of loop entries ("+std::to_string(*target.per_entry)+" visits per entry)":
-                        std::string("unknown loop visit bound");
+                    std::string reason="unknown loop visit bound";
+                    if (target.per_entry) {
+                        reason=target.bounded_by_parent?"total visits bounded by the enclosing loop":
+                                                        "unknown number of loop entries";
+                        reason+=" ("+std::to_string(*target.per_entry)+" visits per entry)";
+                    }
                     issues.push_back({reason+" in "+name,target.block->exit.span});
                 }
             }
@@ -5261,6 +5266,8 @@ std::string step_graph(const VerifiedModule& module,std::string_view entry) {
                 out<<"visits\t"<<i<<'\t'<<count->second<<'\n';
             if (auto count=visits.per_entry.find(i);count!=visits.per_entry.end())
                 out<<"visits_per_entry\t"<<i<<'\t'<<count->second<<'\n';
+            if (auto parent=visits.at_most.find(i);parent!=visits.at_most.end())
+                out<<"visits_le\t"<<i<<'\t'<<parent->second<<'\n';
         }
     }
     return out.str();

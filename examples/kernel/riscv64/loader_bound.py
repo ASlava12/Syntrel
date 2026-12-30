@@ -15,19 +15,26 @@ def read_graph(text):
         kind, index, tail = line.split("\t", 2)
         index = int(index)
         if kind == "function":
-            blocks, automatic, local = {}, {}, {}
-            functions[index] = tail, blocks, automatic, local
+            blocks, automatic, local, parents = {}, {}, {}, {}
+            functions[index] = tail, blocks, automatic, local, parents
         elif kind in ("visits", "visits_per_entry"):
             if index not in blocks or index in automatic or index in local or int(tail) < 0:
                 raise ValueError(line)
             destination = automatic if kind == "visits" else local
             destination[index] = int(tail)
+        elif kind == "visits_le":
+            if index not in local or index in parents or index == int(tail):
+                raise ValueError(line)
+            parents[index] = int(tail)
         elif kind == "block":
             cost, offset, edges, calls = tail.split("\t")
             blocks[index] = (int(cost), int(offset), list(map(int, edges.split())),
                              list(map(int, calls.split())))
         else:
             raise ValueError(line)
+    for _, blocks, _, _, parents in functions.values():
+        if any(parent not in blocks for parent in parents.values()):
+            raise ValueError("Missing parent block for visit bound")
     return functions
 
 
@@ -35,11 +42,11 @@ def costs(functions, visits):
     # Split execution before each selected header. The rest must be a DAG.
     # Each invocation pays one entry segment plus one per header visit.
     calls = TopologicalSorter()
-    for fid, (_, blocks, _, _) in functions.items():
+    for fid, (_, blocks, _, _, _) in functions.items():
         calls.add(fid, *(callee for _, _, _, targets in blocks.values() for callee in targets))
     totals, depths = {}, {}
     for fid in calls.static_order():
-        name, blocks, automatic, _ = functions[fid]
+        name, blocks, automatic, _, parents = functions[fid]
         # The entry consumes one level. Sibling calls reuse their depth.
         depths[fid] = 1 + max((depths[t] for _, _, _, targets in blocks.values()
                                for t in targets), default=0)
@@ -47,6 +54,13 @@ def costs(functions, visits):
         if cuts.keys() & automatic.keys():
             raise ValueError(f"Redundant manual loop bound for {name}")
         cuts.update(automatic)
+        # Relative bounds need a finite anchor. Never promote a per-entry
+        # count to a total or use a child to bound its parent.
+        order = TopologicalSorter({i: [parent] for i, parent in parents.items()})
+        for i in order.static_order():
+            if i in parents and parents[i] in cuts:
+                limit = cuts[parents[i]]
+                cuts[i] = min(cuts.get(i, limit), limit)
         segments = TopologicalSorter()
         for i, (_, _, edges, _) in blocks.items():
             segments.add(i, *(j for j in edges if j not in cuts))
@@ -59,7 +73,7 @@ def costs(functions, visits):
     return totals, depths
 
 
-def loader_visits(functions, *, use_local=False):
+def loader_visits(functions, *, use_local=False, search_only=False):
     frames = (src.parents[2] / "stdlib/std/frames.lsyn").read_bytes()
     # The trip counts below are manual invariants. Require a review when
     # their source changes, even if the MIR still has the same loop headers.
@@ -76,7 +90,7 @@ def loader_visits(functions, *, use_local=False):
     # If two gaps admit the stack, the other also admits the final tables.
     prefixes = sum(gaps ** i for i in range(4)) + gaps ** 3
     name = "std::frames::plan_runs::[Array[Unit, 10], Array[Unit, 5]]"
-    blocks, local = next((b, l) for n, b, _, l in functions.values() if n == name)
+    blocks, local, parents = next((b, l, p) for n, b, _, l, p in functions.values() if n == name)
     headers = {j for i, (_, _, edges, _) in blocks.items() for j in edges if j <= i}
 
     def header(marker):
@@ -88,6 +102,11 @@ def loader_visits(functions, *, use_local=False):
 
     search = header(b"while depth < N:")
     rollback = header(b"while true:")
+    search_visits = prefixes * (gaps + 1) + 1
+    if search_only:
+        if parents.get(rollback) != search:
+            raise ValueError("Missing rollback bound relative to the search loop")
+        return {name: {search: search_visits}}
     # Each prefix exhausts its choices at most once. The compiler bounds
     # a single rollback, but cannot infer how many times it starts.
     if use_local:
@@ -98,7 +117,7 @@ def loader_visits(functions, *, use_local=False):
         # Tighter independent argument: each decrement removes one prefix
         # (even a zero request), with one final visit for the root.
         rollback_visits = prefixes
-    return {name: {search: prefixes * (gaps + 1) + 1, rollback: rollback_visits}}
+    return {name: {search: search_visits, rollback: rollback_visits}}
 
 
 def check(cli):
@@ -108,9 +127,10 @@ def check(cli):
     visits = loader_visits(functions)
     totals, depths = costs(functions, visits)
     local_totals, _ = costs(functions, loader_visits(functions, use_local=True))
-    for fid, (name, _, automatic, local) in functions.items():
+    search_totals, _ = costs(functions, loader_visits(functions, search_only=True))
+    for fid, (name, _, automatic, local, parents) in functions.items():
         if name in visits or "free_ranges::" in name:
-            print(name, totals[fid], "automatic visits", automatic, "per entry", local)
+            print(name, totals[fid], "automatic visits", automatic, "per entry", local, "bounded by", parents)
     assembly = (src / "elf.S").read_text()
     limits = re.findall(r"li a4, (\d+)\s+li a5, (\d+)\s+addi a6, sp, 1016\s+"
                         r"la a7, stack_bottom\s+call syntrel_entry_stack_as_validate\b", assembly)
@@ -119,10 +139,11 @@ def check(cli):
     budget, depth = map(int, limits[0])
     print(f"loader.validate {totals[0]} / {budget}")
     print(f"loader.validate using per-entry rollback {local_totals[0]} / {budget}")
+    print(f"loader.validate using search bound alone {search_totals[0]} / {budget}")
     print(f"loader.validate depth {depths[0]} / {depth}")
     if depths[0] > depth:
         raise ValueError("Loader call depth exceeds kernel limit")
-    if max(totals[0], local_totals[0]) > budget:
+    if max(totals[0], local_totals[0], search_totals[0]) > budget:
         raise ValueError("Loader step bound exceeds kernel budget")
     return totals[0]
 

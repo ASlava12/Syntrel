@@ -11,6 +11,7 @@
 namespace lang::detail {
 struct LoopVisits {
     std::unordered_map<BlockId,std::uint64_t> total,per_entry;
+    std::unordered_map<BlockId,BlockId> at_most; // visits of child <= visits of parent
 };
 // Sum ceil(distance / stride) for strictly positive distances in the
 // progression. Reverse a decreasing progression and skip its empty prefix.
@@ -861,6 +862,53 @@ inline LoopVisits loop_visits(const Function& f,
             return {};
         }
     };
+    // A checked unsigned depth is shared by parent P and countdown H.
+    // On reaching P, depth <= visits(P) - visits(H) - 1. On reaching H,
+    // depth <= visits(P) - visits(H). The first P starts at zero.
+    // P->P adds at most one, P->H copies the depth, H->H strictly
+    // decreases it (already proved by analyze), H->P cannot increase it.
+    auto shared_depth=[&](BlockId h,BlockId p,const Loop& loop) {
+        if (!loop.arithmetic || loop.up || !loop.step) return false;
+        const auto& params=f.blocks[h].parameters;
+        auto it=std::find_if(params.begin(),params.end(),
+                             [&](const Binding& b){return b.id==loop.counter;});
+        if (it==params.end() || it->type.kind!=TypeKind::Unsigned ||
+            it->type.overflow!=OverflowPolicy::Checked) return false;
+        std::optional<Reg> depth;
+        for (auto arg:inputs.at(loop.counter)) if (owner[arg.from]!=h) {
+            auto source=forwarded_source(arg.value,p);
+            if (!source || !parameter_block.contains(*source) || parameter_block.at(*source)!=p ||
+                (depth && *source!=*depth)) return false;
+            depth=source;
+        }
+        if (!depth) return false;
+        // Follow every incoming value at P back to the last visit to
+        // either header. In particular, a stale copy forwarded through
+        // some other parameter of H cannot pay for a fresh countdown.
+        std::vector<std::pair<Reg,bool>> work;
+        for (auto arg:inputs.at(*depth)) work.emplace_back(arg.value,false);
+        std::unordered_set<Reg> seen[2];
+        bool zero=false;
+        while (!work.empty()) {
+            auto [r,added]=work.back();
+            work.pop_back();
+            if (!seen[added].insert(r).second || r==*depth) continue;
+            if (r==loop.counter) {
+                if (added) return false;
+            } else if (auto block=parameter_block.find(r);block!=parameter_block.end()) {
+                if (block->second==h || block->second==p) return false;
+                for (auto arg:inputs.at(r)) work.emplace_back(arg.value,added);
+            } else if (!added && literal(r)==0) zero=true;
+            else if (auto def=defs.find(r);def!=defs.end()) {
+                const auto& inst=*def->second;
+                if (inst.op==Op::Sub) work.emplace_back(inst.operands[0],added);
+                else if (!added && inst.op==Op::Add && literal(inst.operands[1])==1)
+                    work.emplace_back(inst.operands[0],true);
+                else return false;
+            } else return false;
+        }
+        return zero;
+    };
     while (!order.empty()) {
         const auto h=order.back();
         order.pop_back();
@@ -897,9 +945,12 @@ inline LoopVisits loop_visits(const Function& f,
         if (tail) loop=mask_tail(h,outer);
         if (loop) {
             const U visits=loop->starts+loop->bodies;
-            if (parent[h] && !outer) result.per_entry[h]=visits;
-            else {
-                result.total[h]=visits;
+            const bool shared=parent[h] && shared_depth(h,*parent[h],*loop);
+            if (parent[h] && !outer) {
+                result.per_entry[h]=visits;
+                if (shared) result.at_most[h]=*parent[h];
+            } else {
+                result.total[h]=shared?std::min(visits,result.total.at(*parent[h])):visits;
                 // Nested loops may run even on the final unchanged mask.
                 if (tail) loop->bodies=visits;
                 loops.emplace(h,*loop);
