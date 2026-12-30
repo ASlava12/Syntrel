@@ -844,6 +844,29 @@ assert answer() == false
 Замените `is_answer(None)` на `is_answer(Some(42))` и ожидайте
 `true` в проверке. Попробуйте поменять аргументы `equal` местами.
 
+### Как использовать результат замыкания
+
+```syntrel
+function equal[T](left: T, right: T) -> Bool:
+    return left == right
+
+function answer() -> Bool:
+    val seed = 42
+    val fallback = () => Some(seed)
+    val matches = x => equal(x, fallback())
+    return matches(None)
+
+assert answer() == false
+```
+
+Замыкание `fallback` запоминает число `seed` и возвращает `Some(42)`.
+Оба аргумента `equal` имеют одинаковый тип, поэтому `matches` принимает
+`Option[Int]`. Отсутствующее значение `None` отличается от `Some(42)`.
+
+Замените `matches(None)` на `matches(Some(42))` и проверьте, что
+`answer()` теперь возвращает `true`. Попробуйте сохранить `fallback`
+в `val read = fallback` и вызвать `read()` внутри `matches`.
+
 ### Как сохранить функцию между командами
 
 Лямбда запоминает значения из своего окружения. В новом сеансе REPL введите по одной строке.

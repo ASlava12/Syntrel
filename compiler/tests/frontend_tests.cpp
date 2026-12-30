@@ -5001,6 +5001,85 @@ function outer(n: Text) -> Int:
         interpret(m,"capture",{integer("42")}).str()=="42","match arm propagates callback effect");
 }
 
+void local_callee_inputs() {
+    auto m=compile(R"LANG(function choose[T](value: T, fallback: T) -> Bool:
+    return value == fallback
+function answer() -> Bool:
+    val fallback = () => Some(42)
+    val make = x => choose(x, fallback())
+    return make(None)
+function direct() -> Bool:
+    val check_value = (v: Option[Int]) => v == None
+    val build = x => check_value(x)
+    return build(None)
+function captured() -> Bool:
+    val seed: UInt[8] = 42
+    val read = () => Some(seed)
+    val alias = read
+    val build = x => choose(x, alias())
+    return build(None)
+function nested() -> Bool:
+    val accept = (v: Option[Option[Int]]) => v == Some(None)
+    val build = x => accept(Some(x))
+    return build(None)
+function typed(f: (Option[Int]) -> Bool effects []) -> Bool:
+    val build = x => f(x)
+    return build(None)
+function passed() -> Bool:
+    return typed(v => v == None)
+function parameter() -> Bool:
+    val test = (x, f: (Option[Int]) -> Bool effects []) => f(x)
+    return test(None, v => v == None)
+function shadowed() -> Bool:
+    val Some = (arg: Option[Bool]) => arg == None
+    val make = x => Some(x)
+    return make(None)
+function relay() -> Bool:
+    val make = x => choose(x, Some(42))
+    val id = y => y
+    return make(id(None))
+function aliased() -> Bool:
+    val make = x => choose(x, Some(42))
+    val copy = make
+    val id = y => y
+    return copy(id(None))
+)LANG");
+    for (const auto& fn:{"answer","captured","relay","aliased"})
+        check(interpret(m,fn).str()=="false",std::string("closure argument inference for ")+fn);
+    for (const auto& fn:{"direct","nested","passed","parameter","shadowed"})
+        check(interpret(m,fn).str()=="true",std::string("closure parameter inference for ")+fn);
+    rejects("E_INFER",[]{compile(R"LANG(function check_value(v: Option[Int]) -> Bool:
+    return true
+function bad() -> Bool:
+    val check_value = 42
+    val build = x => check_value(x)
+    return build(None)
+)LANG");});
+    rejects("E_INFER",[]{compile(R"LANG(function test(v: Option[Int]) -> Bool:
+    return true
+function bad() -> Bool:
+    val make = (x, test) => test(x)
+    return make(None, 42)
+)LANG");});
+    rejects("E_EFFECT",[]{compile(R"LANG(function observed() -> Option[Int]:
+    effects [io]
+    ignore console.write_line("fallback")
+    return Some(42)
+function same_choice[T](value: T, fallback: T) -> Bool:
+    return value == fallback
+function infer_choice() -> Bool:
+    effects []
+    val fallback = () => observed()
+    val make = x => same_choice(x, fallback())
+    return make(None)
+)LANG");});
+    rejects("E_ARGUMENT",[]{compile(R"LANG(function bad() -> Bool:
+    val check_value = (v: Option[Int]) => v == None
+    val build = x => check_value(v = x)
+    return build(None)
+)LANG");});
+}
+
 void sibling_inputs() {
     auto m=compile(R"LANG(function choose[T](value: T, fallback: T) -> Bool:
     return value == fallback
@@ -5274,7 +5353,7 @@ function passed() -> Result[Int, Bool]:
         {"explicit","Option[Option[Bool]].Some(value = Option[Bool].None)"},
         {"choose","Option[Int].Some(value = 42)"}
     }) check(interpret(m,fn).str()==expected,"returned constructor context for "+fn);
-    rejects("E_INFER",[]{compile(R"LANG(function bad() -> Option[Option[Int]]:
+    rejects("E_TYPE",[]{compile(R"LANG(function bad() -> Option[Option[Int]]:
     val Some = (arg: Bool) => Option.Some(Option.Some(42))
     val wrap = x => Some(x)
     return wrap(None)
@@ -6868,7 +6947,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); sibling_inputs(); returned_function_inputs(); checked_constructor_inputs(); returned_constructor_inputs(); returned_collection_inputs(); returned_product_inputs(); returned_parameter_inputs(); variant_lambda_inputs(); constructor_lambda_inputs(); struct_binding_inputs(); tuple_binding_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); local_callee_inputs(); sibling_inputs(); returned_function_inputs(); checked_constructor_inputs(); returned_constructor_inputs(); returned_collection_inputs(); returned_product_inputs(); returned_parameter_inputs(); variant_lambda_inputs(); constructor_lambda_inputs(); struct_binding_inputs(); tuple_binding_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

@@ -10852,6 +10852,17 @@ private:
     };
     std::vector<const Type*> returned_inputs(const Expr& call,const Type* expected,ProjectionTypes& storage,
                                              const ReturnedStep* children=nullptr,const BodyHints* body=nullptr) {
+        // A lexical binding hides a global function or constructor even
+        // while its signature is unknown. Never resolve it by spelling.
+        if (auto local=lambda_index_->lexical_type(call)) {
+            const auto* type=local->callee(call);
+            if (!type || (expected && type->callable_result()!=*expected)) return {};
+            std::vector<const Type*> inputs;
+            inputs.reserve(call.args.size());
+            for (std::size_t i=0;i<call.args.size();++i)
+                inputs.push_back(type->parameter_mode(i)==ParameterMode::Value?&type->elements[i]:nullptr);
+            return inputs;
+        }
         auto found=hint_callee(call,expected);
         if (found==signatures_.end()) return {};
         const auto& raw=found->second;
@@ -11391,6 +11402,36 @@ private:
             if (it==peers.end() || it->second->conflict || !it->second->type) return nullptr;
             return &*it->second->type;
         }
+        // An empty binding means a shadowing declaration without usable
+        // evidence. Only a missing entry permits a global lookup.
+        struct LexicalType {
+            const Type* type{};
+            const Stmt* pending{};
+            const Type* callee(const Expr& call) const {
+                if (!type || !type->is_callable() || type->parameter_count()!=call.args.size() ||
+                    !call.specialization.empty() || !call.owner_specialization.empty()) return nullptr;
+                return type;
+            }
+        };
+        std::map<const Expr*,const Type*> parameter_calls;
+        std::optional<LexicalType> lexical_type(const Expr& value) const {
+            auto local=[&](LocalId id) -> LexicalType {
+                if (resolver.aliases_.contains(id)) return {};
+                return {&resolver.output_.locals[id].type};
+            };
+            if (auto it=parameter_calls.find(&value);it!=parameter_calls.end()) return LexicalType{it->second};
+            if (auto it=outer_locals.find(&value);it!=outer_locals.end()) return local(it->second);
+            auto ref=references.find(&value);
+            if (ref==references.end()) return {};
+            auto* decl=ref->second;
+            if (!decl || (!decl->pattern && decl->name!=value.name) || !declares_in_block(*decl))
+                return LexicalType{};
+            if (auto it=checked.find({decl,value.name});it!=checked.end()) return local(it->second);
+            if (auto* type=binding_hint(*decl,value.name)) return LexicalType{type};
+            if (decl->pattern || decl->kind==StmtKind::Match || decl->expressions.size()!=1) return LexicalType{};
+            if (auto it=prepared.find(decl);it!=prepared.end()) return LexicalType{&it->second.type};
+            return LexicalType{nullptr,decl};
+        }
         // Suspend the parent at the exact argument being queried. The
         // expression depth need not consume the compiler's native stack.
         struct EvidenceFrame {
@@ -11430,18 +11471,11 @@ private:
             }
             if (!frame.signature && !frame.next) {
                 if (value.kind==ExprKind::Name || call.kind==ExprKind::Call) {
-                    if (auto it=outer_locals.find(&call);it!=outer_locals.end())
-                        return use(resolver.output_.locals[it->second].type);
-                    auto ref=references.find(&call);
-                    if (ref!=references.end()) {
-                        auto* decl=ref->second;
-                        if (!decl || (!decl->pattern && decl->name!=call.name) || !declares_in_block(*decl)) return done();
-                        if (auto it=checked.find({decl,call.name});it!=checked.end())
-                            return use(resolver.output_.locals[it->second].type);
-                        if (auto* type=binding_hint(*decl,call.name)) return use(*type);
-                        if (decl->pattern || decl->kind==StmtKind::Match || decl->expressions.size()!=1) return done();
+                    if (auto local=lexical_type(call)) {
+                        if (local->type) return use(*local->type);
+                        auto* decl=local->pending;
+                        if (!decl) return done();
                         if (decl->expressions.front().kind==ExprKind::Lambda) {
-                            if (auto it=prepared.find(decl);it!=prepared.end()) return use(it->second.type);
                             if (waiting && (call.kind==ExprKind::Name ||
                                 decl->expressions.front().lambda_parameters.size()==call.args.size()))
                                 waiting->push_back(decl);
@@ -11722,7 +11756,18 @@ private:
                                        resolver.signatures_.contains(constant_key(root));
                             };
                             if (call.kind==ExprKind::MemberCall) return module_constructor(call,shadowed);
-                            return shadowed(call.name.substr(0,call.name.find('.')))?nullptr:&call;
+                            if (auto param=names.find(call.name);param!=names.end()) {
+                                const auto& type=origin.lambda->lambda_parameters[param->second].annotation;
+                                if (!type) return nullptr;
+                                parameter_calls.emplace(&call,&*type);
+                                return &call;
+                            }
+                            if (shadowed(call.name.substr(0,call.name.find('.')))) {
+                                if (call.name.find('.')!=std::string::npos) return nullptr;
+                                reference(call);
+                                if (!references.contains(&call) && !outer_locals.contains(&call)) return nullptr;
+                            }
+                            return &call;
                         },[&](const Expr& value){reference(value);});
                     } else if (stmt.kind==StmtKind::Val && !stmt.annotation && stmt.expressions.size()==1 &&
                              stmt.expressions.front().kind==ExprKind::Name)
@@ -12049,8 +12094,15 @@ private:
         auto project=[&](const HintNode& node,std::size_t slot,bool callback) -> const Type* {
             if (!node.expression) return nullptr;
             const auto& value=*node.expression;
-            if (!callback && node.returns(slot))
+            if (!callback && node.returns(slot)) {
+                // A checked closure can know more than the path through
+                // its body, e.g. when another argument fixed the width.
+                if (auto local=lambda_index_->lexical_type(value))
+                    if (auto* type=local->callee(value);type && slot<type->parameter_count() &&
+                        type->parameter_mode(slot)==ParameterMode::Value)
+                        return &type->elements[slot];
                 return node.returned->project(*this,slot,node.expected?node.expected:context,storage);
+            }
             if (value.kind==ExprKind::Call) {
                 owner=generic_call_hint(node,site.depth,slot,hints,0,context,callback);
                 return owner && (callback || !symbolic(*owner))?&*owner:nullptr;

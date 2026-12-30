@@ -31,6 +31,27 @@ endforeach()
 run(0 "" "^$" "${CLI}" build "${tmp}/sibling.lsyn" "${tmp}/sibling")
 run(0 "fallback\n" "^$" "${tmp}/sibling")
 
+# Inferring the return type of a closure must not execute it.
+file(WRITE "${tmp}/local_callee.lsyn" [=[
+function observed() -> Option[Int]:
+    effects [io]
+    ignore console.write_line("fallback")
+    return Some(42)
+function same_choice[T](value: T, fallback: T) -> Bool:
+    return value == fallback
+function infer_choice() -> Bool:
+    effects [io]
+    val fallback = () => observed()
+    val make = x => same_choice(x, fallback())
+    return make(None)
+assert infer_choice() == false
+]=])
+foreach(mode start start-jit)
+    run(0 "fallback\n" "^$" "${CLI}" "${mode}" "${tmp}/local_callee.lsyn")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${tmp}/local_callee.lsyn" "${tmp}/local_callee")
+run(0 "fallback\n" "^$" "${tmp}/local_callee")
+
 # The later typed argument fixes the width before the earlier literal defaults.
 file(WRITE "${tmp}/sibling_range.lsyn" [=[
 function same[T](a: T, b: T, c: T) -> Bool:

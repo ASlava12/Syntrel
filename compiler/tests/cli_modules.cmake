@@ -225,6 +225,11 @@ function inferred_sibling() -> Bool:
     val build = x => numbers.choose(fallback = numbers.wrap(42), value = x)
     return build(None)
 assert inferred_sibling() == false
+function inferred_closure() -> Bool:
+    val fallback = () => numbers.wrap(42)
+    val build = x => numbers.choose(x, fallback())
+    return build(None)
+assert inferred_closure() == false
 function inferred_wrap() -> Option[Option[Int]]:
     val build = x => numbers.wrap(x)
     return build(None)
