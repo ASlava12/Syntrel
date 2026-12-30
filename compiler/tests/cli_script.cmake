@@ -130,6 +130,13 @@ function positives(flag: Bool) -> List[Int]:
     return items
 assert positives(true) == []
 assert positives(false) == [42]
+val positive_item = x => x > 0
+val rows = [list.filter([], positive_item), [42]]
+assert rows == [[], [42]]
+val negative_item = x => x < 0
+val fixed_rows = Array([42], list.filter([], negative_item))
+assert fixed_rows[0] == [42]
+assert fixed_rows[1] == []
 function keep_function[T](f: (T) -> T effects []) -> (T) -> T effects []:
     return f
 function next_value() -> (Int) -> Int effects []:

@@ -10761,7 +10761,9 @@ private:
     // the resolver's (earlier) environment.
     struct HintNode {
         const Expr* expression{};
-        const HintNode* parent{};
+        HintNode* parent{};
+        bool contains_callback{};
+        const Type* peer_item{};
         std::size_t parent_slot{},callee_depth{};
         const Type* expected{};
         struct Argument {
@@ -10805,6 +10807,8 @@ private:
         // Nested producers need the same lexical snapshot as the consumer.
         // Map nodes keep passing-site pointers stable while indexing the block.
         std::map<const Expr*,HintNode> producers;
+        std::vector<HintNode*> sites;
+        std::deque<Type> peer_items;
         std::map<std::string_view,std::vector<Binding>> bindings;
         std::vector<std::string_view> path;
         std::vector<std::pair<const Expr*,const Expr*>> pending;
@@ -10896,8 +10900,10 @@ private:
                 auto local=arg->kind==ExprKind::Name?lookup(arg->name):Binding{};
                 auto* decl=local.declaration;
                 if (decl && target.depth<local.depth) {
-                    if (auto entry=calls.find(decl);entry!=calls.end())
+                    if (auto entry=calls.find(decl);entry!=calls.end()) {
                         entry->second.passed.push_back({&source,i,local.depth});
+                        sites.push_back(&source);
+                    }
                 }
                 if (literal) continue;
                 auto* type=decl && !local.capture && decl->annotation?&*decl->annotation:nullptr;
@@ -10942,6 +10948,7 @@ private:
                     entry->second.direct.push_back({i,arg,later.declaration,later.capture});
                 }
             }
+            if (!sites.empty()) collection_peers();
         }
         // A peer can fill a hole, but cannot override explicit context or
         // a type supplied by the callback's own arguments.
@@ -11013,6 +11020,36 @@ private:
             if (value.kind==ExprKind::Tuple) return Type::tuple(std::move(fields));
             if (value.labels.size()!=fields.size()) return {};
             return Type::record(value.labels,std::move(fields));
+        }
+        void collection_peers() {
+            // Pipe edges are complete only after visiting the whole expression.
+            // Mark shared paths once, even if every element uses a callback.
+            std::vector<HintNode*> sequences;
+            for (auto* site:sites) {
+                for (auto* node=site;node && !node->contains_callback;node=node->parent) {
+                    node->contains_callback=true;
+                    const auto& value=*node->expression;
+                    if ((value.kind==ExprKind::List || value.kind==ExprKind::Array) &&
+                        !value.target && value.args.size()>1) sequences.push_back(node);
+                }
+            }
+            sites.clear();
+            for (auto* node:sequences) {
+                Peers items;
+                for (const auto& item:node->expression->args) {
+                    // A subtree awaiting a callback input cannot also be its
+                    // independent source. This keeps nested scans disjoint.
+                    const auto& child=hint_stage(item);
+                    if (aggregate(child.kind) && !child.target) {
+                        auto found=producers.find(&child);
+                        if (found!=producers.end() && found->second.contains_callback) continue;
+                    }
+                    if (auto type=evidence(item)) items.add(std::move(*type));
+                    if (items.conflict) break;
+                }
+                if (!items.conflict && items.type)
+                    node->peer_item=&peer_items.emplace_back(std::move(*items.type));
+            }
         }
         struct Context {
             const Type* type{};
@@ -11361,7 +11398,12 @@ private:
         const auto* root=path.empty()?site.source:path.back()->parent;
         const Type* context=peer?lambda_index_->peer(root->expression):
             root->expected?nullptr:assignment_hint(root->expression,site.depth,hints);
-        if (peer && !context) return {};
+        if (peer && !context) {
+            // Without a match result, start at the outermost collection
+            // that has an independent element type.
+            while (!path.empty() && !path.back()->parent->peer_item) path.pop_back();
+            if (path.empty() && !site.source->peer_item) return {};
+        }
         auto project=[&](const HintNode& node,std::size_t slot,bool callback) -> const Type* {
             if (!node.expression) return nullptr;
             const auto& value=*node.expression;
@@ -11370,7 +11412,7 @@ private:
                 return owner && (callback || !symbolic(*owner))?&*owner:nullptr;
             }
             const auto* type=node.expected?node.expected:context;
-            if (!type) return nullptr;
+            if (!type) return peer?node.peer_item:nullptr;
             if (value.kind==ExprKind::List && type->is_list()) return &type->elements.front();
             if (value.kind==ExprKind::Array && type->is_array() && value.args.size()==type->extent)
                 return &type->elements.front();
@@ -11454,7 +11496,7 @@ private:
             if (auto target=callback_hint(site,sources))
                 apply(*target);
         }
-        if (missing && !lambda_index_->peers.empty()) {
+        if (missing && (!lambda_index_->peers.empty() || !lambda_index_->peer_items.empty())) {
             for (const auto& use:uses.contextual) {
                 if (auto* type=lambda_index_->peer(use.root)) apply(*type);
                 if (!missing) break;
