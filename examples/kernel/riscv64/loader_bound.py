@@ -81,7 +81,7 @@ def loader_visits(functions):
     loops = {
         "free_ranges::[Array[Unit, 80]]": {
             b"while true:": records + 1,
-            b"while i < end:": records * 2,
+            b"while i < end:": None,
             b"while bits != 0:": None,
             b"and left < right:": None,
         },
@@ -111,7 +111,14 @@ def loader_visits(functions):
             if count is None:
                 if header not in local:
                     raise ValueError(f"Missing per-entry bound for {name} {marker!r}")
-                count = entries[marker] * local[header]
+                if marker == b"while i < end:":
+                    # Ordered mode is invariant. On a break, both cursors
+                    # carry over without widening, so all restarts share
+                    # one interval. Charge one initial test per restart and
+                    # a single scan's backedges across the whole traversal.
+                    count = records + local[header] - 1
+                else:
+                    count = entries[marker] * local[header]
             visits[name][header] = count
     return visits
 

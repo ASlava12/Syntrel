@@ -2,6 +2,8 @@
 #include "array_bounds.hpp"
 #include "lang/numeric.hpp"
 #include <algorithm>
+#include <set>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -16,6 +18,7 @@ inline LoopVisits loop_visits(const Function& f) {
     using U=std::uint64_t;
     struct Input { BlockId from; Reg value; };
     std::unordered_map<Reg,std::vector<Input>> inputs;
+    std::unordered_map<Reg,BlockId> parameter_block;
     std::unordered_map<Reg,const Instruction*> defs;
     std::vector<std::vector<BlockId>> predecessors(f.blocks.size());
     std::vector<BlockId> order;
@@ -26,6 +29,7 @@ inline LoopVisits loop_visits(const Function& f) {
         auto& [id,next]=stack.back();
         const auto& b=f.blocks[id];
         if (next==b.exit.edges.size()) {
+            for (const auto& p:b.parameters) parameter_block.emplace(p.id,id);
             for (const auto& inst:b.instructions) defs.emplace(inst.result.id,&inst);
             order.push_back(id);
             stack.pop_back();
@@ -148,6 +152,14 @@ inline LoopVisits loop_visits(const Function& f) {
     LoopVisits result;
     std::vector<std::optional<BlockId>> owner(f.blocks.size());
     using Origins=std::unordered_map<Reg,Reg>;
+    // Number of successful comparisons plus room for the final test.
+    // Avoid forming hi+1 or subtracting a reversed range.
+    auto trip_count=[](U lo,U hi,U step,bool inclusive)->std::optional<U> {
+        if (lo>hi || (lo==hi && !inclusive)) return 0;
+        const U extra=(hi-lo-(inclusive?0:1))/step;
+        if (extra>UINT64_MAX-2) return {};
+        return extra+1;
+    };
     auto analyze=[&](BlockId h,const Loop* outer,const Instruction& test,
                      const Origins& origins,bool shifting)->std::optional<Loop> {
         const auto& header=f.blocks[h];
@@ -241,13 +253,13 @@ inline LoopVisits loop_visits(const Function& f) {
         // value reached by the outer counter, even with unequal advances.
         const U stop=dependent?(up==outer->up?outer->last:outer->start):(*limit^sign);
         const U lo=up?*start:stop,hi=up?stop:*start;
-        U trips=0,last=*start;
-        if (lo<hi || (lo==hi && inclusive)) {
-            const U extra=(hi-lo-(inclusive?0:1)) / *step;
-            if (extra>UINT64_MAX-2) return {};
-            trips=extra+1;
+        const auto bound=trip_count(lo,hi,*step,inclusive);
+        if (!bound) return {};
+        const U trips=*bound;
+        U last=*start;
+        if (trips) {
             if (uniform) {
-                const U distance=extra * *step; // at most hi-lo
+                const U distance=(trips-1) * *step; // at most hi-lo
                 last=up?*start+distance:*start-distance;
             } else if (inclusive) last=stop;
             else last=up?stop-1:stop+1;
@@ -270,6 +282,119 @@ inline LoopVisits loop_visits(const Function& f) {
         if (groups && count>(UINT64_MAX-starts)/groups) return {};
         const U bodies=count*groups;
         return Loop{counter,*start,*step,last,trips,starts,bodies,up,uniform,!shifting};
+    };
+    // Upper endpoint of an unsigned range. Follow forwarding and checked
+    // decreases to every seed, including paths around an enclosing loop.
+    auto endpoint=[&](Reg value)->std::optional<U> {
+        std::unordered_set<Reg> visited;
+        std::vector<Reg> work{value};
+        std::optional<U> high;
+        while (!work.empty()) {
+            const auto r=work.back();
+            work.pop_back();
+            if (!visited.insert(r).second) continue;
+            if (auto c=literal(r)) high=std::max(high.value_or(0),*c);
+            else if (auto it=inputs.find(r);it!=inputs.end()) {
+                for (auto arg:it->second) work.push_back(arg.value);
+            } else if (auto it=defs.find(r);it!=defs.end()) {
+                const auto& inst=*it->second;
+                if (inst.op==Op::Sub) work.push_back(inst.operands[0]);
+                else if (inst.op==Op::Add && array_bounds::u64(inst.result.type)) {
+                    const auto delta=literal(inst.operands[1]);
+                    if (!bounds) proven_array_indices(f,&bounds.emplace());
+                    auto base=bounds->find(inst.operands[0]);
+                    if (!delta || base==bounds->end() || *delta>UINT64_MAX-base->second) return {};
+                    high=std::max(high.value_or(0),base->second+*delta);
+                } else return {};
+            } else return {};
+        }
+        return high;
+    };
+    auto shrinking=[&](BlockId h,const Loop* outer,const Instruction& test,
+                       const Origins& origins)->std::optional<Loop> {
+        if (!is_ordering(test.op) || test.literal) return {};
+        auto a=test.operands[0],b=test.operands[1];
+        if (test.op==Op::Greater || test.op==Op::GreaterEqual) std::swap(a,b);
+        if (origins.contains(a)) a=origins.at(a);
+        if (origins.contains(b)) b=origins.at(b);
+        auto at=[&](Reg r,BlockId block) {
+            return parameter_block.contains(r) && parameter_block.at(r)==block;
+        };
+        if (a==b || !at(a,h) || !at(b,h)) return {};
+        const auto& params=f.blocks[h].parameters;
+        const auto& t=std::find_if(params.begin(),params.end(),[&](const Binding& p){return p.id==a;})->type;
+        if (!t.is_integer() || t.bits>64 || t.overflow!=OverflowPolicy::Checked) return {};
+        const U sign=t.is_signed()?U{1}<<((t.is_big_integer()?64:t.bits)-1):0;
+
+        // Walk the two SSA arguments together. Input vectors are populated
+        // in edge order, so even parallel edges keep their original pairs.
+        std::set<std::tuple<U,Reg,Reg>> work;
+        std::set<std::pair<Reg,Reg>> visited;
+        std::optional<U> low,high,step;
+        const auto& left=inputs.at(a);
+        const auto& right=inputs.at(b);
+        for (std::size_t i=0;i<left.size();++i) {
+            if (owner[left[i].from]==h) work.emplace(0,left[i].value,right[i].value);
+            else {
+                if (low) return {};
+                low=literal(left[i].value);
+                high=literal(right[i].value);
+                if (!sign) {
+                    if (!low) low=0;
+                    if (!high) high=endpoint(right[i].value);
+                }
+                if (!low || !high) return {};
+                *low^=sign;
+                *high^=sign;
+            }
+        }
+        if (!low) return {};
+        // Nonnegative advances allow a shortest-path traversal. Still
+        // inspect every reachable pair for resets and unsupported updates.
+        while (!work.empty()) {
+            auto [distance,l,r]=*work.begin();
+            work.erase(work.begin());
+            if (!visited.emplace(l,r).second) continue;
+            if (l==a && r==b) {
+                if (!distance) return {};
+                step=distance;
+                continue;
+            }
+            if (defs.contains(l) || defs.contains(r)) {
+                const bool advance=defs.contains(l);
+                const auto& inst=*defs.at(advance?l:r);
+                if (inst.op!=(advance?Op::Add:Op::Sub)) return {};
+                const auto& args=inst.operands;
+                const auto side=!inst.literal && advance && literal(args[0])?0:1;
+                const auto amount=inst.literal?bits(*inst.literal):literal(args[side]);
+                if (!amount || (*amount&sign)) return {};
+                const auto next=distance+std::min(*amount,UINT64_MAX-distance);
+                work.emplace(next,advance?args[1-side]:l,advance?r:args[1-side]);
+                continue;
+            }
+            if (!parameter_block.contains(l) || !at(r,parameter_block.at(l)) || at(l,h)) return {};
+            const auto& xs=inputs.at(l);
+            const auto& ys=inputs.at(r);
+            for (std::size_t i=0;i<xs.size();++i) {
+                if (owner[xs[i].from]!=h) return {};
+                work.emplace(distance,xs[i].value,ys[i].value);
+            }
+        }
+        if (!step) return {};
+        const bool inclusive=test.op==Op::LessEqual || test.op==Op::GreaterEqual;
+        const auto bound=trip_count(*low,*high,*step,inclusive);
+        if (!bound) return {};
+        const U trips=*bound;
+        const U starts=outer?outer->bodies:1;
+        if (starts>UINT64_MAX/(trips+1)) return {};
+        // Neither endpoint alone is an induction variable for nested loops.
+        return Loop{a,*low,*step,*high,trips,starts,starts*trips,true,false,false};
+    };
+    auto infer=[&](BlockId h,const Loop* outer,const Instruction& test,const Origins& origins) {
+        auto loop=analyze(h,outer,test,origins,false);
+        if (!loop) loop=analyze(h,outer,test,origins,true);
+        if (!loop) loop=shrinking(h,outer,test,origins);
+        return loop;
     };
     // Short-circuit operands rejoin through Boolean block parameters.
     // Prove that assuming a comparison false excludes *every* path to
@@ -341,8 +466,7 @@ inline LoopVisits loop_visits(const Function& f) {
             const auto& block=f.blocks[id];
             for (const auto& inst:block.instructions) {
                 if (!is_ordering(inst.op) && inst.op!=Op::NotEqual) continue;
-                auto loop=analyze(h,outer,inst,origins,false);
-                if (!loop) loop=analyze(h,outer,inst,origins,true);
+                auto loop=infer(h,outer,inst,origins);
                 if (loop && required(inst.result.id)) return loop;
             }
             if (block.exit.edges.empty()) break;
@@ -374,11 +498,7 @@ inline LoopVisits loop_visits(const Function& f) {
         const Loop* outer=parent[h] && loops.contains(*parent[h])?&loops.at(*parent[h]):nullptr;
         std::optional<Loop> loop;
         if (owner[exit.edges[1].target]==h) loop=compound(h,outer,component);
-        else if (defs.contains(*exit.value)) {
-            const auto& test=*defs.at(*exit.value);
-            loop=analyze(h,outer,test,{},false);
-            if (!loop) loop=analyze(h,outer,test,{},true);
-        }
+        else if (defs.contains(*exit.value)) loop=infer(h,outer,*defs.at(*exit.value),{});
         if (loop) {
             const U visits=loop->starts+loop->bodies;
             if (parent[h] && !outer) result.per_entry[h]=visits;

@@ -564,4 +564,138 @@ function unknown(flag: Bool, n: Int) -> Int:
         assert list(functions[0][2].values()) == total, functions
         assert list(functions[0][3].values()) == local, functions
 
+    # Correlated updates: the two smallest independent advances can both
+    # be zero, even though no real path leaves both endpoints unchanged.
+    profiles = [((1, 0), (0, 1)), ((0, 3), (2, 0)), ((2, 1), (1, 3)), ((4, 0), (1, 2))]
+
+    def move(left, right):
+        return "\n".join(line for line in (f"            lo += {left}" if left else "",
+                                           f"            hi -= {right}" if right else "") if line)
+
+    for ty, start in [("Int", -5), ("Int[8]", -5), ("UInt[64]", 20)]:
+        definitions, calls, expected = [], [], {}
+        for gap, inclusive, reverse, paths in product((-1, 0, 1, 6, 11), (False, True), (False, True), profiles):
+            name = f"interval{len(expected)}"
+            op = (">" if reverse else "<") + ("=" if inclusive else "")
+            guard = f"hi {op} lo" if reverse else f"lo {op} hi"
+            definitions.append(f"""function {name}(flag: Bool) -> Int:
+    var lo: {ty} = {start}
+    var hi: {ty} = {start + gap}
+    var count = 0
+    while {guard}:
+        if flag:
+{move(*paths[0])}
+        else:
+{move(*paths[1])}
+        count += 1
+    return count
+""")
+            counts = []
+            for flag, (left, right) in zip(("true", "false"), paths):
+                lo, hi, count = start, start + gap, 0
+                while lo < hi or (inclusive and lo == hi):
+                    lo += left
+                    hi -= right
+                    count += 1
+                counts.append(count)
+                calls.append(f"    assert {name}({flag}) == {count}")
+            expected[name] = [max(counts) + 1]
+        verify_batch(definitions, calls, expected)
+
+    path.write_text("""function scan(back: Bool, enabled: Bool) -> Int:
+    var lo = 0
+    var hi = 10
+    while enabled and lo < hi:
+        if back:
+            hi -= 2
+        else:
+            lo += 2
+    return hi - lo
+
+function nested_interval(back: Bool) -> Int:
+    var i = 0
+    while i < 3:
+        var lo = 0
+        var hi = 10
+        while lo < hi:
+            if back:
+                hi -= 2
+            else:
+                lo += 2
+        i += 1
+    return i
+""")
+    assert list(graph("scan")[0][2].values()) == [6]
+    assert list(graph("nested_interval")[0][2].values()) == [4, 18]
+
+    for ty, guard, update in [
+        ("Int", "lo < hi", "continue"),
+        ("Int", "lo < hi", "hi += 1"),
+        ("Int", "lo < hi", "lo = 0"),
+        ("Int", "lo < hi", "lo += -1"),
+        ("Int", "lo < hi", "hi = lo"),
+        ("Int", "lo != hi", "lo += 2"),
+        ("Int", "lo < hi or flag", "lo += 2"),
+        ("Wrapping[UInt[8]]", "lo < hi", "lo += 2"),
+    ]:
+        path.write_text(f"""function rejected(flag: Bool) -> Int:
+    var lo: {ty} = 0
+    var hi: {ty} = 9
+    while {guard}:
+        if flag:
+            {update}
+        else:
+            hi -= 2
+    return 0
+""")
+        functions = graph("rejected")
+        assert not functions[0][2] and not functions[0][3], (ty, guard, update, functions)
+
+    # The highest seed can arrive on a later predecessor. Combined
+    # advances larger than UInt[64] must not wrap during the analysis.
+    path.write_text("""function joins(n: UInt[64], back: Bool, flag: Bool) -> UInt[64]:
+    var i: UInt[64] = 0
+    var first: UInt[64] = 0
+    var end: UInt[64] = 0
+    while i < 80:
+        if i >= n:
+            first = i
+        end = i + 2
+        i += 2
+    if flag:
+        end = 100
+    i = first
+    var count: UInt[64] = 0
+    while i < end:
+        if back:
+            end -= 2
+        else:
+            i += 2
+        count += 1
+    return count
+
+function check(back: Bool) -> UInt[64]:
+    var lo: UInt[64] = 0
+    var hi: UInt[64] = 18446744073709551615
+    while lo < hi:
+        if back:
+            lo += 18446744073709551615
+            hi -= 18446744073709551615
+        else:
+            hi -= 18446744073709551615
+    return hi
+""")
+    for name, visits, args, value in [
+        ("joins", [41, 51], ["80", "true", "true"], 50),
+        ("joins", [41, 51], ["80", "false", "false"], 40),
+        ("check", [2], ["true"], 0),
+    ]:
+        functions = graph(name)
+        assert list(functions[0][2].values()) == visits, functions
+        budget = costs(functions, {})[0][0]
+        for mode in ("run", "jit"):
+            output = subprocess.check_output([cli, mode, "--steps", str(budget), path,
+                                              name, *args], timeout=10)
+            assert int(output) == value, output
+
 check(cli)
