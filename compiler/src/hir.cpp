@@ -10913,6 +10913,10 @@ private:
                 source.args.push_back({arg,local.depth,init,init==arg?source_depth(*arg):local.source_depth,type});
             }
         }
+        // A later initializer must use its own bindings even if a use
+        // occurs in another arm or after the callee has been shadowed.
+        std::map<const Expr*,const Stmt*> references;
+        std::map<const Stmt*,std::optional<Type>> initializers;
         void expression(const Expr& root) {
             pending.emplace_back(&root,nullptr);
             while (!pending.empty()) {
@@ -10925,6 +10929,10 @@ private:
                 }
                 for (auto it=e->args.rbegin();it!=e->args.rend();++it)
                     pending.emplace_back(&*it,e->kind==ExprKind::Propagate?pipe:nullptr);
+                if (e->kind==ExprKind::Name || e->kind==ExprKind::Call) {
+                    auto local=lookup(std::string_view(e->name).substr(0,e->name.find('.')));
+                    if (local.depth) references.emplace(e,local.capture?nullptr:local.declaration);
+                }
                 if (e->kind==ExprKind::Call || aggregate(e->kind)) callbacks(*e,pipe);
                 if (e->kind!=ExprKind::Call) continue;
                 auto callee=lookup(e->name);
@@ -10970,82 +10978,131 @@ private:
             if (it==peers.end() || it->second->conflict || !it->second->type) return nullptr;
             return &*it->second->type;
         }
-        // Only independent evidence. Never resolve a callback body, execute
-        // a guard or ask another arm for its own inferred type.
-        std::optional<Type> evidence(const Expr& value,std::size_t depth=0,bool closed=false) const {
-            if (depth>=resolver.limits_.nesting || (closed && (value.kind==ExprKind::Name || value.kind==ExprKind::Call))) return {};
-            if (value.kind==ExprKind::Name) {
-                auto binding=lookup(value.name);
-                if (binding.depth) {
-                    auto* decl=binding.declaration;
-                    if (!decl || binding.capture || (decl->kind!=StmtKind::Val && decl->kind!=StmtKind::Var))
-                        return {};
-                    if (decl->annotation) return *decl->annotation;
-                    // A later initializer can be read structurally, but its
-                    // names belong to the declaration's own lexical scope.
-                    if (decl->expressions.size()==1)
-                        return evidence(decl->expressions.front(),depth+1,true);
-                    return {};
-                }
+        // Suspend the parent at the exact argument being queried. The
+        // expression depth need not consume the compiler's native stack.
+        struct EvidenceFrame {
+            const Expr& value;
+            std::optional<Type>* cache{};
+            const Signature* signature{};
+            std::string name;
+            std::vector<std::size_t> positions;
+            std::vector<InferenceSlot> slots;
+            const Type* pattern{};
+            std::size_t next{},nodes{};
+            bool defaults{};
+            std::vector<Type> fields;
+            explicit EvidenceFrame(const Expr& expr):value(expr) {}
+        };
+        const Expr* advance(EvidenceFrame& frame,std::optional<Type>& result) {
+            const auto& value=frame.value;
+            auto done=[&](std::optional<Type> type={}) -> const Expr* {
+                result=std::move(type);
+                return nullptr;
+            };
+            if (frame.cache) {
+                *frame.cache=result;
+                return nullptr;
             }
-            if (auto* type=resolver.lambda_local_type(value)) return *type;
-            if (integer_expression_shape(value)) return Type::big_integer();
-            if (float_literal_shape(value)) return Type::floating(64);
             const auto& call=hint_stage(value);
-            if (!closed && call.kind==ExprKind::Call) {
-                auto root=call.name.substr(0,call.name.find('.'));
-                if (lookup(root).depth || resolver.bindings_.contains(root) || !call.owner_specialization.empty()) return {};
-                auto name=resolver.visible_callee(call);
-                auto it=resolver.signatures_.find(name);
-                if (it==resolver.signatures_.end()) return {};
-                const auto& sig=it->second;
-                if (sig.receiver || sig.variant || sig.constant) return {};
-                resolver.consult(name,sig,!call.labels.empty());
-                if (!symbolic(sig.result)) return sig.result;
-                if (sig.owner_parameters || sig.constructor || pending_result(sig.result)) return {};
-                std::vector<std::size_t> positions;
-                if (!resolver.hint_positions(call,sig,positions)) return {};
-                std::vector<InferenceSlot> slots(sig.type_parameters.size());
-                resolver.bind_type_prefix(call,sig,slots);
-                // No expected result here. Only the producer's own arguments
-                // can bind its slots. Numeric literals follow typed inputs.
-                for (bool defaults:{false,true}) {
-                    for (std::size_t i=0;i<call.args.size();++i) {
-                        const auto& pattern=sig.parameters[positions.empty()?i:positions[i]];
-                        if (!symbolic(pattern)) continue;
-                        const auto& arg=hint_argument(value,i);
-                        if (defaults!=(integer_expression_shape(arg) || float_literal_shape(arg) ||
-                            (aggregate(arg.kind) && numeric_context(arg)))) continue;
-                        std::size_t nodes=0;
-                        if (!symbolic(substitute(pattern,slots,1,nodes,call.span))) continue;
-                        auto actual=evidence(arg,depth+1);
-                        if (actual && !symbolic(*actual) && !infer_type(pattern,*actual,slots)) return {};
+            if (!frame.signature && !frame.next) {
+                if (value.kind==ExprKind::Name) {
+                    auto ref=references.find(&value);
+                    if (ref!=references.end()) {
+                        auto* decl=ref->second;
+                        if (!decl || (decl->kind!=StmtKind::Val && decl->kind!=StmtKind::Var)) return done();
+                        if (decl->annotation) return done(*decl->annotation);
+                        if (decl->expressions.size()!=1) return done();
+                        // The empty entry also breaks any cyclic dependency.
+                        auto [it,inserted]=initializers.try_emplace(decl);
+                        if (!inserted) return done(it->second);
+                        frame.cache=&it->second;
+                        return &decl->expressions.front();
                     }
                 }
-                auto result=resolver.finish_hint(call,sig,name,sig.result,slots,false);
-                if (symbolic(result) || pending_result(result)) return {};
-                return result;
+                if (auto* type=resolver.lambda_local_type(value)) return done(*type);
+                if (integer_expression_shape(value)) return done(Type::big_integer());
+                if (float_literal_shape(value)) return done(Type::floating(64));
+                if (call.kind==ExprKind::Call) {
+                    auto root=call.name.substr(0,call.name.find('.'));
+                    if (references.contains(&call) || resolver.bindings_.contains(root) ||
+                        !call.owner_specialization.empty()) return done();
+                    frame.name=resolver.visible_callee(call);
+                    auto it=resolver.signatures_.find(frame.name);
+                    if (it==resolver.signatures_.end()) return done();
+                    const auto& sig=it->second;
+                    if (sig.receiver || sig.variant || sig.constant) return done();
+                    resolver.consult(frame.name,sig,!call.labels.empty());
+                    if (!symbolic(sig.result)) return done(sig.result);
+                    if (sig.owner_parameters || sig.constructor || pending_result(sig.result)) return done();
+                    if (!resolver.hint_positions(call,sig,frame.positions)) return done();
+                    frame.signature=&sig;
+                    frame.slots.resize(sig.type_parameters.size());
+                    resolver.bind_type_prefix(call,sig,frame.slots);
+                } else {
+                    if (!aggregate(value.kind)) return done();
+                    if (value.target) return done(*value.target);
+                }
             }
-            if (!aggregate(value.kind)) return {};
-            if (value.target) return *value.target;
-            if (value.kind==ExprKind::List || value.kind==ExprKind::Array) {
-                if (value.args.empty() || value.args.size()>UINT32_MAX) return {};
-                auto item=evidence(value.args.front(),depth+1,closed);
-                if (!item) return {};
-                for (std::size_t i=1;i<value.args.size();++i)
-                    if (evidence(value.args[i],depth+1,closed)!=item) return {};
-                return value.kind==ExprKind::List?Type::list(std::move(*item)):
-                    Type::array(std::move(*item),static_cast<std::uint32_t>(value.args.size()));
+            if (frame.signature) {
+                const auto& sig=*frame.signature;
+                if (frame.pattern && result && !symbolic(*result) &&
+                    !infer_type(*frame.pattern,*result,frame.slots)) return done();
+                // Only the producer's own arguments can bind its slots.
+                // Numeric literals follow typed inputs.
+                for (;;) {
+                    while (frame.next<call.args.size()) {
+                        auto i=frame.next++;
+                        const auto& pattern=sig.parameters[frame.positions.empty()?i:frame.positions[i]];
+                        if (!symbolic(pattern)) continue;
+                        const auto& arg=hint_argument(value,i);
+                        if (frame.defaults!=(integer_expression_shape(arg) || float_literal_shape(arg) ||
+                            (aggregate(arg.kind) && numeric_context(arg)))) continue;
+                        std::size_t nodes=0;
+                        if (!symbolic(substitute(pattern,frame.slots,1,nodes,call.span))) continue;
+                        frame.pattern=&pattern;
+                        return &arg;
+                    }
+                    if (frame.defaults) break;
+                    frame.defaults=true;
+                    frame.next=0;
+                }
+                auto hint=resolver.finish_hint(call,sig,frame.name,sig.result,frame.slots,false);
+                if (symbolic(hint) || pending_result(hint)) return done();
+                return done(std::move(hint));
             }
-            std::vector<Type> fields;
-            for (const auto& arg:value.args) {
-                auto field=evidence(arg,depth+1,closed);
-                if (!field) return {};
-                fields.push_back(std::move(*field));
+            const bool sequence=value.kind==ExprKind::List || value.kind==ExprKind::Array;
+            if (frame.next) {
+                if (!result) return done();
+                if (sequence && !frame.fields.empty()) {
+                    if (frame.fields.front()!=*result) return done();
+                } else {
+                    measure_type(*result,2,frame.nodes,value.span);
+                    check_substitution_size(frame.nodes,value.span);
+                    frame.fields.push_back(std::move(*result));
+                }
             }
-            if (value.kind==ExprKind::Tuple) return Type::tuple(std::move(fields));
-            if (value.labels.size()!=fields.size()) return {};
-            return Type::record(value.labels,std::move(fields));
+            if (frame.next<value.args.size()) return &value.args[frame.next++];
+            if (sequence) {
+                if (frame.fields.empty() || value.args.size()>UINT32_MAX) return done();
+                auto& item=frame.fields.front();
+                return done(value.kind==ExprKind::List?Type::list(std::move(item)):
+                    Type::array(std::move(item),static_cast<std::uint32_t>(value.args.size())));
+            }
+            if (value.kind==ExprKind::Tuple) return done(Type::tuple(std::move(frame.fields)));
+            if (value.labels.size()!=frame.fields.size()) return done();
+            return done(Type::record(value.labels,std::move(frame.fields)));
+        }
+        std::optional<Type> evidence(const Expr& value) {
+            std::vector<EvidenceFrame> stack;
+            stack.emplace_back(value);
+            std::optional<Type> result;
+            while (!stack.empty()) {
+                if (auto* child=advance(stack.back(),result)) {
+                    result.reset();
+                    stack.emplace_back(*child);
+                } else stack.pop_back();
+            }
+            return result;
         }
         void collection_peers() {
             // Pipe edges are complete only after visiting the whole expression.

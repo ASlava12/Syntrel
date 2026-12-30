@@ -153,6 +153,10 @@ val keep_item = x => x > 0
 val wrapped_rows = Array(list.filter([], keep_item), wrap_item(42))
 assert wrapped_rows[0] == []
 assert wrapped_rows[1] == [42]
+val include = x => x > 0
+val fallback_items = wrap_item(42)
+val more_items = [list.filter([], include), fallback_items]
+assert more_items == [[], [42]]
 function keep_function[T](f: (T) -> T effects []) -> (T) -> T effects []:
     return f
 function next_value() -> (Int) -> Int effects []:
@@ -174,6 +178,10 @@ string(REPEAT "identity(" 300 opens)
 string(REPEAT ")" 300 closes)
 file(WRITE "${src}" "from std import list\nfunction identity[T](value: T) -> T:\n    return value\nfunction positives() -> List[Int]:\n    val positive = x => x > 0\n    return ${opens}list.filter([], positive)${closes}\n")
 run(0 "[]\n" "^$" "${CLI}" run "${src}" positives)
+
+# Infer from a deeply nested sibling initializer.
+file(APPEND "${src}" "function sibling() -> List[List[Int]]:\n    val keep = x => x > 0\n    val other = ${opens}[42]${closes}\n    val rows = [list.filter([], keep), other]\n    return rows\n")
+run(0 "[[], [42]]\n" "^$" "${CLI}" run "${src}" sibling)
 
 file(WRITE "${src}" [=[
 defer:
