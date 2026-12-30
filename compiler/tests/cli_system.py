@@ -31,3 +31,15 @@ with tempfile.TemporaryDirectory() as work:
         finally:
             os.close(slave)
             os.close(master)
+
+    source = source.with_name("system_directory.lsyn").resolve()
+    root = Path(work) / "tree"
+    root.mkdir()
+    (root / "empty").mkdir()
+    (root / "data.txt").touch()
+    (root / "каталог").mkdir()
+    (root / "alias").symlink_to("empty", target_is_directory=True)
+    subprocess.run([cli, "build", source, app], check=True, timeout=60)
+    for command in [[cli, "start", source], [cli, "start-jit", source], [app]]:
+        rows = subprocess.check_output(command, cwd=root, timeout=30).decode().splitlines()
+        assert sorted(rows) == ["d empty", "d каталог", "f data.txt", "l alias"], rows

@@ -1,0 +1,20 @@
+from std import system
+
+@entry
+function main() -> Result[ExitStatus]:
+    val entries = system.directory(".")?
+    for entry in entries:
+        match entry.kind:
+            case system.EntryKind.Directory:
+                stdout.write_line("d " + entry.name)?
+            case system.EntryKind.Link:
+                stdout.write_line("l " + entry.name)?
+            case system.EntryKind.File:
+                stdout.write_line("f " + entry.name)?
+            case system.EntryKind.Other:
+                stdout.write_line("o " + entry.name)?
+    assert system.directory("empty")?.is_empty()
+    assert system.directory("missing").is_err()
+    assert system.directory("data.txt").is_err()
+    assert system.directory("alias").is_err()
+    return Ok(ExitStatus(0))

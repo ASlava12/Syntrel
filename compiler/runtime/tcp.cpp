@@ -29,6 +29,7 @@
 #include <utility>
 #if defined(__unix__) || defined(__APPLE__)
 #include <fcntl.h>
+#include <dirent.h>
 #include <time.h>
 #ifdef __APPLE__
 #include <libproc.h>
@@ -910,6 +911,86 @@ static int take_local_listener() {
 #endif
 #endif
 
+#if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+// A single layer, without opening children. Each record is a kind byte
+// followed by a NUL-terminated name. Never return a partial directory.
+static Reply directory_entries(std::string_view path) {
+    if (path.empty() || path.find('\0')!=path.npos) return {2};
+    std::string data;
+    uint64_t count=0;
+    auto add=[&](char kind,std::string_view name) {
+        if (++count>65536 || data.size()+name.size()+2>4194304) return false;
+        data.push_back(kind);
+        data.append(name);
+        data.push_back('\0');
+        return true;
+    };
+#ifdef _WIN32
+    auto full=files::win::local_path(path);
+    if (full.empty()) return {2};
+    files::win::Handle dir;
+    dir.value=CreateFileW(full.c_str(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,
+        FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+        FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    BY_HANDLE_FILE_INFORMATION info{};
+    if (dir.value==INVALID_HANDLE_VALUE || !GetFileInformationByHandle(dir.value,&info) ||
+        !(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY) ||
+        (info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT)) return {2};
+    alignas(FILE_ID_BOTH_DIR_INFO) unsigned char page[16384];
+    for (;;) {
+        if (!GetFileInformationByHandleEx(dir.value,FileIdBothDirectoryInfo,page,sizeof page)) {
+            if (GetLastError()==ERROR_NO_MORE_FILES) break;
+            return {2};
+        }
+        size_t pos=0;
+        for (;;) {
+            auto* entry=reinterpret_cast<FILE_ID_BOTH_DIR_INFO*>(page+pos);
+            constexpr auto header=offsetof(FILE_ID_BOTH_DIR_INFO,FileName);
+            if (pos>sizeof page-header || entry->FileNameLength>sizeof page-pos-header ||
+                entry->FileNameLength%sizeof(wchar_t)) return {2};
+            std::wstring_view name(entry->FileName,entry->FileNameLength/sizeof(wchar_t));
+            if (name!=L"." && name!=L"..") {
+                char utf8[4096];
+                int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,name.data(),
+                    static_cast<int>(name.size()),utf8,sizeof utf8,nullptr,nullptr);
+                auto flags=entry->FileAttributes;
+                char kind=(flags&FILE_ATTRIBUTE_REPARSE_POINT)?'l':(flags&FILE_ATTRIBUTE_DIRECTORY)?'d':'f';
+                if (!n || !add(kind,{utf8,static_cast<size_t>(n)})) return {2};
+            }
+            if (!entry->NextEntryOffset) break;
+            if (entry->NextEntryOffset>=sizeof page-pos || entry->NextEntryOffset%alignof(FILE_ID_BOTH_DIR_INFO)) return {2};
+            pos+=entry->NextEntryOffset;
+        }
+    }
+#else
+    int fd=::open(std::string(path).c_str(),O_RDONLY|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    if (fd<0) return {2};
+    auto* raw=::fdopendir(fd);
+    if (!raw) { ::close(fd); return {2}; }
+    struct Close { void operator()(DIR* d) const { ::closedir(d); } };
+    std::unique_ptr<DIR,Close> dir(raw);
+    for (;;) {
+        errno=0;
+        auto* entry=::readdir(dir.get());
+        if (!entry) {
+            if (errno) return {2};
+            break;
+        }
+        std::string_view name(entry->d_name);
+        if (name=="." || name=="..") continue;
+        struct stat st{};
+        if (::fstatat(fd,entry->d_name,&st,AT_SYMLINK_NOFOLLOW)!=0) {
+            if (errno==ENOENT) continue;
+            return {2};
+        }
+        char kind=S_ISLNK(st.st_mode)?'l':S_ISDIR(st.st_mode)?'d':S_ISREG(st.st_mode)?'f':'o';
+        if (!add(kind,name)) return {2};
+    }
+#endif
+    return {0,count,std::move(data)};
+}
+#endif
+
 // Only std.net and std.system generate these operations.
 Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,WriteSource source,std::string_view tail,ReadBudget budget,Commit* commit) {
     if (tasks::start) {
@@ -924,6 +1005,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         return {0,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(ticks).count())};
     }
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+    if (op==42) return directory_entries(bytes);
     if (op==40) {
         auto now=std::chrono::system_clock::now().time_since_epoch();
         auto millis=std::chrono::duration_cast<std::chrono::milliseconds>(now).count();

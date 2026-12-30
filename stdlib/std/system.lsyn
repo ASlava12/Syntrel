@@ -18,3 +18,41 @@ public function unix_ms() -> Result[UInt[64], Error]:
 public function stdin_is_terminal() -> Bool:
     val (status, terminal, _) = exchange(b"", 41, 0)
     return status == 0 and terminal == 1
+
+public enum EntryKind:
+    File
+    Directory
+    Link
+    Other
+
+public struct Entry:
+    name: Text
+    kind: EntryKind
+
+## Direct children only, in filesystem order. Links are classified without
+## following them. Non-UTF-8 names, over 65536 entries or over 4 MiB of
+## encoded records fail the entire listing.
+public function directory(path: Text) -> Result[List[Entry], Error]:
+    val (status, count, data) = exchange(path.encode_utf8(), 42, 0)
+    if status != 0:
+        return Err(Error.Unavailable)
+    var entries: List[Entry] = []
+    var pos: UInt[64] = 0
+    while pos < data.byte_length():
+        val end = data.find(b"\x00", pos + 1).ok_or(Error.Unavailable)?
+        val name = data[pos + 1:end].decode_utf8().map_error(reason => Error.Unavailable)?
+        var kind = EntryKind.Other
+        match data[pos]:
+            case 100:
+                kind = EntryKind.Directory
+            case 102:
+                kind = EntryKind.File
+            case 108:
+                kind = EntryKind.Link
+            case _:
+                ignore 0
+        entries.append(Entry(name, kind))
+        pos = end + 1
+    if entries.length() != count:
+        return Err(Error.Unavailable)
+    return Ok(entries)
