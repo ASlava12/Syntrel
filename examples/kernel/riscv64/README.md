@@ -3162,3 +3162,26 @@ syntrel emit-object "$src" boot forwarded.o riscv64-virt --stack-guard --report
 Максимальный путь в объекте RV64 проходит через `relay`, `apply`
 и `dec`. Он занимает 400 байт. С двумя защитными кадрами
 по 256 байт требуется 912 байт стека.
+
+### Таблица с отдельными типами для действий и проверка запроса
+
+В [wrapped.lsyn](wrapped.lsyn) функция `boot` получает таблицу из
+`handlers()` и выбирает действие по младшему биту. Функция `checked`
+проверяет код запроса через `Request.try_create`.
+
+```sh
+src=examples/kernel/riscv64/wrapped.lsyn
+syntrel step-bound "$src" boot
+syntrel run --steps 33 "$src" boot 339968
+syntrel step-bound "$src" checked
+syntrel jit --steps 22 "$src" checked 331777
+syntrel jit --steps 22 "$src" checked 339970
+syntrel emit-object "$src" boot wrapped.o riscv64-virt --stack-guard --report
+syntrel emit-object "$src" checked checked.o riscv64-virt --stack-guard --report
+```
+
+Все три запуска возвращают 83. Первый проходит через `dec`, второй
+через `inc`, третий отклоняет код 2 и возвращает число без изменений.
+В этой сборке для `boot` требуется резерв 896 байт, включая два защитных
+кадра по 256 байт. Для `checked` достаточно 176 байт. Глубина вызовов
+в MIR равна 2 в обоих случаях.

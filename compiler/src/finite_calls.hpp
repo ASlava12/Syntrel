@@ -152,7 +152,7 @@ inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
     auto buckets=[](const Type& array)->std::size_t {
         auto nested=[](auto& self,const Type& t)->bool {
             if (t.is_array()) return true;
-            if (t.is_product() || t.is_sum())
+            if (t.is_product() || t.is_sum() || t.is_distinct())
                 for (const auto& child:t.elements) if (self(self,child)) return true;
             return false;
         };
@@ -174,7 +174,7 @@ inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
                     self(self,t.elements.front());
                     path.pop_back();
                 }
-            } else if (t.is_product() || t.is_sum()) {
+            } else if (t.is_product() || t.is_sum() || t.is_distinct()) {
                 for (std::size_t i=0;i<t.elements.size();++i) {
                     path.push_back(i);
                     self(self,t.elements[i]);
@@ -237,6 +237,18 @@ inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
                     const auto& target=*code.definitions.at(inst.callee);
                     pass(target,target.visible_parameter_count(),target.capture_count);
                 }
+                if (inst.op==Op::TryConstruct) {
+                    // Only Ok carries the constructed struct or distinct
+                    // value. Its payload starts at [Ok, value].
+                    const auto& value=inst.result.type.type_arguments.front();
+                    fields(value,[&](const Path& path) {
+                        auto arg=inst.operands.at(path.front());
+                        Key dest{f->name,inst.result.id,{0,0}};
+                        dest.path.insert(dest.path.end(),path.begin(),path.end());
+                        flow[{f->name,arg,Path(path.begin()+1,path.end())}].users.push_back(dest);
+                    });
+                    continue;
+                }
                 if (inst.op==Op::MakeVariant) {
                     // Only the active payload supplies values. An absent
                     // variant (e.g. None) is not an unknown producer.
@@ -289,13 +301,14 @@ inline FiniteCalls resolve_calls(const auto& code,const CallbackArrays& tables,
                             source.front()=slot;
                             flow[{f->name,inst.operands[0],source}].users.push_back(dest);
                         }
-                    } else if (inst.op==Op::Project || inst.op==Op::VariantProject) {
+                    } else if (inst.op==Op::Project || inst.op==Op::VariantProject || inst.op==Op::UnwrapDistinct) {
                         Path source;
                         if (inst.op==Op::VariantProject) source.push_back(*inst.variant);
-                        source.push_back(*inst.index);
+                        source.push_back(inst.op==Op::UnwrapDistinct?0:*inst.index);
                         source.insert(source.end(),path.begin(),path.end());
                         flow[{f->name,inst.operands.front(),source}].users.push_back(dest);
-                    } else if (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::ReplaceField) {
+                    } else if (inst.op==Op::Tuple || inst.op==Op::Product ||
+                               inst.op==Op::WrapDistinct || inst.op==Op::ReplaceField) {
                         // Replacement creates a new SSA value. Its siblings
                         // still come from the old value at the same path.
                         if (inst.op==Op::ReplaceField && path.front()!=*inst.index)

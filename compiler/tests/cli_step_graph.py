@@ -767,6 +767,35 @@ function boot(x: UInt[64]) -> UInt[64]:
     automatic("boot", functions)
     assert {functions[i][0] for name, blocks, _, _, _ in functions.values() if name == "invoke"
             for _, _, _, sites in blocks.values() for site in sites for i in site} == {"inc"}
+    wrapped = (build_elf.SRC / "wrapped.lsyn").read_text()
+    nested = wrapped.replace("val slots = handlers() as Slots",
+                             "val rows = array.fill(handlers(), 4)\n    val slots = rows[x & 3] as Slots")
+    second = wrapped.replace("struct Request:", "struct Request:\n    fallback: Action").replace(
+        "Request.try_create(action,", "Request.try_create(Action(dec), action,")
+    for program, entry, targets, args in [
+        (wrapped, "boot", {"handlers", "inc", "dec"}, (0x53000, 0x51001)),
+        (nested, "boot", {"handlers", "inc", "dec"}, (0x53000, 0x51001)),
+        (wrapped.replace("slots[x & 1]", "slots[1]"), "boot", {"handlers", "inc"}, (0x51001,)),
+        (wrapped, "checked", {"inc"}, (0x51001, 0x53002)),
+        (second, "checked", {"inc"}, (0x51001,)),
+    ]:
+        path.write_text(program)
+        functions = graph(entry)
+        budget = automatic(entry, functions)
+        assert {functions[i][0] for _, _, _, sites in functions[0][1].values()
+                for site in sites for i in site} == targets, functions
+        for arg in args:
+            for mode in ("run", "jit"):
+                assert subprocess.check_output([cli, mode, "--steps", str(budget), path, entry,
+                                                str(arg)], timeout=10).strip() == b"83"
+    mixed = wrapped.replace("    slots[1] = Action(inc)", """    val other: Handler = inc
+    val items = [other, other]
+    slots[1] = Action(items[0])""")
+    path.write_text(mixed)
+    unsupported("boot", b"unknown indirect call target in boot")
+    path.write_text(mixed.replace("slots[x & 1]", "slots[0]"))
+    automatic("boot", graph("boot"))
+
     # A direct call cannot override an unresolved indirect source.
     path.write_text(forwarded[:forwarded.index("function boot")] + """type Sender = (Handler, UInt[64]) -> UInt[64] effects []
 distinct type Wrapped = Sender
@@ -774,7 +803,9 @@ distinct type Wrapped = Sender
 function boot(x: UInt[64]) -> UInt[64]:
     if x == 0:
         return apply(inc, x)
-    val send = Wrapped(apply) as Sender
+    val first: Sender = apply
+    val items = [first, first]
+    val send = Wrapped(items[0]) as Sender
     return send(dec, x)
 """)
     unsupported("boot", b"unknown indirect call target in boot", b"unknown indirect call target in apply")

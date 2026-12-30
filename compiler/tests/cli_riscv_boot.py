@@ -544,8 +544,15 @@ function boot(x: UInt[64]) -> UInt[64]:
         link()
         execute(status, b"")
 
-    # A distinct wrapper is opaque to the target analysis. An unresolved
-    # call can pass a different handler or index than the direct call.
+    for entry, cases in [("boot", [(0x53000, 0), (0x51001, 0), (0, 2)]),
+                         ("checked", [(0x51001, 0), (0x53002, 0)])]:
+        _, reserve = emit(src / "wrapped.lsyn", entry, page)
+        for arg, status in cases:
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {arg}"))
+            link()
+            execute(status, b"")
+
+    # A wrapped call can pass a different handler or index than the direct call.
     source = masked.read_text()
     numeric = (source[:source.index("function boot")] +
                source[source.index("function dispatch"):source.index("function route")] + """function other(slot: UInt[64], n: UInt[64]) -> UInt[64]:
@@ -579,6 +586,14 @@ function boot(x: UInt[64]) -> UInt[64]:
     for program, args in [(numeric, (0x53000, 0x5200a, 0x5201a)),
                           (higher, (0x51000, 0x53008, 0x53018))]:
         callback.write_text(program)
+        _, reserve = emit(callback, "boot", page)
+        for arg in args:
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {arg}"))
+            link()
+            execute(0, b"")
+
+        # The explicit array constructor still hides the indirect source.
+        callback.write_text(program.replace("Wrapped(initial)", "Wrapped(Array(initial, initial)[x & 1])"))
         emit(callback, "boot", page, unknown=b"indirect call")
         for arg in args:
             injected.write_text(template.replace("li t0, 0x53000", f"li t0, {arg}"))
