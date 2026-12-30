@@ -671,12 +671,12 @@ first_root:""")
     smp_boot(2, [(0, b"E", total), (1, b"E", squares), (None, b"E", squares),
                  (None, b"E", total), (None, b"E", 5)], b"SSQQ")
 
-    def smp_images(slots, *images):
+    def smp_images(slots, *images, reader=1):
         first.write_bytes(images[0])
         second.write_bytes(images[1])
         for i, image in enumerate(images[2:]):
             (out / f"queued_{i}.elf").write_bytes(image)
-        build_elf.queue_images(out, len(images) - 2, True, slots)
+        build_elf.queue_images(out, len(images) - 2, True, slots, reader=reader)
         build_elf.embed(out, smp=True)
 
     # Eight distinct 64-byte writes, twice per PID. A byte histogram alone
@@ -1078,7 +1078,12 @@ function publish_job(hart: UInt[64], online: UInt[64], pid: UInt[64], total: UIn
     reader = src / "input.lsyn"
     for parallel in (False, True):
         build_elf.build(out, reader, reader, sys.argv[1], [reader], results=True, smp=parallel)
-        for data, expected in ((b"", 256), (b"\x00", 0), (b"\xff", 255), (b"AZ", 65)):
+        cases = [(1, b"", 256), (1, b"\x00", 0), (1, b"\xff", 255), (1, b"AZ", 65),
+                 (2, b"B", 66), (3, b"C", 67), (None, b"D", 256)]
+        for owner, data, expected in cases:
+            if owner != 1:
+                build_elf.queue_images(out, 1, results=True, reader=owner)
+                build_elf.embed(out, results=True, smp=parallel)
             result = subprocess.run(["qemu-system-riscv64", "-machine", "virt",
                                      "-smp", "2" if parallel else "1", "-m", "128M",
                                      "-bios", "none", "-display", "none", "-monitor", "none",
@@ -1090,7 +1095,7 @@ function publish_job(hart: UInt[64], online: UInt[64], pid: UInt[64], total: UIn
             for pid, row in enumerate(rows, 1):
                 tag, ident, slot, kind, value, _ = row.split()
                 assert tag == b"P" and int(ident, 16) == pid and kind == b"E", result
-                assert int(value, 16) == (expected if pid == 1 else 256), result
+                assert int(value, 16) == (expected if pid == owner else 256), result
 
     # PID 2 passes a forged PID in a0 before PID 1 gets to the UART.
     # It must see 256 and leave the pending byte for the legitimate owner.
@@ -1121,3 +1126,26 @@ peer_read:
     li t2, 1
     amoswap.d.rl zero, t2, (t1)""") + "\n.section .bss\n.balign 8\npeer_done: .zero 8\n")
     smp_boot(2, [(0, b"E", 65), (1, b"E", 256)], serial=b"A")
+
+
+    # A rejected queue entry consumes its PID. Neither the replacement in
+    # the same slot nor an earlier process may acquire its input rights.
+    image = first.read_bytes()
+    smp_images(2, image, image, image[:32], image, reader=3)
+    records = [(0, b"E", 256), (1, b"E", 256), (None, b"R", 13), (None, b"E", 256)]
+    smp_boot(2, records, status=16, serial=b"Z")
+    smp_images(2, image, image, image[:32], image, reader=4)
+    smp_boot(2, records[:-1] + [(None, b"E", 90)], status=16, serial=b"Z")
+
+    # Exercise the CLI and its validation before it can modify a build.
+    command = [sys.executable, "-B", src / "build_elf.py", out, "--cli", sys.argv[1],
+               "--smp", "--first", reader, "--second", reader, "--next", reader]
+    for owner, expected in [("3", 65), ("none", 256)]:
+        subprocess.run([*command, "--stdin", owner], check=True)
+        assert all(path.read_bytes() == image for path in (first, second, out / "queued_0.elf"))
+        smp_boot(2, [(0, b"E", 256), (1, b"E", 256), (None, b"E", expected)], serial=b"A")
+    saved = kernel.read_bytes(), (out / "queue.inc").read_bytes()
+    for args in [["0"], ["-1"], ["4"], ["1.5"], ["1\n.equ X,1"], ["none", "--stdin", "1"]]:
+        invalid = subprocess.run([*command, "--stdin", *args], capture_output=True)
+        assert invalid.returncode == 2 and b"--stdin" in invalid.stderr, invalid
+        assert (kernel.read_bytes(), (out / "queue.inc").read_bytes()) == saved

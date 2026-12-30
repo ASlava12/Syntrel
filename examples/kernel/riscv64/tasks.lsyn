@@ -76,11 +76,11 @@ function console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
         sent += 1
     return sent
 
-# Only the first submitted program owns console input. The scheduler
-# never reuses a PID, even when the same hart or slot runs another image.
-function console_input(pid: UInt[64]) -> UInt[64]:
+# Zero disables input. A PID identifies one submission even after its
+# slot or hart has been reused. Reject before touching the UART.
+function console_input(pid: UInt[64], reader: UInt[64]) -> UInt[64]:
     effects [io]
-    if pid != 1:
+    if reader == 0 or pid != reader:
         return 256
     match riscv_virt.try_read_byte():
         case Some(value):

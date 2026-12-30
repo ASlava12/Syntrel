@@ -46,12 +46,19 @@ def embed(out, results=False, smp=False):
     link(out, "virt.ld", [start + ".o", *objects], "kernel.elf")
 
 
-def queue_images(out, count, results=False, slots=2):
+def validate_reader(reader, images):
+    if reader is not None and (type(reader) is not int or not 1 <= reader <= images):
+        raise ValueError(f"--stdin expects a PID from 1 to {images} or 'none'")
+
+
+def queue_images(out, count, results=False, slots=2, *, reader=1):
+    validate_reader(reader, count + 2)
     if not 2 <= slots <= 8:
         raise ValueError("expected 2 to 8 slots")
     # Only generated basenames appear in assembler source.
     with (out / "queue.inc").open("w") as stream:
         stream.write(f".equ SLOT_COUNT, {slots}\n.equ IMAGE_COUNT, {count + 2}\n.equ PRINT_RESULTS, {int(results)}\n")
+        stream.write(f".equ STDIN_PID, {reader or 0}\n")
         for i in range(count):
             stream.write(f'.balign 8\nqueued_{i}:\n.incbin "queued_{i}.elf"\nqueued_end_{i}:\n')
         stream.write('.balign 8\nqueue_entries:\n.quad first_image, first_end\n.quad second_image, second_end\n')
@@ -59,7 +66,8 @@ def queue_images(out, count, results=False, slots=2):
             stream.write(f'.quad queued_{i}, queued_end_{i}\n')
 
 
-def build(out, first, second, cli, pending=(), results=False, slots=2, smp=False):
+def build(out, first, second, cli, pending=(), results=False, slots=2, smp=False, *, reader=1):
+    validate_reader(reader, len(pending) + 2)
     out.mkdir(parents=True, exist_ok=True)
 
     def emit(source, fn, obj, export=None):
@@ -73,7 +81,7 @@ def build(out, first, second, cli, pending=(), results=False, slots=2, smp=False
         emit(program, "program", slot + ".o")
         link(out, "user.ld", ["user.o", slot + ".o"], slot + ".elf")
     results = results or smp
-    queue_images(out, len(pending), results, slots)
+    queue_images(out, len(pending), results, slots, reader=reader)
     if smp:
         emit(SRC / "timer.lsyn", "watchdog", "tick.o", "tick")
     if results:
@@ -97,6 +105,19 @@ if __name__ == "__main__":
     parser.add_argument("--smp", action="store_true",
                         help="refill free harts from the ELF queue (QEMU -smp must match --slots, implies --results)")
     parser.add_argument("--results", action="store_true", help="print one record per image after the summary")
+    parser.add_argument("--stdin", action="append", metavar="PID|none",
+                        help="console reader by submission PID, or none to disable input (default: 1)")
     parser.add_argument("--cli", default="syntrel")
     args = parser.parse_args()
-    build(args.out, args.first, args.second, args.cli, args.pending, args.results, args.slots, args.smp)
+    if args.stdin and len(args.stdin) != 1:
+        parser.error("--stdin accepts only one reader")
+    value = args.stdin[0] if args.stdin else "1"
+    if value != "none" and not (value.isascii() and value.isdecimal()):
+        parser.error("--stdin expects a decimal PID or 'none'")
+    try:
+        reader = None if value == "none" else int(value)
+        validate_reader(reader, len(args.pending) + 2)
+    except ValueError as error:
+        parser.error(str(error))
+    build(args.out, args.first, args.second, args.cli, args.pending, args.results,
+          args.slots, args.smp, reader=reader)

@@ -314,7 +314,7 @@ function size(data: Bytes) -> UInt[64]:
             assert "requires riscv64-virt" in run(mode, ipi, "notify", "1", "2", fail=True)
             assert "requires riscv64-virt" in run(mode, ipi, "acknowledge", fail=True)
             assert "requires riscv64-virt" in run(mode, reader, "program", fail=True)
-            assert "requires riscv64-virt" in run(mode, user, "console_input", "1", fail=True)
+            assert "requires riscv64-virt" in run(mode, user, "console_input", "1", "1", fail=True)
             assert "requires riscv64-virt" in run(mode, identity, "program", fail=True)
             assert "requires riscv64-virt" in run(mode, user, "work", "17", "5", fail=True)
             assert "requires riscv64-virt" in run(mode, timer, "tick", "0", "0", fail=True)

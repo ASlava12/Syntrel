@@ -1,6 +1,7 @@
 # Alternative bootstrap sharing the fault vector, trap stack and mret with start.S.
 .ifndef ELF_TASKS
 .equ SLOT_COUNT, 2
+.equ STDIN_PID, 1
 .endif
 .set MULTITASK, 1
 .ifndef SMP_ELF
@@ -455,22 +456,24 @@ check_timer:
 .endm
 # ecall 4: read a byte, or return 256. t0 holds the trusted PID.
 user_read:
-    addi sp, sp, -32
-    sd ra, 24(sp)
+    addi sp, sp, -48
+    sd ra, 32(sp)
     sd t0, 0(sp)
+    li t1, STDIN_PID            # trusted build policy, never a user argument
+    sd t1, 8(sp)
     mv a0, sp
-    li a1, 8
-    addi a2, sp, 8
+    li a1, 16
+    addi a2, sp, 16
     li a3, 8
     li a4, 4096
     li a5, 16
-    addi a6, sp, 16
+    addi a6, sp, 24
     console_floor
     call syntrel_entry_stack_as_console_input
     bnez a0, error
-    ld t0, 8(sp)
-    ld ra, 24(sp)
-    addi sp, sp, 32
+    ld t0, 16(sp)
+    ld ra, 32(sp)
+    addi sp, sp, 48
     j syscall_return
 
 # ecall 2: write(a0=buffer, a1=count) -> a0=bytes written.
