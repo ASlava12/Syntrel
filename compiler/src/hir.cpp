@@ -10743,7 +10743,27 @@ private:
         const Stmt* later_binding;
         const MatchPattern* capture;
     };
-    using LambdaCalls=std::map<const Stmt*,std::vector<LambdaArgument>>;
+    // A passing site shares its lexical environment between all callbacks.
+    // An argument name introduced after the lambda must not be read from
+    // the resolver's (earlier) environment.
+    struct CallbackCall {
+        const Expr* call;
+        struct Argument {
+            const Expr* value;
+            std::size_t depth;
+            const Type* annotation;
+        };
+        std::vector<Argument> args;
+    };
+    struct CallbackSite {
+        std::shared_ptr<const CallbackCall> source;
+        std::size_t position,depth;
+    };
+    struct LambdaUses {
+        std::vector<LambdaArgument> direct;
+        std::vector<CallbackSite> passed;
+    };
+    using LambdaCalls=std::map<const Stmt*,LambdaUses>;
     // Each binding has a position on the active lexical path. Positions
     // are comparable across nested blocks, including siblings after unwind.
     struct LambdaIndex {
@@ -10800,6 +10820,35 @@ private:
             }
             captures(p);
         }
+        void callbacks(const Expr& call,const Expr* pipe) {
+            if (calls.empty() || !call.owner_specialization.empty()) return;
+            auto root=std::string_view(call.name).substr(0,call.name.find('.'));
+            auto target=lookup(root);
+            auto argument=[&](const Expr& arg){return arg.kind==ExprKind::PipeInput?pipe:&arg;};
+            std::shared_ptr<CallbackCall> source;
+            for (std::size_t i=0;i<call.args.size();++i) {
+                auto* value=argument(call.args[i]);
+                if (!value || value->kind!=ExprKind::Name) continue;
+                auto local=lookup(value->name);
+                if (!local.declaration || target.depth>=local.depth) continue;
+                auto entry=calls.find(local.declaration);
+                if (entry==calls.end()) continue;
+                if (!source) {
+                    source=std::make_shared<CallbackCall>();
+                    source->call=&call;
+                    source->args.reserve(call.args.size());
+                    for (const auto& item:call.args) {
+                        auto* arg=argument(item);
+                        if (!arg) return;
+                        auto name=arg->kind==ExprKind::Name?lookup(arg->name):Binding{};
+                        auto* decl=name.declaration;
+                        auto* type=decl && !name.capture && decl->annotation?&*decl->annotation:nullptr;
+                        source->args.push_back({arg,name.depth,type});
+                    }
+                }
+                entry->second.passed.push_back({source,i,local.depth});
+            }
+        }
         void expression(const Expr& root) {
             pending.emplace_back(&root,nullptr);
             while (!pending.empty()) {
@@ -10813,6 +10862,7 @@ private:
                 for (auto it=e->args.rbegin();it!=e->args.rend();++it)
                     pending.emplace_back(&*it,e->kind==ExprKind::Propagate?pipe:nullptr);
                 if (e->kind!=ExprKind::Call) continue;
+                callbacks(*e,pipe);
                 auto callee=lookup(e->name);
                 if (!callee.declaration) continue;
                 auto entry=calls.find(callee.declaration);
@@ -10831,7 +10881,7 @@ private:
                             later=local;
                         }
                     }
-                    entry->second.push_back({i,arg,later.declaration,later.capture});
+                    entry->second.direct.push_back({i,arg,later.declaration,later.capture});
                 }
             }
         }
@@ -10930,14 +10980,74 @@ private:
         const auto& payload=type->elements[tag-type->fields.begin()].elements;
         return payload.size()==1?&payload.front():nullptr;
     }
-    void infer_lambda_inputs(Expr& lambda,const std::vector<LambdaArgument>& args) {
+    // Inspect the declared callback input only. Resolution of the call,
+    // including argument evaluation, effect bounds and modes, stays in place.
+    std::optional<Type> callback_hint(const CallbackSite& site) {
+        const auto& call=*site.source->call;
+        auto root=call.name.substr(0,call.name.find('.'));
+        if (auto local=bindings_.find(root);local!=bindings_.end()) {
+            if (root!=call.name || local->second.empty() || generic_alias(root)) return {};
+            const auto& target=output_.locals[local->second.back()].type;
+            if (!target.is_callable() || target.parameter_count()!=call.args.size()) return {};
+            return target.elements[site.position];
+        }
+        auto name=visible_callee(call);
+        auto found=signatures_.find(name);
+        if (found==signatures_.end()) return {};
+        const auto& sig=found->second;
+        if (sig.receiver || sig.owner_parameters || sig.constructor || sig.variant || sig.constant ||
+            call.args.size()>sig.parameters.size()) return {};
+        std::vector<std::size_t> positions;
+        if (!call.labels.empty()) {
+            if (call.labels.size()!=call.args.size() ||
+                (!call.label_spans.empty() && call.label_spans.size()!=call.args.size())) return {};
+            Expression order{};
+            positions=argument_positions(call,sig.names,sig.parameters.size(),order);
+        }
+        auto parameter=[&](std::size_t i)->const Type& {
+            return sig.parameters[positions.empty()?i:positions[i]];
+        };
+        const auto& callback=parameter(site.position);
+        if (!callback.is_callable()) return {};
+        consult(name,sig,!call.labels.empty());
+        if (!symbolic(callback)) return callback;
+        std::vector<InferenceSlot> slots(sig.type_parameters.size());
+        bind_type_prefix(call,sig,slots);
+        // Prefer known local types over numeric defaults. No speculative
+        // expressions, specialization requests or new closure captures here.
+        for (bool defaults:{false,true}) {
+            for (std::size_t i=0;i<call.args.size();++i) {
+                if (i==site.position || !symbolic(parameter(i))) continue;
+                const auto& arg=site.source->args[i];
+                const auto& pattern=parameter(i);
+                if (!defaults) {
+                    const auto* type=arg.depth>=site.depth?arg.annotation:lambda_local_type(*arg.value);
+                    if (type && !integer_literal_shape(*arg.value) && !infer_type(pattern,*type,slots)) return {};
+                    continue;
+                }
+                // Defaults fill only unbound slots. They must not override a
+                // width supplied explicitly or by an earlier typed argument.
+                auto fallback=[&](const Type& slot,const Type& type) {
+                    if (slot.kind==TypeKind::GenericParam && slot.bits<slots.size() && !slots[slot.bits])
+                        slots[slot.bits]=type;
+                };
+                if (pattern.is_list() && arg.value->kind==ExprKind::List) {
+                    if (auto item=lambda_item_type(*arg.value)) fallback(pattern.elements.front(),*item);
+                } else if (integer_expression_shape(*arg.value)) fallback(pattern,Type::big_integer());
+                else if (float_literal_shape(*arg.value)) fallback(pattern,Type::floating(64));
+            }
+        }
+        std::size_t nodes=0;
+        return substitute(callback,slots,1,nodes,call.span);
+    }
+    void infer_lambda_inputs(Expr& lambda,const LambdaUses& uses) {
         std::map<const Stmt*,std::optional<Type>> items;
         // A numeric literal can take a later concrete width. A local has
         // already acquired its type, even if initialized by the same literal.
         const auto integer=Type::big_integer(),floating=Type::floating(64);
         struct Hint { const Type* type{}; bool flexible{}; };
         std::vector<Hint> hints(lambda.lambda_parameters.size());
-        for (const auto& [i,value,later,capture]:args) {
+        for (const auto& [i,value,later,capture]:uses.direct) {
             auto& hint=hints[i];
             if (hint.type && !hint.flexible) continue;
             if (later && later->expressions.size()!=1) continue;
@@ -10970,8 +11080,28 @@ private:
             if (hint.type && !(hint.type->is_integer()?type->is_integer():type->is_float())) continue;
             hint={type,flexible};
         }
+        std::size_t missing=0;
+        for (std::size_t i=0;i<hints.size();++i) {
+            auto& annotation=lambda.lambda_parameters[i].annotation;
+            if (hints[i].type && !hints[i].flexible) annotation=*hints[i].type;
+            if (!annotation) ++missing;
+        }
+        for (const auto& site:uses.passed) {
+            if (!missing) break;
+            auto target=callback_hint(site);
+            if (!target || !target->is_callable() || target->parameter_count()!=hints.size()) continue;
+            for (std::size_t i=0;i<hints.size();++i) {
+                auto& annotation=lambda.lambda_parameters[i].annotation;
+                auto& type=target->elements[i];
+                if (annotation || symbolic(type) || target->parameter_mode(i)!=ParameterMode::Value) continue;
+                if (auto* literal=hints[i].type;literal && !(literal->is_integer()?type.is_integer():type.is_float())) continue;
+                annotation=std::move(type);
+                --missing;
+            }
+        }
         for (std::size_t i=0;i<hints.size();++i)
-            if (hints[i].type) lambda.lambda_parameters[i].annotation=*hints[i].type;
+            if (hints[i].flexible && !lambda.lambda_parameters[i].annotation)
+                lambda.lambda_parameters[i].annotation=*hints[i].type;
     }
     std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting,bool split_tail=false) {
         std::vector<Statement> result;

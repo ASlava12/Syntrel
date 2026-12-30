@@ -3989,6 +3989,106 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void passed_lambda_inputs() {
+    auto m=compile(R"LANG(type Transform = (Int) -> Int effects []
+function apply(f: Transform, n: Int) -> Int:
+    return f(n)
+function transform[T, U](f: (T) -> U effects [], x: T) -> U:
+    return f(x)
+function plain() -> Int:
+    val inc = x => x + 1
+    return apply(inc, 41)
+function named(n: Int) -> Int:
+    val inc = x => x + 1
+    return apply(n = n, f = inc)
+function generic(n: Int) -> Int:
+    val inc = x => x + 1
+    return transform(inc, n)
+function literal() -> Int:
+    val inc = x => x + 1
+    return transform(inc, 41)
+function pipe(n: Int) -> Int:
+    val inc = x => x + 1
+    return n |> transform(inc, it)
+function callback_pipe(n: Int) -> Int:
+    val inc = x => x + 1
+    return inc |> apply(it, n)
+function snapshot(n: Int) -> Int:
+    var offset = 1
+    val inc = x => x + offset
+    offset = 0
+    if n > 0:
+        return apply(inc, n)
+    return 0
+function indirect(n: Int) -> Int:
+    val use = apply
+    val inc = x => x + 1
+    return use(inc, n)
+function narrow() -> UInt[8]:
+    val id = x => x
+    return transform::[UInt[8]](id, 42)
+function fold(combine: (Int, Int) -> Int effects []) -> Int:
+    return combine(40, 2)
+function partial() -> Int:
+    val add = (a: Int, b) => a + b
+    return fold(add)
+function allow(f: (Int) -> Int effects [identity]) -> Int:
+    return f(42)
+function effect() -> Int:
+    val fresh = x => Shared(x).get()
+    return allow(fresh)
+function generic_list[T, U](items: List[T], f: (T) -> U effects []) -> U:
+    return f(items[0])
+function literal_list() -> Int:
+    val inc = x => x + 1
+    return generic_list([41, 2], inc)
+function shadow(n: Int) -> Int:
+    val inc = x => x + 1
+    if n < 0:
+        val inc = v => v
+        return apply(inc, 0)
+    return apply(inc, n)
+function both(f: (Int) -> Int effects [], g: (Bool) -> Bool effects []) -> Int:
+    if g(true):
+        return f(41)
+    return 0
+function pair() -> Int:
+    val inc = x => x + 1
+    val truth = x => x
+    return both(g = truth, f = inc)
+function limit(f: (UInt[8]) -> UInt[8] effects []) -> UInt[8]:
+    return f(42)
+function numbers() -> UInt[8]:
+    val id = x => x
+    ignore id(1)
+    return limit(id)
+function borrow_apply(f: (borrow Int) -> Int effects []) -> Int:
+    return f(42)
+function use_borrow() -> Int:
+    val id: (borrow Int) -> Int effects [] = x => x
+    return borrow_apply(id)
+)LANG");
+    for (auto name:{"plain","literal","narrow","partial","effect","literal_list","pair","numbers","use_borrow"})
+        check(interpret(m,name).str()=="42","input inferred from known callback or generic sibling");
+    for (auto name:{"named","generic","pipe","callback_pipe","snapshot","indirect","shadow"})
+        check(interpret(m,name,{integer("41")}).str()=="42","callback positions, capture, lexical and local calls");
+    check(m.function("effect").inferred_effects==effect_identity && !m.function("plain").inferred_effects,
+        "passing a callback preserves its inferred effects");
+    const auto header=std::string(R"LANG(function apply(f: (Int) -> Int effects [], n: Int) -> Int:
+    return f(n)
+function borrow_apply(f: (borrow Int) -> Int effects []) -> Int:
+    return f(42)
+function main() -> Int:
+)LANG");
+    for (const auto& [code,body]:std::vector<std::pair<std::string,std::string>>{
+        {"E_INFER","    val f = x => x\n    return borrow_apply(f)\n"},
+        {"E_TYPE","    val f = x => true\n    return apply(f, 1)\n"},
+        {"E_TYPE","    val f = x => Shared(x).get()\n    return apply(f, 1)\n"},
+        {"E_INFER","    val f = x => x\n    if true:\n        val f = (y: Int) => y\n        return apply(f, 1)\n    return 0\n"},
+        {"E_INFER","    val f = x => x\n    if true:\n        val apply = (a: Int, b: Int) => a\n        return apply(f, 1)\n    return 0\n"},
+    }) rejects(code,[&]{compile(header+body);});
+}
+
 void nested_lambda_inputs() {
     auto m=compile(R"LANG(function branches(n: Int) -> Int:
     var offset = 1
@@ -4669,7 +4769,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

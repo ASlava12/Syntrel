@@ -42,6 +42,19 @@ run(0 "" "^$" "${CLI}" build "${src}" "${out}")
 run(0 "42\n" "^$" "${out}")
 
 file(WRITE "${src}" [=[
+from std import list
+
+val inc = x => x + 1
+val numbers = list.map([40, 41], inc)
+stdout.write_line(f"{numbers[0]} {numbers[1]}")?
+]=])
+foreach(mode start start-jit)
+    run(0 "41 42\n" "^$" "${CLI}" "${mode}" "${src}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${src}" "${out}")
+run(0 "41 42\n" "^$" "${out}")
+
+file(WRITE "${src}" [=[
 defer:
     ignore console.write_line("cleanup")
 ignore console.write_line("before")
