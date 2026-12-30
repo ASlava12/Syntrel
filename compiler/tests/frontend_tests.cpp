@@ -4000,6 +4000,35 @@ function identity[T](value: T) -> T:
     return value
 function wrap[T](value: T) -> List[T]:
     return [value]
+function backward() -> List[List[Int]]:
+    val keep = x => x > 0
+    val items = retain([], keep)
+    val a = items
+    val b = identity(a)
+    val rows = [a, b, [42]]
+    return rows
+function backward_return() -> List[Int]:
+    val keep = x => x > 0
+    val items = [] |> retain(it, keep)
+    val a = identity(items)
+    return a
+function backward_peer():
+    val keep = x => x > 0
+    val items = retain([], keep)
+    if true:
+        val items = [false]
+        val inner = [items, [true]]
+    val rows = Array(items, [42])
+    assert rows == Array([ ], [42])
+function backward_match():
+    val keep = x => x > 0
+    val items = retain([], keep)
+    val rows = match true:
+        case true:
+            items
+        case false:
+            [42]
+    assert rows == []
 function groups() -> List[List[Int]]:
     val keep = x => x > 0
     val fallback = wrap(42)
@@ -4046,9 +4075,15 @@ function once() -> (List[List[Int]], Int):
 )LANG");
     auto m=compile(source);
     for (const auto& [name,expected]:std::vector<std::pair<std::string,std::string>>{
+        {"backward","[[], [], [42]]"},{"backward_return","[]"},
         {"groups","[[], [42]]"},{"rev","Array[List[Int], 2]([43], [])"},{"local","[]"},
         {"shadow","[[], [42]]"},{"once","([[], [42], [42], [42]], 1)"}
     }) check(interpret(m,name).str()==expected,"initializer uses its original scope without evaluating aliases");
+    for (auto tail:{"    val a = [items, [42]]\n    val b = [items, [false]]\n",
+                   "    val a = items\n    val b = [items, a]\n",
+                   "    if true:\n        val items = [false]\n        val b = [items, [true]]\n"})
+        rejects("E_INFER",[&]{compile(source+"function bad():\n    val keep = x => true\n"
+            "    val items = retain([], keep)\n"+tail);});
     for (auto expr:{"identity([])","identity(retain([], keep))","retain([], keep)"})
         rejects("E_INFER",[&]{compile(source+"function bad():\n    val keep = x => true\n    val a = "+expr+
                                          "\n    val b = identity(a)\n    val values = [retain([], keep), b]\n");});

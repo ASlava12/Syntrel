@@ -1885,6 +1885,10 @@ function read():
     val keep = x => true
     val fallback_items = fallback(42)
     val alias = fallback_items
+    val other = x => true
+    val selected = retain([], other)
+    val copy = selected
+    val rows = [copy, alias]
     val items = [retain([], keep), alias, fallback_items]
 )LANG");
     auto first=session.compile(frontend::parse(source,"initializer.lsyn"));

@@ -10804,6 +10804,19 @@ private:
         };
         std::map<const Expr*,Assignment> assignments;
         LambdaCalls calls;
+        // A val can have many uses. Keep their paths separate from AST
+        // parent edges. Plain aliases share one set of consumers.
+        struct ResultUses {
+            std::size_t order{};
+            LambdaUses consumers;
+        };
+        std::map<const HintNode*,ResultUses> results;
+        std::map<const Stmt*,const HintNode*> aliases;
+        LambdaUses* consumers(const Binding& local) {
+            if (local.capture) return nullptr;
+            auto it=aliases.find(local.declaration);
+            return it==aliases.end()?nullptr:&results.at(it->second).consumers;
+        }
         // Nested producers need the same lexical snapshot as the consumer.
         // Map nodes keep passing-site pointers stable while indexing the block.
         std::map<const Expr*,HintNode> producers;
@@ -10904,6 +10917,10 @@ private:
                         entry->second.passed.push_back({&source,i,local.depth});
                         sites.push_back(&source);
                     }
+                }
+                if (auto* uses=consumers(local)) {
+                    uses->passed.push_back({&source,i,0});
+                    sites.push_back(&source);
                 }
                 if (literal) continue;
                 auto* type=decl && !local.capture && decl->annotation?&*decl->annotation:nullptr;
@@ -11193,6 +11210,23 @@ private:
                             it->second.expected=context.type;
                     }
                 }
+                if (stmt.expressions.size()==1 && !calls.empty()) {
+                    const auto& root=stmt.expressions.front();
+                    const auto* stage=&hint_stage(root);
+                    if (root.kind==ExprKind::Name && (context.type || context.write || context.peers))
+                        if (auto* uses=consumers(lookup(root.name)))
+                            uses->contextual.push_back({context.type,stage,0});
+                    if (stmt.kind==StmtKind::Val && !stmt.pattern && !stmt.annotation) {
+                        auto it=producers.find(stage);
+                        if (it!=producers.end() && it->second.contains_callback) {
+                            results[&it->second].order=results.size();
+                            aliases.emplace(&stmt,&it->second);
+                        } else if (root.kind==ExprKind::Name) {
+                            auto local=lookup(root.name);
+                            if (consumers(local)) aliases.emplace(&stmt,aliases.at(local.declaration));
+                        }
+                    }
+                }
                 if (!stmt.body.empty()) {
                     auto outer=path.size();
                     if (stmt.kind==StmtKind::For && stmt.pattern && !stmt.pattern->name.empty() &&
@@ -11472,7 +11506,9 @@ private:
         }
         return type;
     }
-    std::optional<Type> callback_hint(const CallbackSite& site,SourceHints& hints,bool peer=false) {
+    using ResultHints=std::map<const HintNode*,Type>;
+    std::optional<Type> callback_hint(const CallbackSite& site,SourceHints& hints,bool peer=false,
+                                      const ResultHints* results=nullptr,bool callback_input=true) {
         // Walk the argument path once, then solve it outside in. At each
         // step generic_call_hint skips the child on that path. Its sibling
         // queries run bottom up only, so they cannot re-enter this walk.
@@ -11489,6 +11525,10 @@ private:
         const auto* root=path.empty()?site.source:path.back()->parent;
         const Type* context=peer?lambda_index_->peer(root->expression):
             root->expected?nullptr:assignment_hint(root->expression,site.depth,hints);
+        if (!context && results && !root->expected) {
+            auto it=results->find(root);
+            if (it!=results->end()) context=&it->second;
+        }
         if (peer && !context) {
             // Without a match result, start at the outermost collection
             // that has an independent element type.
@@ -11514,11 +11554,58 @@ private:
             path.pop_back();
             context=project(*child->parent,child->parent_slot,false);
         }
-        if (auto* type=project(*site.source,site.position,true);type && type->is_callable()) {
+        if (auto* type=project(*site.source,site.position,callback_input);type && (!callback_input || type->is_callable())) {
             if (owner && type==&*owner) return owner;
             return *type;
         }
         return {};
+    }
+    // Only visit downstream consumers of this lambda. Each edge points to
+    // a strictly later initializer, so reverse declaration order suffices
+    // even for diamonds and long chains of generic calls.
+    ResultHints result_hints(const LambdaUses& uses,SourceHints& hints) {
+        const auto& results=lambda_index_->results;
+        std::map<std::size_t,const HintNode*> reachable;
+        std::vector<const HintNode*> work;
+        const auto depth=uses.passed.front().depth;
+        auto enqueue=[&](const LambdaUses& inputs) {
+            for (const auto& site:inputs.passed) {
+                auto* node=site.source;
+                while (node->parent && !node->expected && node->parent->callee_depth<depth)
+                    node=node->parent;
+                auto it=results.find(node);
+                if (it!=results.end() && reachable.emplace(it->second.order,node).second)
+                    work.push_back(node);
+            }
+        };
+        enqueue(uses);
+        while (!work.empty()) {
+            auto* node=work.back();
+            work.pop_back();
+            enqueue(results.at(node).consumers);
+        }
+        ResultHints inferred;
+        for (auto it=reachable.rbegin();it!=reachable.rend();++it) {
+            const auto& consumers=results.at(it->second).consumers;
+            LambdaIndex::Peers agreed;
+            for (bool peer:{false,true}) {
+                for (const auto& use:consumers.contextual) {
+                    auto* type=peer?lambda_index_->peer(use.root):
+                        use.type?use.type:assignment_hint(use.root,depth,hints);
+                    if (type) agreed.add(*type);
+                }
+                for (auto site:consumers.passed) {
+                    if (site.source->callee_depth>=depth) continue;
+                    site.depth=depth;
+                    if (auto type=callback_hint(site,hints,peer,&inferred,false))
+                        agreed.add(std::move(*type));
+                    if (agreed.conflict) break;
+                }
+                if (agreed.type) break;
+            }
+            if (agreed.type && !agreed.conflict) inferred.emplace(it->second,std::move(*agreed.type));
+        }
+        return inferred;
     }
     void infer_lambda_inputs(Expr& lambda,const LambdaUses& uses) {
         std::map<const Stmt*,std::optional<Type>> items;
@@ -11595,6 +11682,13 @@ private:
             for (const auto& site:uses.passed) {
                 if (!missing) break;
                 if (auto target=callback_hint(site,sources,true)) apply(*target);
+            }
+        }
+        if (missing && !uses.passed.empty() && !lambda_index_->results.empty()) {
+            auto results=result_hints(uses,sources);
+            for (const auto& site:uses.passed) {
+                if (!missing || results.empty()) break;
+                if (auto target=callback_hint(site,sources,false,&results)) apply(*target);
             }
         }
         for (std::size_t i=0;i<hints.size();++i)

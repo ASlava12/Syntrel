@@ -183,6 +183,59 @@ run(0 "[]\n" "^$" "${CLI}" run "${src}" positives)
 file(APPEND "${src}" "function sibling() -> List[List[Int]]:\n    val keep = x => x > 0\n    val other = ${opens}[42]${closes}\n    val rows = [list.filter([], keep), other]\n    return rows\n")
 run(0 "[[], [42]]\n" "^$" "${CLI}" run "${src}" sibling)
 
+# Carry context back across generic consumers, even without a return annotation.
+file(APPEND "${src}" "function backward():\n    val keep = x => x > 0\n    val first = list.filter([], keep)\n    val other = ${opens}first${closes}\n    val rows = [other, [42]]\n    assert rows == [[], [42]]\n")
+run(0 "()\n" "^$" "${CLI}" run "${src}" backward)
+
+# Cover independent expected types and converging uses of one result.
+file(WRITE "${src}" [=[
+from std import list
+
+function use(items: List[Int]) -> List[Int]:
+    return items
+
+function named():
+    val keep = x => x > 0
+    val items = list.filter([], keep)
+    val rows = use(items = items)
+    assert rows == []
+
+function writes():
+    var rows: List[List[Int]] = [[1]]
+    val keep = x => x > 0
+    val items = list.filter([], keep)
+    rows[0] = items
+    assert rows == [[]]
+
+function annotation():
+    val keep = x => x > 0
+    val items = list.filter([], keep)
+    val copy: List[Int] = items
+    assert copy == []
+
+function diamond():
+    val keep = x => x > 0
+    val items = list.filter([], keep)
+    val a = [items]
+    val b = [items, items]
+    val c = [a, b]
+    val d: List[List[List[Int]]] = c
+    assert d == [[[]], [[], []]]
+
+function two():
+    val positive = x => x > 0
+    val yes = x => x
+    val nums = list.filter([], positive)
+    val flags = list.filter([], yes)
+    val pair = (nums, flags)
+    val typed: (List[Int], List[Bool]) = pair
+    assert typed == ([], [])
+]=])
+foreach(entry named writes annotation diamond two)
+    run(0 "()\n" "^$" "${CLI}" run "${src}" "${entry}")
+    run(0 "()\n" "^$" "${CLI}" jit "${src}" "${entry}")
+endforeach()
+
 file(WRITE "${src}" [=[
 defer:
     ignore console.write_line("cleanup")
