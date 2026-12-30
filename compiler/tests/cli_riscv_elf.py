@@ -220,13 +220,13 @@ done:
     li a1, 64
     call check_clean
     mv a0, s1
-    li a1, 64
+    li a1, EXTENT_BYTES
     call check_clean
     la t0, state
     ld t0, 8(t0)
     bnez t0, peer_live
     la a0, extents
-    li a1, 512
+    li a1, 640
     call check_clean
 peer_live:
     la a0, task_bounds
@@ -405,10 +405,10 @@ _user:
     li t1, 5
     bne t0, t1, fail
     la t0, extents
-    ld t1, 56(t0)
+    ld t1, 72(t0)
     ld t2, 0(s1)
     bne t1, t2, fail
-    ld t1, 128(t0)
+    ld t1, 160(t0)
     bgtu s8, t1, fail
 publish_checked:""")
 
@@ -488,8 +488,8 @@ publish_checked:""")
     for bad_start in ("ld s11, 0(s1)", "la t0, extents; ld s11, 0(t0)",
                       "la t0, extents; ld s11, 48(t0)", "ld t0, 0(s1); sd t0, 16(s1)",
                       "ld t0, 16(s1); sd t0, 32(s1)"):
-        invalid = audit.replace("    ld s11, 872(sp)", f"""
-    ld s11, 872(sp)
+        invalid = audit.replace("    ld s11, 1000(sp)", f"""
+    ld s11, 1000(sp)
     beqz s0, good_first
     {bad_start}
 good_first:""")
@@ -508,12 +508,12 @@ good_first:""")
     li t1, 6
     bne t0, t1, fail
     la t0, extents
-    ld t1, 64(t0)
+    ld t1, 80(t0)
     bgtu s8, t1, fail
-    ld t1, 120(t0)
+    ld t1, 152(t0)
     ld t2, 0(s1)
     bne t2, t1, fail
-    ld t1, 128(t0)
+    ld t1, 160(t0)
     ld t2, 40(s1)
     bne t2, t1, fail
 split_checked:""")
@@ -554,11 +554,11 @@ retry_checked:""")
     li t1, 6
     bne t0, t1, fail
     la t0, extents
-    ld t1, 64(t0)
+    ld t1, 80(t0)
     ld t2, 8(s1)
     bgtu t2, t1, fail
     bgtu s8, t1, fail
-    ld t1, 120(t0)
+    ld t1, 152(t0)
     ld t2, 16(s1)
     bltu t2, t1, fail
     ld t2, 32(s1)
@@ -586,3 +586,60 @@ scatter_checked:""")
     report_images(identity, two, two, large_image(19), slots=3, instrument=separate_rw)
     boot((total, squares, squares), markers=(b"SQQ", b"QSQ", b"QQS"), slots=3, records=[
         (0, b"E", 1), (1, b"E", squares), (2, b"E", squares), (0, b"E", total)])
+
+    # Reserve three pages in unused extent records to create holes of 16,
+    # 16, 16 and 11 pages. Both slots must run with detached tables.
+    reserved = []
+    verify = []
+    for page, offset in [(16, 592), (33, 608), (50, 624)]:
+        reserved.append(f"""
+    la t0, program_pool
+    li t1, {page} * 4096
+    add t0, t0, t1
+    li t1, 4096
+    add t1, t1, t0
+    la t2, extents
+    sd t0, {offset}(t2)
+    sd t1, {offset + 8}(t2)
+    li t2, 0x1234
+    sd t2, 0(t0)
+    sd t2, -8(t1)""")
+        verify.append(f"""
+    la t0, program_pool
+    li t1, {page} * 4096
+    add t0, t0, t1
+    li t1, 4096
+    add t1, t1, t0
+    li t2, 0x1234
+    ld t3, 0(t0)
+    bne t2, t3, fail
+    ld t3, -8(t1)
+    bne t2, t3, fail""")
+    detached = audit.replace("load_programs:", "load_programs:" + "".join(reserved))
+    detached = detached.replace("    li a1, 640\n    call check_clean",
+                                "    li a1, 592\n    call check_clean" + "".join(verify))
+    detached = detached.replace("publish_image:", """publish_image:
+    ld t0, 56(s1)
+    ld t1, 64(s1)
+    beq t0, t1, fail
+    ld t0, 48(s1)
+    ld t1, 72(s1)
+    beq t0, t1, fail""")
+    report_images(one, two, identity, instrument=detached)
+    boot((3, squares), records=[
+        (0, b"E", total), (1, b"E", squares), (0, b"E", 3)])
+    report_images(crashed, two, one, instrument=detached)
+    boot((total, squares), 9, records=[
+        (0, b"F", 2), (1, b"E", squares), (0, b"E", total)])
+
+    # A proposed table run cannot overlap either stack or a live root.
+    for source in ("mv t0, s11", "la t0, extents; ld t0, 48(t0)",
+                   "la t0, extents; ld t0, 64(t0)"):
+        invalid = audit.replace("    ld t0, 1008(sp)", f"""
+    ld t0, 1008(sp)
+    beqz s0, first_root
+    {source}
+first_root:""")
+        assert invalid != audit
+        report_images(one, two, instrument=invalid)
+        boot(status=8)

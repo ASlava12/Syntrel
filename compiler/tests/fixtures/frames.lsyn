@@ -231,29 +231,30 @@ function fragmented_pairs():
     assert frames.largest_gaps(0, 12288, used) == None
 
 # The host supplies the expected result from enumeration of page positions.
-function check_runs(mask: UInt[64], a: UInt[64], b: UInt[64], c: UInt[64], d: UInt[64], possible: Bool) -> Option[Bool]:
-    var used = array.fill(0 as UInt[64], 64)
+function check_runs(mask: UInt[64], a: UInt[64], b: UInt[64], c: UInt[64], d: UInt[64], possible: Bool, fifth: UInt[64] = 0) -> Option[Bool]:
+    var used = array.fill(0 as UInt[64], 80)
     var i: UInt[64] = 0
     while i < 8:
         if ((mask >> i) & 1) != 0:
-            val index = (31 - i) << 1
+            val index = (39 - i) << 1
             used[index] = i << 12
             used[index + 1] = (i + 1) << 12
         i += 1
-    val gaps = frames.four_gaps(0, 32768, used)?
-    var pages = array.fill(0 as UInt[64], 4)
+    val gaps = frames.free_ranges(0, 32768, used)?
+    var pages = array.fill(0 as UInt[64], 5)
     pages[0] = a
     pages[1] = b
     pages[2] = c
     pages[3] = d
+    pages[4] = fifth
     var direction: UInt[64] = 0
     while direction < 2:
-        val plan = frames.place_runs(gaps, pages, direction == 1)
+        val plan = frames.plan_runs(gaps, pages, direction == 1)
         if possible:
             val addresses = plan?
             var taken = mask
             var k: UInt[64] = 0
-            while k < 4:
+            while k < 5:
                 val address = addresses[k]
                 val count = pages[k]
                 if count == 0:
@@ -292,3 +293,40 @@ function four_ranges():
     assert frames.place_runs(gaps, sizes) == None
     assert check_runs(170, 1, 1, 1, 1, true) == Some(true)
     assert check_runs(16, 1, 2, 0, 4, true) == Some(true)
+
+function five_holes() -> Option[Bool]:
+    # Forty occupied pages and five single-page holes. Records 32..39
+    # must not alias earlier entries in the visited bitmap.
+    var used = array.fill(0 as UInt[64], 80)
+    var i: UInt[64] = 0
+    var page: UInt[64] = 0
+    while i < 40:
+        if i >= 35:
+            page += 1
+        used[i * 2] = page << 12
+        page += 1
+        used[i * 2 + 1] = page << 12
+        i += 1
+    val gaps = frames.free_ranges(0, 45 * 4096, used)?
+    var pages = array.fill(1 as UInt[64], 5)
+    val plan = frames.plan_runs(gaps, pages)?
+    i = 0
+    while i < 5:
+        assert plan[i] == ((35 + 2 * i) << 12)
+        i += 1
+    pages[4] = 2
+    assert frames.plan_runs(gaps, pages) == None
+    used[78] = 0
+    assert frames.free_ranges(0, 45 * 4096, used) == None
+    return Some(true)
+
+@test
+function table_ranges():
+    assert five_holes() == Some(true)
+    var used = array.fill(0 as UInt[64], 64)
+    used[62] = 4096
+    used[63] = 8192
+    val gaps = frames.four_gaps(0, 20480, used).value_or(array.fill(0 as UInt[64], 8))
+    val pages = array.fill(1 as UInt[64], 4)
+    val plan = frames.place_runs(gaps, pages).value_or(array.fill(0 as UInt[64], 4))
+    assert plan[0] == 8192 and plan[1] == 12288 and plan[2] == 16384 and plan[3] == 0

@@ -110,13 +110,28 @@ public function largest_gaps(base: UInt[64], limit: UInt[64], used: Array[UInt[6
     val gaps = four_gaps(base, limit, records)?
     return Some((gaps[0], gaps[1], gaps[2], gaps[3]))
 
-# Four runs can occupy at most four gaps. Any smaller gap used by a
-# feasible plan can be replaced by an unused one of these four.
 public function four_gaps(base: UInt[64], limit: UInt[64], used: Array[UInt[64], 64]) -> Option[Array[UInt[64], 8]]:
+    effects []
+    var records = array.fill(0 as UInt[64], 80)
+    var i: UInt[64] = 0
+    while i < 64:
+        records[i] = used[i]
+        i += 1
+    val gaps = free_ranges(base, limit, records)?
+    var result = array.fill(base, 8)
+    i = 0
+    while i < 8:
+        result[i] = gaps[i]
+        i += 1
+    return Some(result)
+
+# Five runs can occupy at most five gaps. A smaller gap in a feasible
+# assignment can always be replaced by an unused one of these five.
+public function free_ranges(base: UInt[64], limit: UInt[64], used: Array[UInt[64], 80]) -> Option[Array[UInt[64], 10]]:
     effects []
     if base >= limit or ((base | limit) & 4095) != 0:
         return None
-    var gaps = array.fill(base, 8)
+    var gaps = array.fill(base, 10)
     var cursor = base
     var seen: UInt[64] = 0
     while true:
@@ -124,10 +139,10 @@ public function four_gaps(base: UInt[64], limit: UInt[64], used: Array[UInt[64],
         var finish = limit
         var next_bit: UInt[64] = 0
         var i: UInt[64] = 0
-        while i < 64:
+        while i < 80:
             val low = used[i]
             val high = used[i + 1]
-            val bit = (1 as UInt[64]) << i
+            val bit = (1 as UInt[64]) << (i >> 1)
             if (seen & bit) == 0 and (low != 0 or high != 0):
                 if low < cursor or high > limit or low >= high or ((low | high) & 4095) != 0:
                     return None
@@ -140,7 +155,7 @@ public function four_gaps(base: UInt[64], limit: UInt[64], used: Array[UInt[64],
         var left = cursor
         var right = start
         var j: UInt[64] = 0
-        while j < 8 and left < right:
+        while j < 10 and left < right:
             val old_left = gaps[j]
             val old_right = gaps[j + 1]
             if right - left > old_right - old_left:
@@ -180,32 +195,63 @@ public function place_pair(gaps: (UInt[64], UInt[64], UInt[64], UInt[64]), first
     val large = place(gaps[0], gaps[1], second, from_end)?
     return Some((small, large))
 
-# Up to four page counts, zero for an absent run. Try each assignment of
-# whole runs to disjoint gaps. Backtrack only when the current prefix fits.
 public function place_runs(gaps: Array[UInt[64], 8], pages: Array[UInt[64], 4], from_end: Bool = false) -> Option[Array[UInt[64], 4]]:
     effects []
+    var ranges = array.fill(0 as UInt[64], 10)
+    var sizes = array.fill(0 as UInt[64], 5)
     var i: UInt[64] = 0
-    while i < 8:
+    while i < 4:
+        ranges[2 * i] = gaps[2 * i]
+        ranges[2 * i + 1] = gaps[2 * i + 1]
+        sizes[i] = pages[i]
+        i += 1
+    val plan = plan_runs(ranges, sizes, from_end)?
+    var result = array.fill(0 as UInt[64], 4)
+    i = 0
+    while i < 4:
+        result[i] = plan[i]
+        i += 1
+    return Some(result)
+
+# Zero marks an absent run. Discard infeasible prefixes of the search,
+# and undo the last placement when no gap fits the next request.
+public function plan_runs(gaps: Array[UInt[64], 10], pages: Array[UInt[64], 5], from_end: Bool = false) -> Option[Array[UInt[64], 5]]:
+    effects []
+    var i: UInt[64] = 0
+    var largest: UInt[64] = 0
+    var available: UInt[64] = 0
+    while i < 10:
         val low = gaps[i]
         val high = gaps[i + 1]
         if low > high or ((low | high) & 4095) != 0:
             return None
+        val capacity = (high - low) >> 12
+        if capacity > largest:
+            largest = capacity
+        available += capacity
         var j: UInt[64] = 0
         while j < i:
             if low != high and gaps[j] != gaps[j + 1] and low < gaps[j + 1] and gaps[j] < high:
                 return None
             j += 2
         i += 2
+    # Reject impossible requests before exploring partial placements.
+    i = 0
+    while i < 5:
+        if pages[i] > largest or pages[i] > available:
+            return None
+        available -= pages[i]
+        i += 1
     var bounds = gaps
-    var choice = array.fill(0 as UInt[64], 4)
-    var starts = array.fill(0 as UInt[64], 4)
+    var choice = array.fill(0 as UInt[64], 5)
+    var starts = array.fill(0 as UInt[64], 5)
     var depth: UInt[64] = 0
-    while depth < 4:
+    while depth < 5:
         val index = choice[depth]
         val count = pages[depth]
         if count == 0:
             depth += 1
-        elif index < 8:
+        elif index < 10:
             val low = bounds[index]
             val high = bounds[index + 1]
             if count > ((high - low) >> 12):

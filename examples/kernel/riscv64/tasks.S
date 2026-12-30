@@ -24,13 +24,14 @@ tables_base:
 tables_end:
     .endif
 
-# In the ELF layout the root immediately follows the physical stack.
+# The fifth extent records the trusted Sv39 root independently of x2.
 .macro root_address dst, slot, tmp
     .ifdef ELF_TASKS
-    la \dst, task_bounds
-    slli \tmp, \slot, 4
+    la \dst, extents
+    li \tmp, EXTENT_BYTES
+    mul \tmp, \slot, \tmp
     add \dst, \dst, \tmp
-    ld \dst, 8(\dst)
+    ld \dst, 64(\dst)
     .else
     la \dst, tables_base
     li \tmp, 12288
