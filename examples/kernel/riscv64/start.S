@@ -18,6 +18,9 @@ _start:
     addi t0, t0, 8
     j 1b
 
+    .ifdef MULTITASK
+2:  j tasks_start
+    .else
     # Arm the first deadline with interrupts disabled. Wait for two real ticks.
 2:  la a7, stack_bottom
     call timer_update
@@ -54,6 +57,7 @@ wait_ticks:
     bne a0, t0, fail
     li t0, 0x5555
     j finish
+    .endif
 stack_failed:
     li t0, 0x63333
     j finish
@@ -72,6 +76,7 @@ park:
     wfi
     j park
 
+    .ifndef MULTITASK
     # Both callers supply the bottom of their current stack in a7.
 timer_update:
     addi sp, sp, -32
@@ -95,6 +100,7 @@ timer_update:
     ld ra, 24(sp)
     addi sp, sp, 32
     ret
+    .endif
 timer_failed:
     li t0, 0x73333
     j finish
@@ -151,7 +157,11 @@ timer_interrupt:
     sd t0, 256(sp)
     sd t1, 264(sp)
     la a7, trap_stack_bottom
+    .ifdef MULTITASK
+    call choose_task
+    .else
     call timer_update
+    .endif
     ld t0, 256(sp)
     ld t1, 264(sp)
     csrw mepc, t0

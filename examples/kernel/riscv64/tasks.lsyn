@@ -1,0 +1,47 @@
+from std import scheduler
+from std import riscv_virt
+
+# Arm once at startup, then select the next runnable slot on each deadline.
+function schedule(current: UInt[64], ready: UInt[64], deadline: UInt[64]) -> (UInt[64], UInt[64]):
+    effects [io]
+    val now = riscv_virt.ticks()
+    if now < deadline:
+        return (current, deadline)
+    var selected = current
+    if deadline != 0:
+        match current.try_as::[UInt[6]]():
+            case Ok(slot):
+                match scheduler.round_robin(ready, slot):
+                    case Some(next):
+                        selected = next as UInt[64]
+                    case None:
+                        riscv_virt.stop_timer()
+                        return (64, 0)
+            case Err(_):
+                return (64, 0)
+    val expires = now + 3000
+    riscv_virt.set_timer(expires)
+    return (selected, expires)
+
+# The two instances never yield, read the clock or share mutable data.
+function work(seed: UInt[64], rounds: UInt[64]) -> UInt[64]:
+    effects []
+    var i: UInt[64] = 0
+    var total: UInt[64] = 0
+    while i < rounds:
+        total += i ^ seed
+        i += 1
+    return total
+
+function report(first: UInt[64], second: UInt[64], preempted_first: UInt[64], preempted_second: UInt[64]) -> Bool:
+    effects [io]
+    riscv_virt.stop_timer()
+    if not riscv_virt.put_hex(first) or not riscv_virt.put_byte(32):
+        return false
+    if not riscv_virt.put_hex(second) or not riscv_virt.put_byte(32):
+        return false
+    if not riscv_virt.put_hex(preempted_first) or not riscv_virt.put_byte(32):
+        return false
+    if not riscv_virt.put_hex(preempted_second):
+        return false
+    return riscv_virt.put_byte(10)

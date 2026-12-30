@@ -40,6 +40,57 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
 | `address >> 4` | Пусто | 1 | Номер не помещается в байт |
 | `address << 63` | Пусто | 2 | Переполнение при сдвиге |
 
+## Вытеснение двух задач (ADR 1072)
+
+Второй пример запускает два экземпляра функции `work` с разными входными
+данными. Внутри вычисления нет чтения таймера, ожидания или вызовов
+планировщика. Вытеснение происходит по прерыванию машинного таймера.
+
+[Код на Syntrel](tasks.lsyn) задаёт срок через 3000 тактов платы и выбирает
+задачу с помощью [`std.scheduler.round_robin`](../../../stdlib/std/scheduler.lsyn).
+Функция `round_robin(ready: UInt[64], current: UInt[6]) -> Option[UInt[6]]`
+просматривает биты после текущего номера, начиная с нуля после 63.
+Вернётся `None`, если нет готовых задач. Если готова только текущая задача,
+она сохранит процессор. Каждая завершённая задача удаляется из маски.
+
+[Код переключения](tasks.S) использует общий вектор из [start.S](start.S).
+У каждой задачи есть 64 КиБ стека. Во время прерывания 272 байта на
+аварийном стеке содержат текущий контекст, ещё 272 байта в BSS хранят
+приостановленный контекст. Перед переключением проверяются номер,
+готовность и границы стека следующей задачи. Возврат происходит через `mret`.
+Задачи работают в одном адресном пространстве в M-mode, без изоляции памяти.
+
+Для запуска из корня репозитория выполните команды ниже. Сохраните имя
+`work.o`, по которому скрипт линковки определяет диапазон инструкций задачи.
+
+```sh
+src=examples/kernel/riscv64
+out=$(mktemp -d)
+for fn in work schedule report; do
+    syntrel emit-object "$src/tasks.lsyn" "$fn" "$out/$fn.o" riscv64-virt --stack-guard --export "$fn"
+done
+syntrel emit-object "$src/trap.lsyn" fault "$out/trap.o" riscv64-virt --stack-guard --export fault
+llvm-mc -I "$src" -triple=riscv64-unknown-none-elf -mattr=+m,+a,+c,+zicsr,+zifencei \
+    -filetype=obj "$src/tasks.S" -o "$out/tasks.o"
+ld.lld -m elf64lriscv --no-relax --no-undefined -static -T "$src/virt.ld" \
+    "$out/tasks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/trap.o" -o "$out/tasks.elf"
+llvm-nm -u "$out/tasks.elf"
+qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
+    -icount shift=3 -monitor none -serial stdio -nic none -kernel "$out/tasks.elf"
+```
+
+В строке UART четыре шестнадцатеричных числа. Первые два — суммы
+`000001d1a9966b74` и `00000417be1062e2`. Последние два — счётчики
+переключений с адресом прерванной инструкции внутри `work.o` для каждой
+задачи. Числа зависят от скорости таймера и генерации кода. Параметр
+`-icount shift=3` привязывает виртуальное время к числу инструкций.
+
+[Тест QEMU](../../../compiler/tests/cli_riscv_tasks.py) меняет длительность
+задач и сверяет обе суммы с независимым расчётом. Он требует как минимум
+двух вытеснений каждой задачи и проверяет отказ при неверном выборе или
+повреждённом указателе стека. [Проверка политики](../../../compiler/tests/cli_scheduler.py)
+сравнивает 384 случая с эталоном в интерпретаторе, JIT и AOT.
+
 ## Прерывания таймера RISC-V (ADR 1071)
 
 [Функция tick](timer.lsyn) при первом вызове назначает срок через 10 000

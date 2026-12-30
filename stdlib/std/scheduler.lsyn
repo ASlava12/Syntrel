@@ -1,0 +1,19 @@
+module std.scheduler
+
+# Bit i marks runnable slot i. Start after current and wrap at slot 63.
+# The current slot remains eligible only when no other slot is ready.
+public function round_robin(ready: UInt[64], current: UInt[6]) -> Option[UInt[6]]:
+    effects []
+    if ready == 0:
+        return None
+    var slot = current
+    var remaining: UInt[8] = 64
+    while remaining > 0:
+        if slot == 63:
+            slot = 0
+        else:
+            slot += 1
+        if ((ready >> slot) & 1) != 0:
+            return Some(slot)
+        remaining -= 1
+    return None

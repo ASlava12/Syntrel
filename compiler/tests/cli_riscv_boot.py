@@ -226,7 +226,7 @@ resume_here:
     execute(0, b"S\n")
 
     # An exception inside the interrupt handler must take the fail-stop vector.
-    injected.write_text(template.replace("    la a7, trap_stack_bottom\n    call timer_update", "    ecall"))
+    injected.write_text(template.replace("    call timer_update\n    .endif", "    ecall\n    .endif"))
     assemble(injected)
     link()
     execute(5, b"")
