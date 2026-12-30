@@ -795,6 +795,11 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_ring COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_ring.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_ring PROPERTIES TIMEOUT 120)
+    if(Python3_VERSION VERSION_GREATER_EQUAL "3.9")
+        add_test(NAME cli_step_graph COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_step_graph.py" "$<TARGET_FILE:syntrel>")
+        set_tests_properties(cli_step_graph PROPERTIES TIMEOUT 60)
+    endif()
     add_test(NAME cli_frames COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_frames.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_frames PROPERTIES TIMEOUT 150)

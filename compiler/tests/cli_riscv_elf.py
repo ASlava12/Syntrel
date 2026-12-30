@@ -19,8 +19,15 @@ if missing:
 
 # The harness checks every output byte, including fragmented placement
 # and temporary exhaustion, starting at the actual kernel step limit.
-subprocess.run([sys.executable, src / "bench_sv39.py", sys.argv[1], "--loader", "--steps"],
-               check=True, timeout=30)
+measurements = subprocess.check_output(
+    [sys.executable, src / "bench_sv39.py", sys.argv[1], "--loader", "--steps"],
+    text=True, timeout=30)
+if sys.version_info >= (3, 9):
+    from loader_bound import check
+    bound = check(sys.argv[1])
+    for row in measurements.splitlines():
+        case, steps = row.split("\t")
+        assert 0 < int(steps) <= bound, (case, steps, bound)
 
 
 def changed(image, offset, value, fmt="Q"):

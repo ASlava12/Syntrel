@@ -50,6 +50,7 @@
 #include <tuple>
 #include <bit>
 #include <memory>
+#include <sstream>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -5119,6 +5120,32 @@ detail::PreparedNative detail::prepare_process(const VerifiedModule& input,const
                                                 std::optional<ProcessSource> metadata) {
     const auto& root=input.entrypoint();
     return prepare(native_graph(input,root),root,options,true,metadata);
+}
+
+std::string step_graph(const VerifiedModule& module,std::string_view entry) {
+    const auto code=native_graph(module,module.function(entry));
+    std::unordered_map<std::string_view,std::size_t> ids;
+    for (auto* f:code.discovered) ids.emplace(f->name,ids.size());
+    std::ostringstream out;
+    for (const auto* f:code.discovered) {
+        const auto& reached=code.blocks.at(f->name);
+        out<<"function\t"<<ids.at(f->name)<<'\t'<<f->name<<'\n';
+        for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
+            const auto& block=f->blocks[i];
+            // consume() charges each instruction and the terminator once.
+            // Retain repeated calls, including two calls in the same block.
+            out<<"block\t"<<i<<'\t'<<block.instructions.size()+1<<'\t'<<block.exit.span.begin<<'\t';
+            for (const auto& edge:block.exit.edges) out<<edge.target<<' ';
+            out<<'\t';
+            for (const auto& inst:block.instructions) {
+                if (inst.op==Op::CallIndirect || inst.op==Op::TaskGroup || !inst.task_callees.empty())
+                    throw Diagnostic("E_ARGUMENT","step-graph requires direct synchronous calls",inst.span);
+                if (inst.op==Op::Call) out<<ids.at(inst.callee)<<' ';
+            }
+            out<<'\n';
+        }
+    }
+    return out.str();
 }
 
 NativeIR emit_llvm_ir(const VerifiedModule& module,std::string_view entry,NativeOptions options) {

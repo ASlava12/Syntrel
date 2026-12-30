@@ -2560,6 +2560,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel emit-process [-O0|-O2] [--elide-proven] [limits] <file> <output> [target]\n"
              <<"  syntrel targets                    List packed object targets and LLVM triples\n"
              <<"  syntrel emit-entry <file> <output> [target] [--export label] [--stack-guard] [--report]\n"
+             <<"  syntrel step-graph <file> <function>    Show MIR step costs and direct calls\n"
              <<"  syntrel emit-ir <file> <function>\n"
              <<"  syntrel emit-object <file> <function> <output> [target] [--export label] [--stack-guard] [--report]\n";
 }
@@ -2935,11 +2936,11 @@ int main(int argc,char** argv) {
             || (command=="prove" && argc!=4)
             || (command=="effects" && argc>4)
             || ((command=="run" || command=="jit") && argc<4)
-            || (command=="emit-ir" && argc!=4)
+            || ((command=="emit-ir" || command=="step-graph") && argc!=4)
             || (command=="emit-object" && (argc<5 || argc>6))
             || ((emit_process || command=="emit-entry") && (argc<4 || argc>5))
             || (command=="build" && argc!=4)
-            || (!emit_process && !component && command!="check" && command!="prove" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
+            || (!emit_process && !component && command!="check" && command!="prove" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="step-graph" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
             usage(); return 2;
         }
         path=optional_entry || command=="build"
@@ -3024,6 +3025,8 @@ int main(int argc,char** argv) {
             if (command=="jit")
                 std::cout<<JitProgram::compile(module,name,process_options).execute(args,execution).str()<<'\n';
             else std::cout<<interpret(module,name,args,execution).str()<<'\n';
+        } else if (command=="step-graph") {
+            std::cout<<step_graph(module,name);
         } else if (command=="emit-ir") {
             std::cout<<emit_llvm_ir(module,name).text;
         } else {

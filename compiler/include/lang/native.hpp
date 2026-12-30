@@ -57,6 +57,8 @@ struct NativeObject {
     std::uint64_t stack_frame_bytes{};
     std::size_t removed_indices{};
 };
+// Per-block MIR charges and direct call edges before LLVM optimization.
+std::string step_graph(const VerifiedModule& module, std::string_view entry);
 NativeIR emit_llvm_ir(const VerifiedModule& module, std::string_view entry, NativeOptions options = {});
 // Undefined link symbols in a generated object, with platform decoration.
 std::vector<std::string> object_imports(const NativeObject& object);
