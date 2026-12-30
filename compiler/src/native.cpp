@@ -32,6 +32,7 @@
 #include <llvm/IR/Verifier.h>
 #include <llvm/IR/DiagnosticInfo.h>
 #include <llvm/Object/ObjectFile.h>
+#include <llvm/Object/ELFObjectFile.h>
 #include <llvm/Support/Endian.h>
 #include <llvm/MC/TargetRegistry.h>
 #include <llvm/Passes/PassBuilder.h>
@@ -209,7 +210,9 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         default: break;
         }
     }
-    if (!plan9 && !aix && !wasm && !systemElf && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
+    const bool bare=packed && triple.str()==objects::bare_riscv &&
+        std::ranges::any_of(objects::targets,[&](auto t){return t.triple==triple.str();});
+    if (!bare && !plan9 && !aix && !wasm && !systemElf && ((!x86 && !linux64 && !arm && !arm32 && triple.getArch()!=llvm::Triple::x86_64 && !router)
         || !(triple.isMacOSX() || triple.isOSLinux() || ios || windows)))
         throw Diagnostic("E_TARGET","native target not yet supported: "+triple.str());
     std::string message;
@@ -258,8 +261,8 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
     }
     if (triple.getArch()==llvm::Triple::riscv64) {
         cpu="generic-rv64";
-        features="+m,+a,+f,+d,+c,+zicsr,+zifencei";
-        settings.MCOptions.ABIName="lp64d";
+        features=bare?"+m,+a,+c,+zicsr,+zifencei":"+m,+a,+f,+d,+c,+zicsr,+zifencei";
+        settings.MCOptions.ABIName=bare?"lp64":"lp64d";
     }
     if (triple.getArch()==llvm::Triple::loongarch64) {
         cpu="generic-la64";
@@ -271,7 +274,8 @@ std::unique_ptr<llvm::TargetMachine> machine(const NativeOptions& options,syntre
         settings.MCOptions.ABIName="elfv2";
     }
     auto result=std::unique_ptr<llvm::TargetMachine>(target->createTargetMachine(
-        triple,cpu,features,settings,(plan9 || wasm)?llvm::Reloc::Static:llvm::Reloc::PIC_,std::nullopt,level));
+        triple,cpu,features,settings,(bare || plan9 || wasm)?llvm::Reloc::Static:llvm::Reloc::PIC_,
+        bare?std::optional(llvm::CodeModel::Medium):std::nullopt,level));
     if (!result) codegen_error("unable to create target machine");
     const auto layout=result->createDataLayout();
     if (router && layout.getPointerSizeInBits()!=32)
@@ -323,25 +327,37 @@ struct NativeGraph {
     std::unordered_map<std::string_view,std::vector<bool>> blocks;
     std::unordered_set<std::string_view> workers;
     std::vector<const Function*> discovered;
+    std::vector<std::size_t> parents;
+    std::string path(std::size_t index) const {
+        std::vector<std::string_view> names;
+        for (;index!=SIZE_MAX;index=parents.at(index)) names.push_back(discovered.at(index)->name);
+        std::string result;
+        for (auto i=names.rbegin();i!=names.rend();++i) {
+            if (!result.empty()) result+=" -> ";
+            result+=*i;
+        }
+        return result;
+    }
     std::vector<const Function*> ordered;
 };
 NativeGraph native_graph(const VerifiedModule& input,std::span<const Function* const> roots) {
     NativeGraph graph;
     for (const auto& f:input.get().functions) graph.definitions.emplace(f.name,&f);
-    auto visit=[&](const Function& fn) {
+    auto visit=[&](const Function& fn,std::size_t parent) {
+        graph.parents.push_back(parent);
         graph.blocks.emplace(fn.name,reachable_blocks(fn));
         graph.discovered.push_back(&fn);
     };
-    for (auto* root:roots) if (!graph.blocks.contains(root->name)) visit(*root);
+    for (auto* root:roots) if (!graph.blocks.contains(root->name)) visit(*root,SIZE_MAX);
     for (std::size_t q=0;q<graph.discovered.size();++q) {
         const auto& fn=*graph.discovered[q];
         const auto& reachable=graph.blocks.at(fn.name);
         for (std::size_t i=0;i<fn.blocks.size();++i) if (reachable[i]) {
             for (const auto& inst:fn.blocks[i].instructions) {
                 for (const auto& target:inst.task_callees)
-                    if (!graph.blocks.contains(target)) visit(*graph.definitions.at(target));
+                    if (!graph.blocks.contains(target)) visit(*graph.definitions.at(target),q);
                 if ((inst.op==Op::Call || inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) &&
-                    !graph.blocks.contains(inst.callee)) visit(*graph.definitions.at(inst.callee));
+                    !graph.blocks.contains(inst.callee)) visit(*graph.definitions.at(inst.callee),q);
             }
         }
     }
@@ -1244,7 +1260,14 @@ class Generator {
         }
     }
     void inventory() {
-        for (const auto* f:code_.discovered) inventory(*f);
+        const bool bare=module_.getTargetTriple().str()==objects::bare_riscv;
+        for (std::size_t i=0;i<code_.discovered.size();++i) {
+            const auto& fn=*code_.discovered[i];
+            inventory(fn);
+            if (bare) for (auto [needed,name]:objects::runtimes(entry_))
+                if (needed) throw Diagnostic("E_TARGET","riscv64-none cannot use runtime "+
+                    std::string(name)+" via "+code_.path(i),fn.span);
+        }
     }
 
     // Only partitioned process builds use this internal ABI. The wrapper
@@ -4668,6 +4691,13 @@ std::vector<std::string> object_imports(const NativeObject& object) {
     llvm::StringRef bytes(reinterpret_cast<const char*>(object.object.data()),object.object.size());
     auto image=llvm::object::ObjectFile::createObjectFile(llvm::MemoryBufferRef(bytes,"syntrel"));
     if (!image) codegen_error(llvm::toString(image.takeError()));
+    if (object.target==objects::bare_riscv) {
+        if (!llvm::isa<llvm::object::ELFObjectFileBase>(image->get()))
+            throw Diagnostic("E_TARGET","riscv64-none requires ELF");
+        for (const auto& section:(*image)->sections())
+            if (llvm::object::ELFSectionRef(section).getFlags() & llvm::ELF::SHF_TLS)
+                throw Diagnostic("E_TARGET","riscv64-none cannot use thread-local storage");
+    }
     std::vector<std::string> imports;
     for (const auto& symbol:(*image)->symbols()) {
         auto flags=symbol.getFlags();
@@ -4684,7 +4714,13 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
                                   detail::ResultBuffer mode) {
     auto generated=detail::prepare_native(module,entry,options,mode);
     auto bytes=object_bytes(generated);
-    return {generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes)};
+    NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes)};
+    if (object.target==objects::bare_riscv) {
+        const auto imports=object_imports(object);
+        if (!imports.empty()) throw Diagnostic("E_TARGET","riscv64-none requires external symbol "+
+            imports.front()+" in "+std::string(entry),module.function(entry).span);
+    }
+    return object;
 }
 NativeObject emit_object(const VerifiedModule& module,std::string_view entry,NativeOptions options) {
     return packed_object(module,entry,options,detail::ResultBuffer::Caller);

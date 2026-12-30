@@ -1,0 +1,3 @@
+# Page number for a 4 KiB page. The caller supplies the physical address.
+function frame(address: UInt[64]) -> UInt[64]:
+    return address >> 12

@@ -15,7 +15,7 @@ def run(*args, fail=False):
         assert p.returncode and b"E_TARGET" in p.stderr and not p.stdout, p
     else:
         assert p.returncode == 0, p
-    return p.stdout.decode()
+    return (p.stderr if fail else p.stdout).decode()
 
 
 def check_header(name, data):
@@ -64,7 +64,7 @@ def check_header(name, data):
     elif name.startswith("windows-"):
         machine = {"arm64": 0xaa64, "x64": 0x8664, "386": 0x14c}[name.split("-")[1]]
         assert struct.unpack_from("<H", data)[0] == machine
-    elif name in bsd | sunos | plan9 or name.startswith(("linux-", "android-")):
+    elif name in bsd | sunos | plan9 | bare or name.startswith(("linux-", "android-")):
         order = ">" if name in big_endian else "<"
         wide = not name.endswith("-386")
         assert data[:6] == b"\x7fELF" + bytes([2 if wide else 1, 2 if order == ">" else 1])
@@ -121,7 +121,9 @@ if "linux-ppc64" in extra:
     bsd.add("openbsd-ppc64")
     big_endian.add("openbsd-ppc64")
     elf["openbsd-ppc64"] = (21, 2)
-if "linux-riscv64" in extra:
+bare = {"riscv64-none"} if "linux-riscv64" in extra else set()
+if bare:
+    elf["riscv64-none"] = (243, 1)  # RVC with soft-float LP64
     bsd.add("openbsd-riscv64")
     elf["openbsd-riscv64"] = (243, 5)
 elf.update({name: (3, 0) for name in bsd if name.endswith("-386")})
@@ -129,7 +131,7 @@ aix = {"aix-ppc64"} if "linux-ppc64" in extra else set()
 plan9 = {"plan9-386", "plan9-x64"} | ({"plan9-arm"} if has_arm else set())
 elf["plan9-386"] = (3, 0)
 packed = wasm | sunos | bsd | aix | plan9
-assert set(targets) == packed | extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
+assert set(targets) == bare | packed | extra | arm32 | mips | {f"{os}-{arch}" for os in ("macos", "linux", "windows", "android", "ios-simulator")
                         for arch in ("arm64", "x64")} | {"windows-x64-gnu", "windows-arm64-gnu", "windows-386", "ios-arm64"}
 source = Path(__file__).resolve().parents[2] / "examples/working/fixed_add.lsyn"
 with tempfile.TemporaryDirectory() as d:
@@ -157,6 +159,37 @@ with tempfile.TemporaryDirectory() as d:
         assert "runtime\tbigint" in report, (function, report)
     for mode in ("--both", "--aot"):
         assert "1 passed" in run("test", mode, shifts)
+
+    if bare:
+        name = "riscv64-none"
+        assert targets[name] == "riscv64-unknown-none-elf"
+        original = obj.read_bytes()
+        cases = Path(d) / "bare.lsyn"
+        cases.write_text("""function leaf(x: UInt[64]) -> UInt[64]:
+    val n: Int = 12
+    return x >> n
+
+function middle(x: UInt[64]) -> UInt[64]:
+    return leaf(x)
+
+function page(x: UInt[64]) -> UInt[64]:
+    return middle(x)
+
+function real(x: Float[64]) -> Float[64]:
+    return x
+
+function size(data: Bytes) -> UInt[64]:
+    return data.byte_length()
+""")
+        for fn, diagnostic in [("page", "bigint via page -> middle -> leaf"),
+                               ("real", "float via real"), ("size", "blob via size")]:
+            for args in [(name,), (targets[name], "--report")]:
+                error = run("emit-object", cases, fn, obj, *args, fail=True)
+                assert diagnostic in error, error
+                assert obj.read_bytes() == original
+        for bad in ("riscv32-unknown-none-elf", "riscv64-unknown-none-gnu"):
+            run("emit-object", source, "add", obj, bad, fail=True)
+            assert obj.read_bytes() == original
 
     fixture = Path(d) / "sample.lsyn"
     fixture.write_text("function size(data: Bytes) -> UInt[64]:\n    return data.byte_length()\n")
@@ -202,7 +235,7 @@ with tempfile.TemporaryDirectory() as d:
 
     # Process metadata and the patched stack frame word use target byte order.
     tcp = Path(__file__).resolve().parent / "fixtures/tcp_echo.lsyn"
-    for name in sorted(packed - {"openbsd-x64"}):
+    for name in sorted((packed | bare) - {"openbsd-x64"}):
         run("emit-process", tcp, obj, name, fail=True)
         run("build", "--target", name, tcp, obj, fail=True)
         assert obj.read_bytes() == original

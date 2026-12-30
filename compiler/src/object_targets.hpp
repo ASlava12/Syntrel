@@ -1,5 +1,6 @@
 #pragma once
 #include "native_call.hpp"
+#include <array>
 #include <ostream>
 
 namespace lang::objects {
@@ -9,6 +10,7 @@ struct Target {
 
 // Baselines for the packed ABI. The host application's deployment target
 // must match or exceed the object minimum, including the simulator variant.
+inline constexpr std::string_view bare_riscv="riscv64-unknown-none-elf";
 inline constexpr Target targets[] = {
 #ifdef SYNTREL_LLVM_WEBASSEMBLY
     {"js-wasm", "wasm32-unknown-unknown"},
@@ -39,6 +41,7 @@ inline constexpr Target targets[] = {
     {"linux-mips", "mips-unknown-linux-gnu"},
 #endif
 #ifdef SYNTREL_LLVM_RISCV
+    {"riscv64-none", bare_riscv},
     {"linux-riscv64", "riscv64-unknown-linux-gnu"},
 #endif
 #ifdef SYNTREL_LLVM_LOONGARCH
@@ -99,14 +102,18 @@ inline std::string resolve_process(std::string_view name) {
     return resolve(name);
 }
 
+inline auto runtimes(const NativeEntry& e) {
+    return std::array<std::pair<bool,const char*>,9>{{
+        {e.bigint_runtime,"bigint"}, {e.blob_runtime,"blob"}, {e.list_runtime,"list"},
+        {e.float_runtime,"float"}, {e.io_runtime,"console"}, {e.files_runtime,"files"},
+        {e.capture_runtime,"capture"}, {e.task_runtime,"tasks"}, {e.tcp_runtime,"tcp"}}};
+}
+
 inline void report(std::ostream& out,const NativeObject& object) {
     const auto& e=object.entry;
     out<<"target\t"<<object.target<<"\nentry\t"<<detail::native_entry_symbol(e)
        <<"\nobject_bytes\t"<<object.object.size()<<'\n';
-    for (const auto& [needed,name]:std::initializer_list<std::pair<bool,const char*>>{
-        {e.bigint_runtime,"bigint"}, {e.blob_runtime,"blob"}, {e.list_runtime,"list"},
-        {e.float_runtime,"float"}, {e.io_runtime,"console"}, {e.files_runtime,"files"},
-        {e.capture_runtime,"capture"}, {e.task_runtime,"tasks"}})
+    for (const auto& [needed,name]:runtimes(e))
         if (needed) out<<"runtime\t"<<name<<'\n';
     for (const auto& symbol:object_imports(object)) out<<"undefined\t"<<symbol<<'\n';
 }
