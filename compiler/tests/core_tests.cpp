@@ -2,6 +2,7 @@
 #include "lang/file_runtime.h"
 #include "lang/interpreter.hpp"
 #include "../src/mir_charge.hpp"
+#include "../src/array_bounds.hpp"
 #include <iostream>
 #include <functional>
 #include <future>
@@ -16,6 +17,29 @@ std::size_t checks = 0;
 void check(bool condition, std::string_view message) {
     ++checks;
     if (!condition) throw std::runtime_error(std::string(message));
+}
+void array_congruences() {
+    using detail::array_bounds::Congruence;
+    using U=std::uint64_t;
+    // Compare against concrete reachable values, including unequal steps
+    // and nonzero starting residues, without using gcd in the oracle.
+    for (U a=0;a<8;++a) for (U b=0;b<8;++b)
+        for (U x=0;x<8;++x) for (U y=0;y<8;++y) {
+            const auto one=Congruence{a,0}.join({a+x,0});
+            const auto two=Congruence{b,0}.join({b+y,0});
+            const auto both=one.join(two);
+            for (U i=0;i<8;++i) {
+                for (U n:{a+i*x,b+i*y}) {
+                    check(both.tighten(n)==n,"join lost a concrete index");
+                    check(both.plus(3).tighten(n+3)==n+3,"step lost a concrete index");
+                }
+            }
+        }
+    constexpr U max=UINT64_MAX;
+    check(Congruence{0,0}.join({max,0})==Congruence{0,max},"wide stride");
+    check(Congruence{max-1,max}.plus(max-1)==Congruence{max-2,max},"modular addition");
+    check(Congruence{max,0}.plus(1)==Congruence{},"exact checked overflow");
+    check(Congruence{1,3}.tighten(9)==7,"nonzero starting residue");
 }
 void rejects(std::string_view code, const std::function<void()>& test, std::optional<Span> span = {}) {
     ++checks;
@@ -1194,7 +1218,7 @@ void transfer_verification() {
 }
 int main() {
     try {
-        numeric(); control(); invalid(); aggregate_verification(); named_product_verification(); sum_verification(); contract_verification(); refinement_verification(); checked_conversion_verification(); checked_construction_verification(); blob_verification(); shared_capture_release(); sequence_verification(); array_verification(); view_indices(); indexed_assignment_verification(); transfer_verification(); stream_verification();
+        numeric(); array_congruences(); control(); invalid(); aggregate_verification(); named_product_verification(); sum_verification(); contract_verification(); refinement_verification(); checked_conversion_verification(); checked_construction_verification(); blob_verification(); shared_capture_release(); sequence_verification(); array_verification(); view_indices(); indexed_assignment_verification(); transfer_verification(); stream_verification();
         std::cout << "Core: " << checks << " checks, 0 failures\n";
         return 0;
     } catch (const std::exception& e) {

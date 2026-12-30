@@ -32,10 +32,13 @@ with tempfile.TemporaryDirectory() as folder:
     for name, count in (("run3", 1), ("run0", 0), ("shifted", 1), ("wrong", 0),
                         ("after", 0), ("store", 3), ("merge", 0), ("decreasing", 1),
                         ("guarded", 1), ("signed_index", 0), ("empty_read", 0),
-                        ("offset", 0), ("unsafe_write", 2)):
+                        ("offset", 0), ("unsafe_write", 2), ("even", 2), ("odd", 1),
+                        ("triples", 1), ("mixed", 1), ("uneven", 0), ("dynamic", 0),
+                        ("wrapped", 0), ("write_pairs", 3), ("incomplete_write", 2)):
         check_count(fixture, name, count)
     for args in (("wrong",), ("after",), ("merge", "true"), ("unsafe_write", "3"),
                  ("signed_index", "-1"), ("empty_read", "0"), ("offset", "2"),
+                 ("odd",), ("incomplete_write",), ("uneven", "false"), ("dynamic", "1"), ("wrapped",),
                  ("unsafe_write", str(2**64 - 1))):
         for mode in ("run", "jit"):
             run(mode, fixture, *args, invalid=True)
@@ -65,3 +68,26 @@ with tempfile.TemporaryDirectory() as folder:
                     if not fails:
                         assert result == ("5" if access else "0"), (path.read_text(), i, result)
                 check_count(path, "edge", int(not any(invalid)))
+
+    # Independent oracle: enumerate each concrete progression and compare
+    # interpreter, JIT and guard count, including partial final groups.
+    for step in range(2, 8):
+        for start in range(step):
+            for size in (2 * step - 1, 2 * step, 2 * step + 1):
+                for offset in sorted({1, step - 1, step}):
+                    path.write_text(f"""function walk() -> UInt[64]:
+    val values = array.fill(1 as UInt[64], {size})
+    var i: UInt[64] = {start}
+    var acc: UInt[64] = 0
+    while i < {size}:
+        acc += values[i + {offset}]
+        i += {step}
+    return acc
+""")
+                    indices = range(start, size, step)
+                    safe = all(i + offset < size for i in indices)
+                    check_count(path, "walk", int(safe))
+                    for mode in ("run", "jit"):
+                        result = run(mode, path, "walk", invalid=not safe)
+                        if safe:
+                            assert int(result) == len(indices), (path.read_text(), mode, result)
