@@ -805,6 +805,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
         add_test(NAME cli_riscv_tasks COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/cli_riscv_tasks.py" "$<TARGET_FILE:syntrel>")
         set_tests_properties(cli_riscv_tasks PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
+        add_test(NAME cli_riscv_parallel COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_riscv_parallel.py" "$<TARGET_FILE:syntrel>")
+        set_tests_properties(cli_riscv_parallel PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)
         add_test(NAME cli_riscv_boot COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/cli_riscv_boot.py" "$<TARGET_FILE:syntrel>")
         set_tests_properties(cli_riscv_boot PROPERTIES TIMEOUT 90 SKIP_RETURN_CODE 77)

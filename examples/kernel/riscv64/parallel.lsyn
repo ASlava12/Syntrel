@@ -1,0 +1,36 @@
+from std import scheduler
+from std import riscv_virt
+
+# Each hart runs the same code, with private inputs, output and stack.
+function partial(count: UInt[64], workers: UInt[64], worker: UInt[64]) -> UInt[64]:
+    effects []
+    val (low, high) = scheduler.split_range(count, workers, worker).value_or((0, 0))
+    var i = low
+    var total: UInt[64] = 0
+    while i < high:
+        i += 1
+        total += i
+    return total
+
+# Only hart zero prints, after acquiring every completion flag.
+function report(count: UInt[64], workers: UInt[64], sums: Array[UInt[64], 8]) -> Bool:
+    effects [io]
+    if workers == 0 or workers > sums.length() or count > 1000000:
+        return false
+    var total: UInt[64] = 0
+    var i: UInt[64] = 0
+    while i < workers:
+        val (low, high) = scheduler.split_range(count, workers, i).value_or((0, 0))
+        val expected = (high * (high + 1) - low * (low + 1)) // 2
+        if sums[i] != expected:
+            return false
+        total += sums[i]
+        i += 1
+    if total != (count * (count + 1)) // 2:
+        return false
+    i = 0
+    while i < workers:
+        if not riscv_virt.put_hex(sums[i]) or not riscv_virt.put_byte(32):
+            return false
+        i += 1
+    return riscv_virt.put_hex(total) and riscv_virt.put_byte(10)

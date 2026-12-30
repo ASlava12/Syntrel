@@ -16,17 +16,33 @@ for current in range(64):
         expected = f"Some({(after or ready)[0]})" if ready else "None"
         program.append(f"    assert scheduler.round_robin({mask}, {current}) == {expected}")
 
+# Exhaustively check short uneven ranges and boundaries near UInt[64].max.
+maximum = (1 << 64) - 1
+program.extend(["", "@test", "function ranges():",
+                "    assert scheduler.split_range(42, 0, 0) == None",
+                "    assert scheduler.split_range(42, 2, 2) == None"])
+for workers in range(1, 9):
+    for count in (0, 1, workers - 1, workers, workers + 1, 29, maximum):
+        low = 0
+        for worker in range(workers):
+            # Repeated ceiling division of the remaining work, with Python integers.
+            left = workers - worker
+            high = low + (count - low + left - 1) // left
+            program.append(f"    assert scheduler.split_range({count}, {workers}, {worker}) == Some(({low}, {high}))")
+            low = high
+        assert low == count
+program.append(f"    assert scheduler.split_range({maximum}, {maximum}, {maximum-1}) == Some(({maximum-1}, {maximum}))")
+
 with tempfile.TemporaryDirectory() as work:
     src = Path(work) / "policy.lsyn"
     src.write_text("\n".join(program) + "\n")
     for mode in ("--both", "--aot"):
         output = subprocess.check_output([sys.argv[1], "test", mode, src], timeout=40)
-        assert b"64 passed, 0 failed" in output, output[-200:]
+        assert b"65 passed, 0 failed" in output, output[-200:]
 
 # Compare the configurable loader policy with an independent ready-set model.
 loader = Path(__file__).resolve().parents[2] / "examples/kernel/riscv64/loader.lsyn"
 cases = [loader.read_text()]
-maximum = (1 << 64) - 1
 
 
 def model(slot, mask, last, total, event, slots):

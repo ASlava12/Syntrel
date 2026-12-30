@@ -17,3 +17,18 @@ public function round_robin(ready: UInt[64], current: UInt[6]) -> Option[UInt[6]
             return Some(slot)
         remaining -= 1
     return None
+
+# Half-open contiguous slice for one worker. Earlier workers take one
+# extra item when the count is uneven. Empty slices are valid.
+public function split_range(count: UInt[64], workers: UInt[64], worker: UInt[64]) -> Option[(UInt[64], UInt[64])]:
+    effects []
+    if worker >= workers:
+        return None
+    val width = count // workers
+    val extra = count % workers
+    var low = width * worker
+    if worker < extra:
+        low += worker
+        return Some((low, low + width + 1))
+    low += extra
+    return Some((low, low + width))
