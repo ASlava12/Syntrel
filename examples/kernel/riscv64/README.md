@@ -40,6 +40,46 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
 | `address >> 4` | Пусто | 1 | Номер не помещается в байт |
 | `address << 63` | Пусто | 2 | Переполнение при сдвиге |
 
+## Виртуальная память Sv39 (ADR 1076)
+
+[Команды запуска](#вытеснение-двух-задач-adr-1072) собирают две задачи,
+которые используют один и тот же виртуальный диапазон стека
+`[0x801e0000, 0x801f0000)`. В каждой задаче он отображён на свои 16
+последовательных физических страниц. Обе соседние страницы оставлены
+без отображения. Общие код и константы сохраняют свои адреса.
+Ядро работает в M-mode с физическими адресами.
+
+[Модуль std.sv39](../../../stdlib/std/sv39.lsyn) формирует значения
+для [базового режима Sv39](https://docs.riscv.org/reference/isa/v20240411/priv/supervisor.html).
+Функции принимают физические адреса, выровненные по 4096 байт
+и меньшие 2⁵⁶. При ошибке они возвращают `None`.
+
+| Функция | Результат |
+|---|---|
+| `root(address)` | Значение регистра `satp` для ASID 0 |
+| `table(address)` | Ссылка на таблицу следующего уровня |
+| `user_page(address)` | Читаемая страница U-mode |
+| `user_page(address, true)` | Чтение и запись |
+| `user_page(address, false, true)` | Чтение и исполнение |
+| `matches(entry, frame, writable, executable)` | Точное совпадение записи с ожидаемым адресом и флагами |
+
+Запись и исполнение одновременно запрещены политикой модуля.
+Бит A выставляется заранее у всех конечных записей, D — у записываемых.
+Поэтому аппаратный обход таблиц не требует записи в них.
+
+[Загрузчик](tasks.S) резервирует три страницы на задачу, обнуляет их
+и заполняет только нужные записи в одном окне размером 2 МиБ с началом
+в `0x80000000`. Перед возвратом в U-mode он проверяет `satp` и выполняет
+полный `sfence.vma` на текущем аппаратном потоке. Системный вызов вывода
+проверяет обе промежуточные записи и одну или две конечные записи.
+Лимит в 64 байта исключает пересечение трёх страниц.
+
+[Тест QEMU](../../../compiler/tests/cli_riscv_tasks.py) записывает разные
+значения по одному виртуальному адресу, проверяет их после вытеснений
+и сверяет обе физические страницы из M-mode. Отдельно проверяется отказ
+при подмене кадра или прав второй страницы буфера. В этом примере таблицы
+статичны и обе задачи исполняют один код из `work.o`.
+
 ## Вывод из U-mode (ADR 1075)
 
 В профиле `riscv64-virt` пользовательская задача может писать в UART через
@@ -65,16 +105,16 @@ function hello() -> Bool:
 `a1` и номер вызова 2 в `a7`. Прямые обращения к регистрам UART через
 `put_byte` по-прежнему предназначены для M-mode.
 
-Перед чтением первого байта [write_size](tasks.lsyn) проверяет адрес
+Перед чтением первого байта [write_source](memory.lsyn) проверяет адрес
 по границам стека текущей задачи, затем сравнивает длину с остатком до
-верхней границы. Недопустимый диапазон даёт ноль без частичной записи.
+верхней границы. Для каждой затронутой страницы сверяются физический кадр
+и права доступа. Недопустимый диапазон даёт ноль без частичной записи.
 Обработчик копирует данные на стек ядра, вызывает `console` и сдвигает
 сохранённый `mepc` на четыре байта. Задача продолжает работу с результатом
 в `a0`. Остальные целочисленные регистры сохраняются.
 
-Этот вызов рассчитан на одно ядро без виртуальной памяти и без смены
-владельца стека во время копирования. Проверка физического диапазона
-не подходит для произвольных виртуальных адресов. Оба метода требуют
+Этот вызов рассчитан на один аппаратный поток и неизменяемые отображения
+стека во время копирования. Оба метода требуют
 эффекта `io` и обработчика этого ABI. В интерпретаторе и на других
 платформах попытка вызова даёт `E_TARGET`.
 
@@ -87,12 +127,14 @@ function hello() -> Bool:
 
 Команды для запуска приведены [ниже](#вытеснение-двух-задач-adr-1072).
 Проверенная конфигурация — QEMU virt без прошивки, один аппаратный поток,
-16 записей PMP и режим Bare без таблиц страниц. Два экземпляра одной
+16 записей PMP и трансляция адресов Sv39. Два экземпляра одной
 программы используют общие инструкции и константы. У каждой задачи свой стек.
 
 Перед каждым `mret` [ядро](tasks.S) проверяет режим возврата, устанавливает
-три диапазона [PMP в режиме TOR](https://docs.riscv.org/reference/isa/v20240411/priv/machine.html)
-и сверяет значения регистров с заданными. Права для U-mode приведены в таблице.
+четыре диапазона [PMP в режиме TOR](https://docs.riscv.org/reference/isa/v20240411/priv/machine.html)
+и сверяет значения регистров с заданными. Четвёртый диапазон позволяет
+аппаратному механизму трансляции читать таблицы текущей задачи. Самим
+задачам таблицы не отображаются. Итоговые права U-mode приведены ниже.
 
 | Область | Права |
 |---|---|
@@ -180,15 +222,18 @@ function check_region(base: UInt[64], limit: UInt[64]) -> Option[Bool]:
 ```sh
 src=examples/kernel/riscv64
 out=$(mktemp -d)
-for fn in work schedule report completion write_size console; do
+for fn in work schedule report completion console; do
     syntrel emit-object "$src/tasks.lsyn" "$fn" "$out/$fn.o" riscv64-virt --stack-guard --export "$fn"
+done
+for fn in descriptors write_source; do
+    syntrel emit-object "$src/memory.lsyn" "$fn" "$out/$fn.o" riscv64-virt --stack-guard --export "$fn"
 done
 syntrel emit-object "$src/stacks.lsyn" stacks "$out/stacks.o" riscv64-virt --stack-guard --export stacks
 syntrel emit-object "$src/trap.lsyn" fault "$out/trap.o" riscv64-virt --stack-guard --export fault
 llvm-mc -I "$src" -triple=riscv64-unknown-none-elf -mattr=+m,+a,+c,+zicsr,+zifencei \
     -filetype=obj "$src/tasks.S" -o "$out/tasks.o"
 ld.lld -m elf64lriscv --no-relax --no-undefined -static -T "$src/virt.ld" \
-    "$out/tasks.o" "$out/stacks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/completion.o" "$out/write_size.o" "$out/console.o" "$out/trap.o" -o "$out/tasks.elf"
+    "$out/tasks.o" "$out/stacks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/completion.o" "$out/descriptors.o" "$out/write_source.o" "$out/console.o" "$out/trap.o" -o "$out/tasks.elf"
 llvm-nm -u "$out/tasks.elf"
 qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
     -icount shift=3 -monitor none -serial stdio -nic none -kernel "$out/tasks.elf"

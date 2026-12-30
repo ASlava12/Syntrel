@@ -22,8 +22,10 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     image = root / "tasks.elf"
     objects = []
-    for name in ("work", "schedule", "report", "completion", "write_size", "console", "fault", "stacks"):
+    for name in ("work", "schedule", "report", "completion", "descriptors", "write_source", "console", "fault", "stacks"):
         source = src / {"fault": "trap.lsyn", "stacks": "stacks.lsyn"}.get(name, "tasks.lsyn")
+        if name in ("write_source", "descriptors"):
+            source = src / "memory.lsyn"
         obj = root / (name + ".o")
         report = run(cli, "emit-object", source, name, obj, "riscv64-virt",
                      "--stack-guard", "--export", name, "--report")
@@ -52,6 +54,9 @@ with tempfile.TemporaryDirectory() as work:
                    (line.split() for line in run("llvm-nm", "--defined-only", image).decode().splitlines())}
         assert symbols["stack_top"] <= symbols["pool_base"] < symbols["pool_limit"] <= symbols["trap_stack_bottom"]
         assert symbols["pool_base"] % 4096 == 0
+        assert symbols["tables_base"] % 4096 == 0
+        assert symbols["tables_end"] - symbols["tables_base"] == 6 * 4096
+        assert symbols["pool_limit"] <= symbols["tables_base"] < symbols["tables_end"] <= symbols["trap_stack_bottom"]
         for key in ("user_begin", "user_end", "user_data_begin", "user_data_end"):
             assert symbols[key] % 4096 == 0
         assert symbols["user_begin"] == symbols["task_start"] < symbols["work_begin"]
@@ -79,10 +84,9 @@ with tempfile.TemporaryDirectory() as work:
         assert second == sum(i ^ 93 for i in range(b)), second
         assert n >= 2 and m >= 2, (n, m)
 
-    # A pointer into the other stack or a misaligned pointer cannot be resumed.
-    boot(template.replace("ld t1, 24(t1)", "ld t1, 8(t1)"), 6)
-    boot(template.replace("ld t1, 24(t1)", "ld t1, 16(t1)"), 6)
-    boot(template.replace("ld t1, 24(t1)", "ld t1, 24(t1)\n    addi t1, t1, -8"), 6)
+    # Only the common virtual range can be resumed, never a physical alias.
+    for bad_sp in ("la t1, pool_limit", "li t1, USER_BOTTOM", "li t1, USER_TOP - 8"):
+        boot(template.replace("li t1, USER_TOP", bad_sp, 1), 6)
     boot(template.replace("li a4, 8192", "li a4, 0"), 7)
     # Invalid selections must not become indexes or resume a non-runnable slot.
     for index in (1, 2):
@@ -115,7 +119,7 @@ verify_gap:
     addi t2, t2, 8
     bltu t2, t3, verify_gap
 """
-    marked = template.replace("    # Construct the suspended", marker + "    # Construct the suspended")
+    marked = template.replace("    # Build immutable Sv39", marker + "    # Build immutable Sv39")
     marked = marked.replace("all_done:\n", "all_done:\n" + verify)
     assert boot(marked)[2] >= 2
     boot(marked.replace("verify_gap:\n", "    sd zero, 0(t2)\nverify_gap:\n"), 1, prefix=b"AB")
@@ -128,20 +132,29 @@ verify_gap:
     boot(template.replace("li t1, 128", "li t1, 0x1880"), 12)
     boot(template.replace("csrw pmpaddr3, t3", "csrw pmpaddr3, t2"), 12)
 
+    boot(template.replace("csrw pmpaddr7, a5", "csrw pmpaddr7, a4"), 12)
+    boot(template.replace("csrw satp, a0", "csrw satp, zero"), 12)
+    boot(template.replace("sd t1, 0(t0)\n    # VA", "sd zero, 0(t0)\n    # VA"), 12)
+
     # Deliver a fault in one U slot after real timer switches. The peer must
     # finish and report the exact checksum. Both slots run the same RX code.
     short = template.replace("2000003", "30007").replace("3000007", "50021")
     totals = [sum(i ^ seed for i in range(50021)) for seed in (17, 93)]
     for slot, instruction, cause in [
-        (0, "la t0, pool_limit; ld t1, -8(t0)", 5),
-        (1, "la t0, pool_base; sd zero, 0(t0)", 7),
-        (0, "la t0, pool_base; li t1, 65536; add t0, t0, t1; sd zero, 0(t0)", 7),
-        (0, "la t0, state; ld t1, 0(t0)", 5),
-        (0, "la t0, task_start; sw zero, 0(t0)", 7),
-        (0, "la t0, user_data_begin; sd zero, 0(t0)", 7),
-        (0, "li t0, 0x10000000; sb zero, 0(t0)", 7),
-        (0, "jr sp", 1),
-        (0, "la t0, choose_task; jr t0", 1),
+        (0, "la t0, pool_limit; ld t1, -8(t0)", 13),
+        (1, "la t0, pool_base; sd zero, 0(t0)", 15),
+        (0, "la t0, pool_base; li t1, 65536; add t0, t0, t1; sd zero, 0(t0)", 15),
+        (0, "la t0, state; ld t1, 0(t0)", 13),
+        (0, "la t0, task_start; sw zero, 0(t0)", 15),
+        (0, "la t0, user_data_begin; sd zero, 0(t0)", 15),
+        (0, "li t0, 0x10000000; sb zero, 0(t0)", 15),
+        (0, "jr sp", 12),
+        (0, "la t0, choose_task; jr t0", 12),
+        (0, "la t0, tables_base; ld t1, 0(t0)", 13),
+        (0, "la t0, pool_base; ld t1, 0(t0)", 13),
+        (0, "ld t0, -8(s1)", 13),
+        (1, "li t0, USER_TOP; sd zero, 0(t0)", 15),
+        (0, "csrr t0, satp", 2),
         (0, "csrw pmpcfg0, zero", 2),
         (0, "li a7, 42", 8),
         (0, "li a0, 40", 8),
@@ -169,6 +182,30 @@ checked_peer:""".replace("SLOT", str(slot)))
         assert result[slot] == cause and result[1 - slot] == totals[1 - slot], (instruction, result)
         assert min(result[2:]) >= 2, result
     assert boot(short.replace("    ecall", "    unimp"), 11)[:2] == [2, 2]
+
+    # Both slots write at the same virtual address and observe their own
+    # value after timer switches. Check physical backing from M-mode too.
+    shared_va = short.replace("    li t0, 17", """
+    li t0, USER_BOTTOM
+    bne s1, t0, bad_alias
+    addi t0, s0, 71
+    sd t0, 0(s1)
+    li t0, 17""").replace("    ld a1, 16(sp)", """
+    ld t0, 0(s1)
+    addi t1, s0, 71
+    bne t0, t1, bad_alias
+    ld a1, 16(sp)""").replace("    unimp", "bad_alias:\n    unimp")
+    shared_va = shared_va.replace("all_done:", """all_done:
+    la t0, task_bounds
+    ld t1, 0(t0)
+    ld t2, 16(t0)
+    ld t1, 0(t1)
+    ld t2, 0(t2)
+    li t3, 71
+    bne t1, t3, fail
+    li t3, 72
+    bne t2, t3, fail""")
+    assert min(boot(shared_va)[2:]) >= 2
 
     # Raw requests exercise the kernel independently of the typed U wrapper.
     # Preserve the input registers other than a0 and resume after each ecall.
@@ -221,6 +258,25 @@ normal_work:
 """
     checked = short.replace("    addi sp, sp, -32\n    li t0, 17", requests + "    addi sp, sp, -32\n    li t0, 17")
     assert boot(checked, prefix=b"ZZ" + bytes(range(64, 0, -1)))[:2] == [sum(i ^ 17 for i in range(30007)), totals[1]]
+
+    # Remove or change a leaf after boot. A two-page request must fail
+    # without leaking its first half, even when only the last PTE is bad.
+    split = "li a0, 4064; add a0, s1, a0"
+    denied = "\n    bnez s0, normal_work\n" + request(split, 64, 0)
+    denied += "\n    j normal_work\nbad_write:\n    unimp\nnormal_work:\n"
+    for index, mask in [(0, 1), (1, 1), (1, 16), (1, 1024)]:
+        corrupt = short.replace("    addi sp, sp, -32\n    li t0, 17",
+                                denied + "    addi sp, sp, -32\n    li t0, 17")
+        corrupt = corrupt.replace("    la t0, other_context\n    li t1, USER_TOP", f"""
+    la t0, tables_base
+    li t1, 8192 + ((USER_BOTTOM >> 12) & 511) * 8 + {index * 8}
+    add t0, t0, t1
+    ld t1, 0(t0)
+    xori t1, t1, {mask}
+    sd t1, 0(t0)
+    la t0, other_context
+    li t1, USER_TOP""")
+        assert boot(corrupt)[:2] == [sum(i ^ 17 for i in range(30007)), totals[1]]
 
     # Check the compiled array layout and a dynamic count at the U/M boundary.
     client = root / "client.lsyn"

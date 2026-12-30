@@ -62,15 +62,6 @@ function completion(cause: UInt[64], syscall: UInt[64], status: UInt[64], value:
         return (value, 0)
     return (cause, 1)
 
-# Check the complete range before the first M-mode load, without ptr + count.
-function write_size(bottom: UInt[64], top: UInt[64], address: UInt[64], count: UInt[64]) -> UInt[64]:
-    effects []
-    if address < bottom or address >= top or count > 64:
-        return 0
-    if count > top - address:
-        return 0
-    return count
-
 # The kernel supplies a private, zero-padded copy of the validated bytes.
 function console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
     effects [io]

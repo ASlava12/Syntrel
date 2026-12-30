@@ -8,7 +8,19 @@ pool_base:
     .zero 33 * 4096
 pool_limit:
 
+# Both tasks use the same virtual stack and unmapped adjacent pages.
+.equ USER_BOTTOM, 0x801e0000
+.equ USER_TOP, 0x801f0000
+.section .tables,"aw",@nobits
+.balign 4096
+tables_base:
+    .zero 6 * 4096
+tables_end:
+
 .section .bss
+.balign 16
+roots:
+    .zero 16
 .balign 16
 task_bounds:
     .zero 32
@@ -69,10 +81,77 @@ tasks_start:
     bne t5, t6, allocation_failed
     addi sp, sp, 32
 
-    # Construct the suspended task's first mret. Slot 2 holds its private sp.
+    # Build immutable Sv39 tables on the bootstrap stack before the first mret.
+    la t0, tables_base
+    la t1, tables_end
+clear_tables:
+    sd zero, 0(t0)
+    addi t0, t0, 8
+    bltu t0, t1, clear_tables
+    addi sp, sp, -96
+    li s0, 0
+build_root:
+    la s1, tables_base
+    li t0, 12288
+    mul t0, t0, s0
+    add s1, s1, t0
+    sd s1, 0(sp)
+    la t0, user_begin
+    sd t0, 8(sp)
+    la t0, user_data_begin
+    sd t0, 16(sp)
+    la t0, task_bounds
+    slli t1, s0, 4
+    add t0, t0, t1
+    ld t0, 0(t0)
+    sd t0, 24(sp)
+    mv a0, sp
+    li a1, 32
+    addi a2, sp, 32
+    li a3, 48
+    li a4, 65536
+    li a5, 16
+    addi a6, sp, 80
+    la a7, stack_bottom
+    call syntrel_entry_stack_as_descriptors
+    bnez a0, protection_failed
+    .irp offset,32,40,48,56,64,72
+    ld t0, \offset(sp)
+    beqz t0, protection_failed
+    .endr
+    la t0, roots
+    slli t1, s0, 3
+    add t0, t0, t1
+    ld t1, 32(sp)
+    sd t1, 0(t0)
+    # VA [0x80000000, 0x80200000) uses root index 2, middle index 0.
+    ld t0, 40(sp)
+    sd t0, 16(s1)
+    li t1, 4096
+    add s1, s1, t1
+    ld t0, 48(sp)
+    sd t0, 0(s1)
+    add s1, s1, t1
+    la a0, user_begin
+    la a1, user_end
+    ld a2, 56(sp)
+    call map_pages
+    la a0, user_data_begin
+    la a1, user_data_end
+    ld a2, 64(sp)
+    call map_pages
+    li a0, USER_BOTTOM
+    li a1, USER_TOP
+    ld a2, 72(sp)
+    call map_pages
+    addi s0, s0, 1
+    li t0, 2
+    bltu s0, t0, build_root
+    addi sp, sp, 96
+
+    # Construct the suspended task's first mret.
     la t0, other_context
-    la t1, task_bounds
-    ld t1, 24(t1)
+    li t1, USER_TOP
     sd t1, 16(t0)
     la t1, task_start
     sd t1, 256(t0)
@@ -85,8 +164,7 @@ tasks_start:
     sd t1, 8(t0)
     la a7, stack_bottom
     call choose_task
-    la t0, task_bounds
-    ld t1, 8(t0)
+    li t1, USER_TOP
     csrw mscratch, t1
     la sp, trap_stack_top
     addi sp, sp, -272
@@ -131,7 +209,32 @@ run_task:
     unimp
 
 .section .text.start,"ax"
-# Only three TOR ranges match U accesses. Check WARL readback before mret.
+# s1 is the last-level table. Only aligned, disjoint ranges in one window.
+map_pages:
+    li t0, 0x80000000
+    bltu a0, t0, protection_failed
+    li t0, 0x80200000
+    bgtu a1, t0, protection_failed
+    bgeu a0, a1, protection_failed
+    or t0, a0, a1
+    li t1, 4095
+    and t0, t0, t1
+    bnez t0, protection_failed
+    li t0, 4096
+map_next:
+    srli t1, a0, 12
+    andi t1, t1, 511
+    slli t1, t1, 3
+    add t1, s1, t1
+    ld t2, 0(t1)
+    bnez t2, protection_failed
+    sd a2, 0(t1)
+    addi a2, a2, 1024
+    add a0, a0, t0
+    bltu a0, a1, map_next
+    ret
+
+# PMP also grants read-only access for the current hardware page walker.
 install_access:
     ld t0, 264(sp)
     li t1, 0x1800
@@ -166,7 +269,18 @@ install_access:
     srli t5, t5, 2
     csrw pmpaddr4, t4
     csrw pmpaddr5, t5
-    li t6, 0x09000b000d00        # TOR R, OFF, TOR RW, OFF, TOR RX, OFF
+    la a1, state
+    ld a1, 0(a1)
+    li a2, 12288
+    mul a3, a1, a2
+    la a4, tables_base
+    add a4, a4, a3
+    add a5, a4, a2
+    srli a4, a4, 2
+    srli a5, a5, 2
+    csrw pmpaddr6, a4
+    csrw pmpaddr7, a5
+    li t6, 0x090009000b000d00
     csrw pmpcfg0, t6
     csrr a0, pmpcfg0
     bne a0, t6, protection_failed
@@ -174,6 +288,22 @@ install_access:
     csrr a0, pmpaddr\n
     bne a0, t\n, protection_failed
     .endr
+    csrr a0, pmpaddr6
+    bne a0, a4, protection_failed
+    csrr a0, pmpaddr7
+    bne a0, a5, protection_failed
+    la a0, roots
+    slli a1, a1, 3
+    add a0, a0, a1
+    ld a0, 0(a0)
+    li a2, 8
+    slli a2, a2, 60
+    srli a4, a4, 10
+    or a2, a2, a4
+    bne a0, a2, protection_failed
+    csrw satp, a0
+    csrr a1, satp
+    bne a1, a0, protection_failed
     sfence.vma
     ret
 protection_failed:
@@ -192,13 +322,8 @@ check_timer:
     bne t0, t1, complete_task
     # Reject an invalid outgoing stack before it can poison the ready queue.
     csrr t2, mscratch
-    la t3, state
-    ld t3, 0(t3)
-    slli t3, t3, 4
-    la t4, task_bounds
-    add t4, t4, t3
-    ld t3, 0(t4)
-    ld t4, 8(t4)
+    li t3, USER_BOTTOM
+    li t4, USER_TOP
     andi t5, t2, 15
     bnez t5, complete_task
     addi t3, t3, 32
@@ -214,30 +339,64 @@ user_write:
     sd ra, 88(sp)
     la t1, state
     ld t1, 0(t1)
-    slli t1, t1, 4
     la t2, task_bounds
-    add t2, t2, t1
-    ld t3, 0(t2)
-    ld t4, 8(t2)
+    slli t3, t1, 4
+    add t2, t2, t3
+    ld t4, 0(t2)
+    li t3, USER_BOTTOM
     sd t3, 0(sp)
     sd t4, 8(sp)
     sd a0, 16(sp)
     sd a1, 24(sp)
+    # Untrusted addresses only select bounded slots in the trusted leaf.
+    # A request of at most 64 bytes spans at most two pages.
+    li t2, 12288
+    mul t2, t2, t1
+    la t3, tables_base
+    add t2, t2, t3
+    # Check both parent entries without following a pointer from memory.
+    ld t3, 16(t2)
+    li t4, 4096
+    add t2, t2, t4
+    srli t5, t2, 2
+    ori t5, t5, 1
+    bne t3, t5, protection_failed
+    ld t3, 0(t2)
+    add t2, t2, t4
+    srli t5, t2, 2
+    ori t5, t5, 1
+    bne t3, t5, protection_failed
+    add t4, a0, a1
+    addi t4, t4, -1
+    srli t3, a0, 12
+    srli t4, t4, 12
+    andi t3, t3, 511
+    andi t4, t4, 511
+    slli t3, t3, 3
+    slli t4, t4, 3
+    add t3, t3, t2
+    add t4, t4, t2
+    ld t3, 0(t3)
+    ld t4, 0(t4)
+    sd t3, 32(sp)
+    sd t4, 40(sp)
     mv a0, sp
-    li a1, 32
-    addi a2, sp, 64
+    li a1, 48
+    addi a2, sp, 48
     li a3, 8
     li a4, 4096
     li a5, 16
     addi a6, sp, 80
     la a7, trap_stack_bottom
-    call syntrel_entry_stack_as_write_size
+    call syntrel_entry_stack_as_write_source
     bnez a0, error
-    ld t0, 64(sp)
+    ld t0, 48(sp)
     beqz t0, write_return
-    li t1, 64
-    bgtu t0, t1, error
-    ld t1, 176(sp)               # saved a0
+    mv t1, t0
+    ld t0, 24(sp)
+    sd t0, 64(sp)
+    li t2, 64
+    bgtu t0, t2, error
     mv t2, sp
     addi t3, sp, 64
 zero_buffer:
@@ -387,11 +546,8 @@ check_switch:
     ld t3, 16(t3)
     andi t4, t3, 15
     bnez t4, stack_failed
-    la t4, task_bounds
-    slli t5, t1, 4
-    add t4, t4, t5
-    ld t5, 8(t4)
-    ld t4, 0(t4)
+    li t4, USER_BOTTOM
+    li t5, USER_TOP
     addi t4, t4, 32             # reserve the task_start argument area
     bltu t3, t4, stack_failed
     bgtu t3, t5, stack_failed

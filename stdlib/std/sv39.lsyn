@@ -1,0 +1,35 @@
+module std.sv39
+
+# Base Sv39, 4 KiB pages, 44-bit physical page numbers, ASID zero.
+function aligned(address: UInt[64]) -> Bool:
+    return (address & 4095) == 0 and (address >> 56) == 0
+
+public function root(address: UInt[64]) -> Option[UInt[64]]:
+    if not aligned(address):
+        return None
+    val mode: UInt[64] = 8
+    return Some((mode << 60) | (address >> 12))
+
+public function table(address: UInt[64]) -> Option[UInt[64]]:
+    if not aligned(address):
+        return None
+    return Some((address >> 2) | 1)
+
+# Preset A and, for writable pages, D. The walker only needs to read tables.
+public function user_page(address: UInt[64], writable: Bool = false, executable: Bool = false) -> Option[UInt[64]]:
+    if not aligned(address) or (writable and executable):
+        return None
+    var entry = (address >> 2) | 83
+    if writable:
+        entry = entry | 132
+    if executable:
+        entry = entry | 8
+    return Some(entry)
+
+# Match only a leaf produced by user_page for the expected physical frame.
+public function matches(entry: UInt[64], frame: UInt[64], writable: Bool = false, executable: Bool = false) -> Bool:
+    match user_page(frame, writable, executable):
+        case Some(expected):
+            return entry == expected
+        case None:
+            return false

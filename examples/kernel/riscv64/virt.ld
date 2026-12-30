@@ -34,9 +34,11 @@ SECTIONS {
         stack_top = .;
     } > ram
     .task_pool (NOLOAD) : ALIGN(4096) { *(.task_pool) } > ram
+    .tables (NOLOAD) : ALIGN(4096) { *(.tables) } > ram
     .trap_stack (NOLOAD) : ALIGN(16) {
         trap_stack_bottom = .;
         . += 16K;
         trap_stack_top = .;
     } > ram
+    ASSERT(trap_stack_top <= 0x801df000, "kernel exceeds Sv39 bootstrap window")
 }
