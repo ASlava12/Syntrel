@@ -828,15 +828,57 @@ ready_now:
         link_probe(instrument)
         smp_boot(2, [(0, b"E", 1), (1, b"E", 2)])
 
-    # Use two independent objects to exchange a generation through slot 63.
-    # A missing handoff leaves wait_turn false, so no work can complete.
-    # The counter and its copy must alias, while slot 62 stays independent.
+    # Direct calls, control-flow joins and caller-supplied indices.
+    def word_bytes(image):
+        names = subprocess.check_output(["llvm-nm", "-S", image]).splitlines()
+        row, = [line.split() for line in names if line.endswith(b" __syntrel_atomic_words_v1")]
+        return int(row[1], 16)
+
+    sizes = out / "sizes.lsyn"
+    sizes.write_text("""from std import atomic
+
+function read_slot(slot: UInt[6]) -> UInt[64]:
+    effects [io]
+    return atomic.word(slot).load()
+
+function zero() -> UInt[64]:
+    effects [io]
+    return read_slot(0)
+
+function either(flag: Bool) -> UInt[64]:
+    effects [io]
+    var slot: UInt[6] = 4
+    if flag:
+        slot = 11
+    return read_slot(slot)
+
+function both() -> UInt[64]:
+    effects [io]
+    return read_slot(2) ^ read_slot(31)
+
+function high() -> UInt[64]:
+    effects [io]
+    return read_slot(63)
+
+function mixed(slot: UInt[6]) -> UInt[64]:
+    effects [io]
+    return zero() ^ read_slot(slot)
+""")
+    for fn, words in [("zero", 1), ("either", 12), ("both", 32), ("high", 64),
+                      ("read_slot", 64), ("mixed", 64)]:
+        obj = out / "sizes.o"
+        subprocess.run([sys.argv[1], "emit-object", sizes, fn, obj, "riscv64-none"], check=True)
+        assert word_bytes(obj) == words * 8, (fn, word_bytes(obj))
+
+    # Mixed COMMON sizes must merge to the larger bank in both link orders.
+    # wait_turn only uses slots 0 and 1. pass_turn also writes a dynamic
+    # index starting at 63. Independent objects hand off through slot 0.
     ticket_source = (src / "tickets.lsyn").read_text()
     probe = out / "atomic_probe.lsyn"
-    probe.write_text(ticket_source.replace("            return true", """            val marker = atomic.word(63)
+    probe.write_text(ticket_source.replace("            return true", """            val marker = atomic.word(0)
             if marker.load() != ticket:
                 return false
-            val counter = atomic.word(62)
+            val counter = atomic.word(1)
             val alias = counter
             if counter.exchange(18446744073709551615) != 0:
                 return false
@@ -844,16 +886,29 @@ ready_now:
                 return false
             if marker.compare_exchange(ticket + 1, 0) != ticket or marker.load() != ticket:
                 return false
-            return true""").replace("    return atomic.named::[Serving]().compare_exchange", """    atomic.word(63).store(ticket + 1)
+            return true""").replace("    return atomic.named::[Serving]().compare_exchange", """    match (63 - ticket).try_as::[UInt[6]]():
+        case Ok(slot):
+            atomic.word(slot).store(ticket + 7)
+            if atomic.word(slot).load() != ticket + 7:
+                return false
+        case Err(_):
+            return false
+    atomic.word(0).store(ticket + 1)
     return atomic.named::[Serving]().compare_exchange"""))
     for fn in ("wait_turn", "pass_turn"):
         subprocess.run([sys.argv[1], "emit-object", probe, fn, out / (fn + ".o"),
                         "riscv64-none", "--stack-guard", "--export", fn], check=True)
+    assert word_bytes(out / "wait_turn.o") == 16
+    assert word_bytes(out / "pass_turn.o") == 512
     smp_images(8, *([identity] * 25))
     names = subprocess.check_output(["llvm-nm", "-S", kernel]).splitlines()
     bank, = [line.split() for line in names if line.endswith(b" __syntrel_atomic_words_v1")]
     assert int(bank[0], 16) % 64 == 0 and int(bank[1], 16) == 512 and bank[2].lower() == b"b", bank
     assert not subprocess.check_output(["llvm-nm", "-u", kernel])
+    smp_boot(8, [(i if i < 8 else None, b"E", i + 1) for i in range(25)])
+    objects = [fn + ".o" for group in build_elf.SMP_KERNEL.values() for fn in group]
+    build_elf.link(out, "virt.ld", ["smp.o", *reversed(objects), "tick.o", "process_row.o"], "kernel.elf")
+    assert word_bytes(kernel) == 512
     smp_boot(8, [(i if i < 8 else None, b"E", i + 1) for i in range(25)])
     # Keep the name Serving in two different modules. Mutating mailbox
     # state must not release or corrupt the ticket lock. Recompile only
@@ -891,13 +946,12 @@ function publish_job(hart: UInt[64], online: UInt[64], pid: UInt[64], total: UIn
     smp_images(8, *([identity] * 25))
     names = subprocess.check_output(["llvm-nm", "-S", kernel]).splitlines()
     prefix = b"__syntrel_atomic_words_v1_"
-    banks = {bytes.fromhex(line.split()[-1][len(prefix):].decode()).decode(): int(line.split()[0], 16)
+    banks = {bytes.fromhex(line.split()[-1][len(prefix):].decode()).decode(): int(line.split()[1], 16)
              for line in names if line.split()[-1].startswith(prefix)}
-    assert set(banks) == {"kernel::tickets::NextTicket", "kernel::tickets::Serving",
-                          "kernel::mailbox::Published", "kernel::mailbox::Serving"}, banks
-    # Relinking can move the anonymous bank as well.
-    addresses = sorted(int(line.split()[0], 16) for line in names
-                       if line.split()[-1].startswith(b"__syntrel_atomic_words_v1"))
-    assert len(addresses) == 5 and all(address % 64 == 0 for address in addresses)
-    assert all(b - a >= 512 for a, b in zip(addresses, addresses[1:]))
+    assert banks == {"kernel::tickets::NextTicket": 8, "kernel::tickets::Serving": 8,
+                     "kernel::mailbox::Published": 64, "kernel::mailbox::Serving": 8}, banks
+    ranges = sorted((int(line.split()[0], 16), int(line.split()[1], 16)) for line in names
+                    if line.split()[-1].startswith(b"__syntrel_atomic_words_v1"))
+    assert len(ranges) == 5 and all(address % 64 == 0 for address, _ in ranges)
+    assert all(a + size <= b for (a, size), (b, _) in zip(ranges, ranges[1:]))
     smp_boot(8, [(i if i < 8 else None, b"E", i + 1) for i in range(25)])

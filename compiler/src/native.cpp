@@ -386,6 +386,109 @@ NativeGraph native_graph(const VerifiedModule& input,const Function& root) {
     return native_graph(input,roots);
 }
 
+// Track the largest possible slot reaching each atomic operation, including
+// calls through the standard library. The object can reference only this
+// prefix. ELF COMMON coalesces independently compiled prefixes by maximum
+// size. A source we cannot follow always requires the full bank.
+using AtomicExtents=std::map<std::string_view,unsigned>;
+AtomicExtents atomic_extents(const NativeGraph& code) {
+    constexpr uint64_t result=UINT64_MAX; // outside the Reg domain
+    using Key=std::pair<std::string_view,uint64_t>;
+    struct Node {
+        unsigned extent{};
+        std::vector<Key> users;
+    };
+    std::map<Key,Node> flow;
+    std::vector<std::pair<Key,std::string_view>> uses;
+    const auto index=Type::natural(6);
+    auto handle=[&](const Type& t) {
+        return t.kind==TypeKind::Struct && t.elements.size()==1 && t.elements[0]==index &&
+               (t.nominal=="std::atomic::Word" || atomic_target(t));
+    };
+    auto relevant=[&](const Type& t) { return t==index || handle(t); };
+    auto external=[&](const Function& fn) {
+        for (const auto& p:fn.parameters)
+            if (relevant(p.type)) flow[{fn.name,p.id}].extent=64;
+    };
+    for (std::size_t n=0;n<code.discovered.size();++n) {
+        const auto& fn=*code.discovered[n];
+        if (code.parents[n]==SIZE_MAX) external(fn);
+        const auto& reached=code.blocks.at(fn.name);
+        std::unordered_map<Reg,const Type*> types;
+        for (const auto& p:fn.parameters) types.emplace(p.id,&p.type);
+        for (std::size_t b=0;b<fn.blocks.size();++b) if (reached[b]) {
+            const auto& block=fn.blocks[b];
+            for (const auto& p:block.parameters) types.emplace(p.id,&p.type);
+            for (const auto& i:block.instructions) {
+                types.emplace(i.result.id,&i.result.type);
+                if (atomic_arity(i.op)) {
+                    const auto id=i.operands.front();
+                    const auto& t=*types.at(id);
+                    uses.emplace_back(Key{fn.name,id},t.kind==TypeKind::Struct?
+                        std::string_view(t.type_arguments.front().nominal):std::string_view{});
+                }
+                if (i.op==Op::FunctionRef || i.op==Op::ClosureCreate)
+                    external(*code.definitions.at(i.callee));
+                for (const auto& name:i.task_callees) external(*code.definitions.at(name));
+                const Key dest{fn.name,i.result.id};
+                if (i.op==Op::Call) {
+                    const auto& callee=*code.definitions.at(i.callee);
+                    for (std::size_t k=0;k<callee.parameters.size();++k) {
+                        const auto& p=callee.parameters[k];
+                        if (relevant(p.type))
+                            flow[{fn.name,i.operands.at(k)}].users.emplace_back(callee.name,p.id);
+                    }
+                    if (relevant(i.result.type)) flow[{callee.name,result}].users.push_back(dest);
+                } else if (relevant(i.result.type)) {
+                    if (i.op==Op::Constant && i.result.type==index)
+                        flow[dest].extent=1+i.literal->bits.getZExtValue();
+                    else if (i.op==Op::ConvertExact && i.result.type==index) {
+                        const auto& from=*types.at(i.operands.front());
+                        flow[dest].extent=from.kind==TypeKind::Unsigned && from.bits<6?
+                            1u<<from.bits:64u;
+                    } else if ((i.op==Op::Product && handle(i.result.type)) ||
+                               (i.op==Op::Project && i.index==0 && handle(*types.at(i.operands.front())))) {
+                        flow[{fn.name,i.operands.front()}].users.push_back(dest);
+                    } else flow[dest].extent=64;
+                }
+            }
+            if (block.exit.kind==ExitKind::Return && relevant(fn.result))
+                flow[{fn.name,*block.exit.value}].users.emplace_back(fn.name,result);
+            for (const auto& edge:block.exit.edges) {
+                const auto& params=fn.blocks[edge.target].parameters;
+                for (std::size_t k=0;k<params.size();++k)
+                    if (relevant(params[k].type))
+                        flow[{fn.name,edge.arguments.at(k)}].users.emplace_back(fn.name,params[k].id);
+            }
+        }
+    }
+    // Visit sources largest first. The first visit is already the maximum,
+    // even for loops, shared helpers and recursive calls.
+    std::vector<std::vector<Key>> pending(65);
+    for (const auto& [key,node]:flow)
+        if (node.extent) pending[node.extent].push_back(key);
+    for (unsigned size=64;size;--size) {
+        auto& work=pending[size];
+        while (!work.empty()) {
+            auto& node=flow.at(work.back());
+            work.pop_back();
+            if (node.extent>size) continue;
+            for (auto dest:node.users) {
+                auto& next=flow[dest];
+                if (next.extent>=size) continue;
+                next.extent=size;
+                work.push_back(dest);
+            }
+        }
+    }
+    AtomicExtents sizes;
+    for (const auto& [key,name]:uses) {
+        auto extent=flow[key].extent;
+        sizes[name]=std::max(sizes[name],extent?extent:64u);
+    }
+    return sizes;
+}
+
 class ProcessLocations {
     struct SourceLines {std::string_view text;std::vector<uint64_t> starts;uint64_t scanned{};};
     std::map<std::string_view,SourceLines,std::less<>> files_;
@@ -492,6 +595,7 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
 }
 
 class Generator {
+    std::optional<AtomicExtents> atomic_sizes_;
     std::unordered_set<Reg> proven_indices_;
     std::size_t removed_indices_{};
     bool proven_index(const Instruction& inst) {
@@ -3333,7 +3437,7 @@ class Generator {
                 else if (atomic_arity(inst.op)) {
                     // ELF common storage coalesces independently emitted roots.
                     // The index is an i6, zero-extended before address arithmetic.
-                    auto* words=llvm::ArrayType::get(i64(),64);
+                    std::string_view bank_name;
                     std::string symbol="__syntrel_atomic_words_v1";
                     const auto& target=types.at(inst.operands.at(0));
                     auto* slot=args.at(0);
@@ -3342,18 +3446,27 @@ class Generator {
                         // hash, source path or compilation-order dependency.
                         constexpr char digits[]="0123456789abcdef";
                         symbol+="_";
-                        for (unsigned char c:target.type_arguments.at(0).nominal) {
+                        bank_name=target.type_arguments.at(0).nominal;
+                        for (unsigned char c:bank_name) {
                             symbol+=digits[c>>4];
                             symbol+=digits[c&15];
                         }
                         slot=b_.CreateExtractValue(slot,{0});
                     }
+                    if (!atomic_sizes_) atomic_sizes_=atomic_extents(code_);
+                    const unsigned extent=atomic_sizes_->at(bank_name);
+                    auto* words=llvm::ArrayType::get(i64(),extent);
                     auto* bank=module_.getNamedGlobal(symbol);
                     if (!bank) {
                         bank=new llvm::GlobalVariable(module_,words,false,llvm::GlobalValue::CommonLinkage,
                             llvm::ConstantAggregateZero::get(words),symbol);
                         bank->setAlignment(llvm::Align(64));
                         bank->setVisibility(llvm::GlobalValue::HiddenVisibility);
+                    }
+                    if (extent<64) {
+                        guard(b_.CreateICmpULT(slot,b_.getIntN(6,extent)),error_site,location,
+                              SYNTREL_BAD_ARGUMENT,f.result);
+                        if (extent==1) slot=b_.getIntN(6,0);
                     }
                     auto* addr=b_.CreateInBoundsGEP(words,bank,{b_.getInt64(0),b_.CreateZExt(slot,i64())});
                     constexpr auto order=llvm::AtomicOrdering::SequentiallyConsistent;

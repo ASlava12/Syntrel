@@ -22,9 +22,9 @@ function publish_job(hart: UInt[64], online: UInt[64], pid: UInt[64], total: UIn
     effects [io]
     if hart >= online or sender >= online or online > 8 or pid == 0 or pid > total:
         return false
-    match hart.try_as::[UInt[6]]():
+    match hart.try_as::[UInt[3]]():
         case Ok(slot):
-            val cell = atomic.named::[Published](slot)
+            val cell = atomic.named::[Published](slot as UInt[6])
             val previous = cell.load()
             if pid <= previous or cell.compare_exchange(previous, pid) != previous:
                 return false
@@ -39,9 +39,9 @@ function receive_job(hart: UInt[64], online: UInt[64], last: UInt[64], total: UI
     if hart >= online or online > 8 or last > total:
         return (0, false)
     acknowledge()
-    match hart.try_as::[UInt[6]]():
+    match hart.try_as::[UInt[3]]():
         case Ok(slot):
-            val pid = atomic.named::[Published](slot).load()
+            val pid = atomic.named::[Published](slot as UInt[6]).load()
             if pid < last or pid > total:
                 return (0, false)
             if pid == last:
