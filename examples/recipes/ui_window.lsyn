@@ -1,0 +1,10 @@
+# std.ui.window
+# интерфейс агента локальная страница история сообщений поиск по сообщениям offline html gui agent transcript filter messages
+
+from std import ui
+
+val message = ui.card("Agent", ui.text("Ready <offline>"))
+val list = ui.search("Messages", [message], "Clear", "No matches")
+val page = ui.window("Session", list)
+assert page.contains("Ready &lt;offline&gt;")
+assert page.contains("<title>Session</title>")

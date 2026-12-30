@@ -1,0 +1,38 @@
+from std import json, ui
+
+@derive(Deserialize)
+struct Message:
+    role: Text
+    text: Text
+    detail: Option[Text]
+
+function message(item: Message) -> ui.View:
+    val body = ui.text(item.text)
+    match item.detail:
+        case Some(detail):
+            val more = ui.disclosure("Подробности", ui.code(detail))
+            return ui.card(item.role, ui.column([body, more]))
+        case None:
+            return ui.card(item.role, body)
+
+@entry
+function main() -> Result[ExitStatus, ConsoleError]:
+    var items: List[ui.View] = []
+    var number = 0
+    with val rows = stdin.lines():
+        while true:
+            number += 1
+            match json.read_line::[Message](inout rows):
+                case Ok(Some(item)):
+                    items.append(message(item))
+                case Ok(None):
+                    break
+                case Err(json.ReadError.Binding(_)):
+                    stderr.write_line(f"Некорректное сообщение в строке {number}")?
+                    return Ok(ExitStatus(1))
+                case Err(json.ReadError.File(_)):
+                    stderr.write_line(f"Ошибка чтения строки {number}")?
+                    return Ok(ExitStatus(1))
+    val timeline = ui.search("Поиск по сообщениям", items, "Сбросить", "Сообщений нет")
+    stdout.write_line(ui.window("История агента", timeline))?
+    return Ok(ExitStatus(0))

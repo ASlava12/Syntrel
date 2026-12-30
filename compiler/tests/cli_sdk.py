@@ -56,7 +56,7 @@ def smoke(root, work):
     assert (root / metadata["stdlib"] / "std/json.lsyn").is_file()
     assert (root / metadata["stdlib"] / "std/reader.lsyn").is_file()
     assert (root / metadata["stdlib"] / "std/writer.lsyn").is_file()
-    for module in ("fields", "fieldgen", "digest", "http", "riscv_virt", "atomic", "ring", "scheduler", "frames", "sv39", "elf64"):
+    for module in ("fields", "fieldgen", "digest", "http", "riscv_virt", "atomic", "ring", "scheduler", "frames", "sv39", "elf64", "ui"):
         assert (root / metadata["stdlib"] / f"std/{module}.lsyn").is_file()
         assert f"share/syntrel/stdlib/std/{module}.lsyn" in metadata["interface_sha256"]
     assert (root / metadata["stdlib"] / "std/uri.lsyn").is_file()
@@ -91,6 +91,9 @@ def smoke(root, work):
     assert metadata["formats"] == dict(module="lang-source-utf8-1", package_lock=1, registry=1)
     for name, digest in metadata["interface_sha256"].items():
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
+    ui = root / "share/syntrel/examples/ui"
+    page = run(cli, "start", ui / "transcript.lsyn", stdin=(ui / "messages.jsonl").read_bytes()).stdout
+    assert page.count(b"<article>") == 4 and b"&lt;button&gt;" in page
     portable = root / "share/syntrel/examples/portable"
     for example in ("driver.c", "samples.lsyn", "file_copy.lsyn", "tcp_echo.lsyn", "join_args.lsyn", "portable_tasks.lsyn", "stream_count.lsyn"):
         assert (portable / example).is_file()

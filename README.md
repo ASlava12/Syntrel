@@ -184,6 +184,19 @@ syntrel run --steps 15 docs/tutorial/examples/numbers.lsyn clamp 12 0 10
 Если оценка невозможна, компилятор укажет на проблемный участок кода.
 [Как считаются шаги и где есть ограничения](docs/implementation.md#верхняя-граница-шагов-функции-adr-1134).
 
+## Как посмотреть историю агента
+
+[Пример на Syntrel](examples/ui/transcript.lsyn) читает по одному сообщению
+JSON на строку. Из корня репозитория выполните
+
+```sh
+syntrel start examples/ui/transcript.lsyn < examples/ui/messages.jsonl > history.html
+```
+
+Откройте `history.html` в браузере. Введите `Option` и раскройте подробности
+ответа. Страница работает без сервера. [Как собрать свою страницу через
+`std.ui`](docs/tutorial/README.md#как-открыть-историю-агента-в-браузере).
+
 ## Куда дальше
 
 - [Карта документации](docs/README.md) и [справочник по возможностям](docs/guide.md).

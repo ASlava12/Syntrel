@@ -853,6 +853,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
         set_tests_properties(cli_plan9 PROPERTIES TIMEOUT 90
             ENVIRONMENT_MODIFICATION "PATH=path_list_prepend:$<PATH:GET_PARENT_PATH,${PLAN9_CLANG}>;PATH=path_list_prepend:$<PATH:GET_PARENT_PATH,${PLAN9_LLD}>")
     endif()
+    add_test(NAME cli_ui COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_ui.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_ui PROPERTIES TIMEOUT 90)
     add_test(NAME cli_recipes COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_recipes.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_recipes PROPERTIES TIMEOUT 120)

@@ -52,6 +52,9 @@ function(install_sdk_tutorial)
         "${course}/first-project.md" "${course}/exercises.md"
         DESTINATION share/syntrel/tutorial COMPONENT SDK)
     install(FILES "${handbook}/kv.md" DESTINATION share/syntrel/examples/kv COMPONENT SDK RENAME README.md)
+    install(FILES "${PROJECT_SOURCE_DIR}/examples/ui/transcript.lsyn"
+        "${PROJECT_SOURCE_DIR}/examples/ui/messages.jsonl"
+        DESTINATION share/syntrel/examples/ui COMPONENT SDK)
     # Keep runnable protocol examples and their local package dependencies together.
     set(protocol "${PROJECT_SOURCE_DIR}/examples/protocol")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${protocol}/standards/README.md")
