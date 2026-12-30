@@ -122,6 +122,35 @@ void array_bound_joins() {
     parallel.blocks[0].exit.edges[1].arguments={1};
     check(!elided(parallel,6),"parallel false edge invalidates bound");
 
+    // Two branches sharing one successor still supply different inputs.
+    // Verify both orientations at zero and the maximum, and equality.
+    detail::IndexFlow flow;
+    for (auto cmp:{Op::Less,Op::LessEqual,Op::Greater,Op::GreaterEqual}) {
+        for (auto limit:{std::uint64_t{0},std::uint64_t{UINT64_MAX}}) {
+            auto f=parallel;
+            f.blocks[0].exit.edges[1].arguments={4};
+            f.blocks[0].instructions[0]=constant(2,number(index,limit));
+            f.blocks[0].instructions[1].op=cmp;
+            auto module=VerifiedModule::verify({{f}});
+            detail::proven_array_indices(module.function(f.name),&flow);
+            const bool yes=cmp==Op::Less?limit!=0:cmp==Op::Greater?limit!=UINT64_MAX:true;
+            const bool no=cmp==Op::GreaterEqual?limit!=0:cmp==Op::LessEqual?limit!=UINT64_MAX:true;
+            check(flow.possible(0,0)==yes && flow.possible(0,1)==no,"parallel edge identities");
+        }
+    }
+
+    // The short path first proves x < 0 impossible. Once the longer
+    // path supplies 4 the true edge must reopen, including its successors.
+    Function reopen{"reopen",{{0,bool_t},{1,index}},index,{
+        {{},{constant(2,number(index,0))},branch(0,{1,{2,1}},{2,{1}})},
+        {{{3,index},{4,index}},{op(5,bool_t,Op::Less,{4,3})},branch(5,{3,{4}},{4,{3}})},
+        {{{6,index}},{constant(7,number(index,4))},jump(1,{7,6})},
+        {{{8,index}},{},jump(4,{8})},
+        {{{9,index}},{},ret(9)}},site};
+    auto module=VerifiedModule::verify({{reopen}});
+    detail::proven_array_indices(module.function(reopen.name),&flow);
+    check(flow.possible(1,0) && flow.possible(1,1) && flow.possible(3,0),"reopen a late edge");
+
     // Successively longer paths deliver larger indices to one read.
     // Even after the work limit is reached, the last path must be safe.
     for (unsigned count:{3u,12u}) {

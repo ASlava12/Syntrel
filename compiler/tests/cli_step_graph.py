@@ -795,6 +795,66 @@ function free(base: UInt[64], limit: UInt[64], used: Array[UInt[64], 80]) -> Opt
     assert sorted(functions[1][2].values()) == [41, 41, 246, 1681, 1681], functions
     automatic("free", functions)
 
+    # The first scan cannot enter its body for Array[T, 0]. Its cursor
+    # updates cannot supply bounds to either of the subsequent scans.
+    path.write_text("""from std import frames
+
+function empty():
+    val records = array.fill(0 as UInt[64], 0)
+    assert frames.free_ranges(0, 12288, records) == Some(Array::[UInt[64], 10](0, 12288, 0, 0, 0, 0, 0, 0, 0, 0))
+""")
+    functions = graph("empty")
+    assert sorted(functions[1][2].values()) == [1, 1, 1, 1, 6], functions
+    budget = automatic("empty", functions)
+    for mode in ("run", "jit"):
+        subprocess.run([cli, mode, "--steps", str(budget), path, "empty"],
+                       check=True, stdout=subprocess.PIPE, timeout=10)
+
+    # False comparisons cannot introduce a high bit. Keep it when the
+    # condition can hold for even a single value at the end of the domain.
+    template = """function bound(x: UInt[64]) -> Int:
+    var bits: UInt[8] = 3
+    if x < 0:
+        bits = 255
+    var i = 0
+    while bits != 0:
+        bits = bits & (bits - 1)
+        i += 1
+    return i
+
+function widened(x: UInt[64], flag: Bool) -> Int:
+    var n: UInt[64] = 0
+    if flag:
+        n = 1
+    var bits: UInt[8] = 3
+    if x < n:
+        bits = 255
+    var i = 0
+    while bits != 0:
+        bits = bits & (bits - 1)
+        i += 1
+    return i
+"""
+    for guard, x, count in (("x < 0", 0, 2), ("0 > x", 0, 2),
+                            ("x > 18446744073709551615", 2**64-1, 2),
+                            ("x >= 18446744073709551615", 2**64-1, 8),
+                            ("x <= 0", 0, 8)):
+        path.write_text(template.replace("x < 0", guard))
+        functions = graph("bound")
+        assert list(functions[0][2].values()) == [count+1], (guard, functions)
+        budget = automatic("bound", functions)
+        for mode in ("run", "jit"):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path, "bound", str(x)],
+                                          timeout=10)
+            assert int(out) == count, (guard, out)
+    functions = graph("widened")
+    assert list(functions[0][2].values()) == [9], functions
+    budget = automatic("widened", functions)
+    for flag, count in (("true", 8), ("false", 2)):
+        out = subprocess.check_output([cli, "run", "--steps", str(budget), path,
+                                       "widened", "0", flag], timeout=10)
+        assert int(out) == count, (flag, out)
+
     # Clearing and shifting are distinct measures. Alternating both on
     # 255 needs eight clears and seven shifts, not just eight passes.
     path.write_text("""function sparse(input: UInt[8]) -> Int:

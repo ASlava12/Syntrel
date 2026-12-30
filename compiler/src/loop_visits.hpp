@@ -59,7 +59,7 @@ inline llvm::APInt range_bodies(llvm::APInt distance,llvm::APInt delta,
 inline LoopVisits loop_visits(const Function& f,
         const std::unordered_map<std::string_view,const Function*>& functions) {
     using U=std::uint64_t;
-    struct Input { BlockId from; Reg value; };
+    struct Input { BlockId from; Reg value; std::size_t edge; };
     std::unordered_map<Reg,std::vector<Input>> inputs;
     std::unordered_map<Reg,BlockId> parameter_block;
     std::unordered_map<Reg,const Instruction*> defs;
@@ -82,7 +82,7 @@ inline LoopVisits loop_visits(const Function& f,
         predecessors[e.target].push_back(id);
         const auto& params=f.blocks[e.target].parameters;
         for (std::size_t i=0;i<params.size();++i)
-            inputs[params[i].id].push_back({id,e.arguments[i]});
+            inputs[params[i].id].push_back({id,e.arguments[i],next-1});
         if (!seen[e.target]) {
             seen[e.target]=true;
             stack.emplace_back(e.target,0);
@@ -145,10 +145,21 @@ inline LoopVisits loop_visits(const Function& f,
     auto forwarded=[&](Reg value,BlockId outer) {
         return forwarded_source(value,outer)==loops.at(outer).counter;
     };
+    // Use only final index facts when tracing the seeds of later loops.
+    // Keep every structural edge for SCCs, progress proofs and step charges.
+    std::optional<IndexFlow> flow;
+    auto index_flow=[&]() -> const IndexFlow& {
+        if (!flow) proven_array_indices(f,&flow.emplace());
+        return *flow;
+    };
+    auto follow_inputs=[&](const std::vector<Input>& incoming,std::vector<Reg>& work) {
+        const auto& facts=index_flow();
+        for (auto arg:incoming)
+            if (facts.possible(arg.from,arg.edge)) work.push_back(arg.value);
+    };
     // Follow unsigned mask sources through forwarding, clearing and OR.
     // These operations cannot introduce a bit above every seed. Treat any
     // unrecognized producer as full width, including a dynamic new bit.
-    std::optional<std::unordered_map<Reg,U>> bounds;
     auto mask_width=[&](Reg value,unsigned width)->U {
         // A right shift of the initial value can further reduce its width.
         unsigned cap=width;
@@ -166,7 +177,7 @@ inline LoopVisits loop_visits(const Function& f,
             work.pop_back();
             if (!visited.insert(r).second) continue;
             if (auto it=inputs.find(r);it!=inputs.end()) {
-                for (auto arg:it->second) work.push_back(arg.value);
+                follow_inputs(it->second,work);
                 continue;
             }
             if (!defs.contains(r)) return cap;
@@ -187,9 +198,9 @@ inline LoopVisits loop_visits(const Function& f,
                     const auto& index=*defs.at(args[1]);
                     if (index.op==Op::Shr && array_bounds::u64(index.result.type)) {
                         const auto by=literal(index.operands[1]);
-                        if (!bounds) proven_array_indices(f,&bounds.emplace());
-                        auto hi=bounds->find(index.operands[0]);
-                        if (hi!=bounds->end() && by && *by<64) shift=hi->second>>*by;
+                        const auto& bounds=index_flow().upper;
+                        auto hi=bounds.find(index.operands[0]);
+                        if (hi!=bounds.end() && by && *by<64) shift=hi->second>>*by;
                     }
                 }
                 if (!shift || *shift>=width-base) return cap;
@@ -373,7 +384,7 @@ inline LoopVisits loop_visits(const Function& f,
         }
         std::optional<Loop> loop;
         std::vector<Reg> work;
-        for (auto [from,value]:inputs.at(cursor)) {
+        for (auto [from,value,_]:inputs.at(cursor)) {
             if (owner[from]==h) work.push_back(value);
             else {
                 auto factory=core(value);
@@ -392,7 +403,7 @@ inline LoopVisits loop_visits(const Function& f,
             if (successors.contains(r)) {found=true;continue;}
             if (!visited.insert(r).second) continue;
             if (!inputs.contains(r)) return {};
-            for (auto [from,value]:inputs.at(r)) {
+            for (auto [from,value,_]:inputs.at(r)) {
                 if (owner[from]!=h) return {};
                 work.push_back(value);
             }
@@ -444,7 +455,7 @@ inline LoopVisits loop_visits(const Function& f,
         bool valid=true,uniform=true,clears=false;
         U ones=0;
         std::vector<std::pair<Reg,bool>> pending;
-        for (auto [from,r]:inputs.at(counter)) {
+        for (auto [from,r,_]:inputs.at(counter)) {
             if (owner[from]==h) pending.emplace_back(r,false);
             else if (mask_loop && !start) {
                 start=mask_width(r,width);
@@ -467,7 +478,7 @@ inline LoopVisits loop_visits(const Function& f,
                 reached=true;
                 valid=updated;
             } else if (auto args=inputs.find(r);args!=inputs.end()) {
-                for (auto [from,value]:args->second) {
+                for (auto [from,value,_]:args->second) {
                     if (owner[from]!=h) valid=false;
                     pending.emplace_back(value,updated);
                 }
@@ -565,15 +576,15 @@ inline LoopVisits loop_visits(const Function& f,
             if (!visited.insert(r).second) continue;
             if (auto c=literal(r)) high=std::max(high.value_or(0),*c);
             else if (auto it=inputs.find(r);it!=inputs.end()) {
-                for (auto arg:it->second) work.push_back(arg.value);
+                follow_inputs(it->second,work);
             } else if (auto it=defs.find(r);it!=defs.end()) {
                 const auto& inst=*it->second;
                 if (inst.op==Op::Sub) work.push_back(inst.operands[0]);
                 else if (inst.op==Op::Add && array_bounds::u64(inst.result.type)) {
                     const auto delta=literal(inst.operands[1]);
-                    if (!bounds) proven_array_indices(f,&bounds.emplace());
-                    auto base=bounds->find(inst.operands[0]);
-                    if (!delta || base==bounds->end() || *delta>UINT64_MAX-base->second) return {};
+                    const auto& bounds=index_flow().upper;
+                    auto base=bounds.find(inst.operands[0]);
+                    if (!delta || base==bounds.end() || *delta>UINT64_MAX-base->second) return {};
                     high=std::max(high.value_or(0),base->second+*delta);
                 } else return {};
             } else return {};
@@ -811,7 +822,7 @@ inline LoopVisits loop_visits(const Function& f,
                     work.pop_back();
                     if (r==p.id || !seen.insert(r).second) continue;
                     if (auto it=inputs.find(r);it!=inputs.end()) {
-                        for (auto [from,value]:it->second) {
+                        for (auto [from,value,_]:it->second) {
                             if (owner[from]!=h) return {};
                             work.push_back(value);
                         }
@@ -825,7 +836,7 @@ inline LoopVisits loop_visits(const Function& f,
                 }
                 if (!cleared) return {};
                 std::optional<U> trips;
-                for (auto [from,value]:inputs.at(p.id)) if (owner[from]!=h) {
+                for (auto [from,value,_]:inputs.at(p.id)) if (owner[from]!=h) {
                     if (trips) return {};
                     trips=population(value,mask_width(value,p.type.bits));
                 }

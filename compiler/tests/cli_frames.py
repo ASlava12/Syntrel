@@ -136,3 +136,19 @@ with tempfile.TemporaryDirectory() as work:
             report = subprocess.check_output([cli, "emit-object", fixture, name, Path(work) / "frames.o",
                                               "riscv64-none", "--stack-guard", "--report"], timeout=15)
             assert b"runtime" not in report and b"undefined" not in report, report
+
+    # Each record is a pair of words. Include Array[T, 0], where no
+    # index is valid but the entire interval must still be returned.
+    for capacity in range(65):
+        src.write_text(f"""from std import frames
+
+function empty_table():
+    val records = array.fill(0 as UInt[64], {2 * capacity})
+    val gaps = frames.free_ranges(0, 12288, records)
+    assert gaps == Some(Array::[UInt[64], 10](0, 12288, 0, 0, 0, 0, 0, 0, 0, 0))
+""")
+        report = subprocess.check_output([cli, "step-bound", src, "empty_table"], text=True, timeout=10)
+        budget = dict(line.split() for line in report.splitlines())["steps"]
+        for mode in ("run", "jit"):
+            subprocess.run([cli, mode, "--steps", budget, src, "empty_table"],
+                           stdout=subprocess.PIPE, timeout=10, check=True)

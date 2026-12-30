@@ -89,11 +89,25 @@ inline std::unordered_map<Reg,Congruence> strides(const Function& f) {
 }
 }
 
+// Facts for other analyses over the same immutable MIR. A branch can
+// have two edges to the same block with different arguments.
+struct IndexFlow {
+    std::unordered_map<Reg,std::uint64_t> upper;
+    std::vector<std::uint8_t> edges;
+    bool possible(BlockId from,std::size_t edge) const {
+        return edges[from] & (1u<<edge);
+    }
+};
+
 // Join inclusive upper bounds at block parameters. An unchanged value
 // forwarded around a nested loop keeps the bound from its outer guard.
 // All edges participate, including parallel edges and loop backedges.
 inline std::unordered_set<Reg> proven_array_indices(
-        const Function& f,std::unordered_map<Reg,std::uint64_t>* parameter_bounds=nullptr) {
+        const Function& f,IndexFlow* flow=nullptr) {
+    if (flow) {
+        flow->upper.clear();
+        flow->edges.assign(f.blocks.size(),0);
+    }
     using U=std::uint64_t;
     struct Incoming {
         std::vector<U> upper;
@@ -134,7 +148,7 @@ inline std::unordered_set<Reg> proven_array_indices(
             if (u64(p.type)) {
                 upper.emplace(p.id,in.upper[i]);
                 // Replace provisional bounds on every revisit, including widening.
-                if (parameter_bounds) (*parameter_bounds)[p.id]=bound(p.id);
+                if (flow) flow->upper[p.id]=bound(p.id);
             }
         }
         const Instruction* test=nullptr;
@@ -193,7 +207,13 @@ inline std::unordered_set<Reg> proven_array_indices(
                     if (!limit) continue;
                     cap=limit-1;
                 } else cap=limit;
+                // The smaller operand cannot be a constant above the cap
+                // (e.g. UINT64_MAX < x). Widening can reopen this edge too.
+                if (auto c=constants.find(*refined);c!=constants.end() && c->second>cap) continue;
             }
+            // Record an edge only after refinement. Later widening can
+            // reopen a previously impossible edge, never retract one.
+            if (flow) flow->edges[n]|=1u<<k;
             // Merge parallel edges independently, even at the same target.
             for (std::size_t i=0;i<e.arguments.size();++i) {
                 const auto r=e.arguments[i];
