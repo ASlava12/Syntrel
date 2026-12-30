@@ -130,8 +130,22 @@ inline std::unordered_set<Reg> proven_array_indices(
         flow->edges.assign(f.blocks.size(),0);
     }
     using U=std::uint64_t;
+    struct Bits {
+        // Identity for the first reachable edge. A bit is required on
+        // every path or allowed on at least one path.
+        U required{UINT64_MAX},allowed{};
+        bool merge(const IndexDomain& d) {
+            const U next_required=required&d.required;
+            const U next_allowed=allowed|d.allowed;
+            if (next_required==required && next_allowed==allowed) return false;
+            required=next_required;
+            allowed=next_allowed;
+            return true;
+        }
+    };
     struct Incoming {
         std::vector<U> upper;
+        std::vector<Bits> bits;
         unsigned visits{};
         bool queued{};
     };
@@ -173,7 +187,10 @@ inline std::unordered_set<Reg> proven_array_indices(
         in.queued=false;
         // Bound compile time even for graphs with many staggered joins.
         // On the last visit use the entire domain, then propagate it.
-        if (++in.visits==8) std::fill(in.upper.begin(),in.upper.end(),UINT64_MAX);
+        if (++in.visits==8) {
+            std::fill(in.upper.begin(),in.upper.end(),UINT64_MAX);
+            std::fill(in.bits.begin(),in.bits.end(),Bits{0,UINT64_MAX});
+        }
         for (std::size_t i=0;i<b.parameters.size();++i) {
             const auto& p=b.parameters[i];
             types.emplace(p.id,&p.type);
@@ -181,7 +198,14 @@ inline std::unordered_set<Reg> proven_array_indices(
                 upper.emplace(p.id,in.upper[i]);
                 // Replace provisional bounds on every revisit, including widening.
                 if (flow) flow->upper[p.id]=bound(p.id);
-                if (domains) (*domains)[p.id]=domain(p.id);
+                if (domains) {
+                    auto value=domain(p.id);
+                    value.required=in.bits[i].required;
+                    value.allowed=in.bits[i].allowed;
+                    value.high=std::min(value.high,value.allowed);
+                    upper[p.id]=value.high;
+                    (*domains)[p.id]=value;
+                }
             }
         }
         const Instruction* test=nullptr;
@@ -232,19 +256,41 @@ inline std::unordered_set<Reg> proven_array_indices(
                     const auto input=lookup(args[1]);
                     value=input;
                     value.high=std::min(input.high,bound(id));
-                } else if (inst.op==Op::BitAnd || inst.op==Op::BitOr) {
+                } else if (inst.op==Op::BitNot) {
+                    const auto x=lookup(args[0]);
+                    value.required=~x.allowed;
+                    value.allowed=~x.required;
+                    upper[id]=value.high=value.allowed;
+                } else if (inst.op==Op::Shr || (inst.op==Op::Shl &&
+                           (inst.result.type.overflow==OverflowPolicy::Checked ||
+                            inst.result.type.overflow==OverflowPolicy::Wrapping))) {
+                    const auto count=lookup(args[1]);
+                    if (count.required==count.allowed) {
+                        const auto x=lookup(args[0]);
+                        auto shift=[&](U bits)->U {
+                            if (count.required>=64) return 0;
+                            return inst.op==Op::Shr?bits>>count.required:bits<<count.required;
+                        };
+                        value.required=shift(x.required);
+                        value.allowed=shift(x.allowed);
+                        upper[id]=value.high=value.allowed;
+                    }
+                } else if (inst.op==Op::BitAnd || inst.op==Op::BitOr || inst.op==Op::BitXor) {
                     const auto x=lookup(args[0]),y=lookup(args[1]);
                     if (inst.op==Op::BitAnd) {
                         value.required=x.required&y.required;
                         value.allowed=x.allowed&y.allowed;
                         value.high=std::min({x.high,y.high,value.allowed});
+                    } else if (inst.op==Op::BitXor) {
+                        value.required=(x.required&~y.allowed)|(y.required&~x.allowed);
+                        value.allowed=(x.allowed&~y.required)|(y.allowed&~x.required);
+                        value.high=value.allowed;
                     } else {
                         value.required=x.required|y.required;
                         value.allowed=x.allowed|y.allowed;
                         value.high=value.allowed;
                     }
-                    // Carry the cap through subsequent arithmetic and SSA
-                    // joins. Do not retain local bit masks at a join.
+                    // Also carry the cap through subsequent arithmetic.
                     upper[id]=value.high;
                 } else if (auto c=constants.find(id);c!=constants.end())
                     value.required=value.allowed=c->second;
@@ -255,7 +301,10 @@ inline std::unordered_set<Reg> proven_array_indices(
             const auto& e=b.exit.edges[k];
             auto& target=incoming[e.target];
             bool changed=!target.visits && !target.queued;
-            if (changed) target.upper.resize(e.arguments.size());
+            if (changed) {
+                target.upper.resize(e.arguments.size());
+                if (domains) target.bits.resize(e.arguments.size());
+            }
             // On true edges x < y and x <= y bound x. On false edges
             // they bound y, with strictness inverted. Swap x,y for >,>=.
             std::optional<Reg> refined;
@@ -285,6 +334,9 @@ inline std::unordered_set<Reg> proven_array_indices(
                 const auto r=e.arguments[i];
                 auto hi=bound(r);
                 if (refined==r) hi=std::min(hi,cap);
+                // A new edge can admit a previously impossible slot even
+                // if its numeric upper bound does not increase.
+                if (domains && target.bits[i].merge(lookup(r))) changed=true;
                 if (hi<=target.upper[i]) continue;
                 // Widen a growing loop parameter immediately. The next
                 // comparison can still narrow it on the guarded edge.

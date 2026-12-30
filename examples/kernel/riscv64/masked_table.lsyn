@@ -28,3 +28,23 @@ function full(x: UInt[64]) -> UInt[64]:
     val table = handlers()
     val f = table[x & 7]
     return f(x >> 12) + 1
+
+function joined(x: UInt[64]) -> UInt[64]:
+    val table = handlers()
+    var slot = x & 5
+    if (x & 8) != 0:
+        slot = (x & 4) | 1
+    val f = table[slot]
+    return f(x >> 12) + 1
+
+function cycle(x: UInt[64]) -> UInt[64]:
+    val table = handlers()
+    var slot = x & 1
+    var n = x >> 12
+    var i: UInt[64] = 0
+    while i < 2:
+        val f = table[slot]
+        n = f(n)
+        slot ^= 4
+        i += 1
+    return n + 2

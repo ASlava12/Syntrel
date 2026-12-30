@@ -2,6 +2,7 @@
 from graphlib import CycleError
 from itertools import product
 import operator
+import random
 import re
 from pathlib import Path
 import subprocess
@@ -516,6 +517,68 @@ function boot(x: UInt[64]) -> UInt[64]:
     return n""")
     assert table_targets(loop_table)[0] == limited
     assert table_targets(loop_table.replace("i += 2", "i += 1"))[0] == complete
+
+    # Shared zero and one bits survive joins. A later edge may change
+    # only the masks, with no change at all to the numeric upper bound.
+    assert table_targets(masked, "joined")[0] == limited
+    assert table_targets(masked, "cycle")[0] == limited
+    odd = masked.replace("var slot = x & 5", "var slot = (x & 4) | 1").replace(
+        "        slot = (x & 4) | 1", "        slot = 1")
+    assert table_targets(odd, "joined")[0] == {"inc"}
+    assert table_targets(odd.replace("        slot = 1", "        slot = 0"), "joined")[0] == limited
+    late = masked.replace("var slot = x & 1", "var slot = x & 5").replace("slot ^= 4", "slot = x & 2")
+    assert table_targets(late, "cycle")[0] == complete
+    # Shift a bit down on successive backedges. The solver must drop
+    # provisional masks as well as ranges at its widening threshold.
+    deep = masked.replace("var slot = x & 1", "var slot = x & 256").replace(
+        "slot ^= 4", "slot = slot >> 1").replace("while i < 2", "while i < 8").replace(
+        "val f = table[slot]", "val f = table[slot & 7]")
+    assert table_targets(deep, "cycle")[0] == complete
+    for expr, expected in [("((x & 1) << 2) | 1", {"inc"}), ("(~x) & 5", limited),
+                           ("(x >> 64) | 1", {"inc"}), ("(x & 5) ^ 2", {"audit", "dec"})]:
+        variant = masked.replace("var slot = x & 5", f"var slot = {expr}").replace(
+            "        slot = (x & 4) | 1", f"        slot = {expr}")
+        assert table_targets(variant, "joined")[0] == expected, expr
+    for source, entry, args in [(masked, "joined", (0x53002, 0x51008, 0x5100c)),
+                                (masked, "cycle", (0x53000, 0x4f001)),
+                                (late, "cycle", (0x52002,)), (deep, "cycle", (0x58100,))]:
+        _, budget = table_targets(source, entry)
+        for mode in ("run", "jit"):
+            for arg in args:
+                out = subprocess.check_output([cli, mode, "--steps", str(budget), path, entry, str(arg)], timeout=10)
+                assert int(out) == 83, (entry, arg, out)
+
+    # Cross-check joins and backedges against concrete traces. Losing
+    # precision is safe, but losing even one reachable target is not.
+    rng = random.Random(161)
+    for case in range(128):
+        m, n, b, c, toggle, mask = [rng.randrange(8) for _ in range(6)]
+        shift = rng.randrange(4)
+        steps = rng.randrange(1, 11)
+        path.write_text(slots + f"""    var slot = (x & {m}) | {b}
+    if (x & 8) != 0:
+        slot = (x & {n}) | {c}
+    var i: UInt[64] = 0
+    var value: UInt[64] = 0
+    while i < {steps}:
+        val fn = items[slot]
+        value = fn(x)
+        slot = (((slot ^ {toggle}) >> {shift}) | (x & {mask})) & 7
+        i += 1
+    return value
+""")
+        functions = graph("boot")
+        actual = {functions[i][0] for _, _, _, sites in functions[0][1].values()
+                  for site in sites for i in site}
+        for x in range(16):
+            slot = ((x & n) | c) if x & 8 else ((x & m) | b)
+            for _ in range(steps):
+                assert f"h{slot}" in actual, (case, x, slot, actual, path.read_text())
+                last = slot
+                slot = (((slot ^ toggle) >> shift) | (x & mask)) & 7
+            if x == case % 16:
+                out = subprocess.check_output([cli, "jit", path, "boot", str(x)], timeout=10)
+                assert int(out) == last, (case, x, last, out, path.read_text())
 
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.

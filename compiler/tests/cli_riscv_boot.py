@@ -465,6 +465,23 @@ function boot(x: UInt[64]) -> UInt[64]:
             execute(0, b"")
     assert reserves[0] < reserves[1], reserves
 
+    # Both the join and the loop rule out audit. Replacing the loop
+    # backedge makes audit reachable on the second iteration only.
+    masked = src / "masked_table.lsyn"
+    callback.write_text(masked.read_text().replace("var slot = x & 1", "var slot = x & 5").replace(
+        "slot ^= 4", "slot = x & 2"))
+    limits = []
+    for source, entry, args in [(masked, "joined", (0x53002, 0x51008, 0x5100c)),
+                                (masked, "cycle", (0x53000, 0x4f001)),
+                                (callback, "cycle", (0x52002,))]:
+        _, reserve = emit(source, entry, page)
+        limits.append(reserve)
+        for arg in args:
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {arg}"))
+            link()
+            execute(0, b"")
+    assert max(limits[:2]) < limits[2], limits
+
     # The indirect forwarder's parameter is opaque. A dynamic read
     # must keep the indirect call even when the other slot is known.
     callback.write_text(choice[:choice.index("function boot")] + """function forwarder(f: (UInt[64]) -> UInt[64] effects []) -> (UInt[64]) -> UInt[64] effects []:
