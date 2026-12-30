@@ -1,0 +1,7 @@
+# Нижний треугольник матрицы 10 × 10 вместе с диагональю.
+function count_cells() -> Int:
+    var cells = 0
+    for row in range(10):
+        for column in range(row + 1):
+            cells += 1
+    return cells

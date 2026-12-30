@@ -480,6 +480,108 @@ function changed(flag: Bool) -> Int:
                                                timeout=10)) == count
     unsupported("changed", b"unknown loop visit bound", b"for j in range(stop)")
 
+    # Shifted endpoints can move together or against each other. Cross-check
+    # their signed difference and clipping with Python's half-open ranges.
+    definitions, calls, expected = [], [], {}
+    forms = [("i + 1", lambda i: i+1), ("3 - i", lambda i: 3-i),
+             ("-i", lambda i: -i), ("2 + i - 5", lambda i: i-3),
+             ("7 - (i - 4)", lambda i: 11-i), ("0", lambda i: 0)]
+    for (left, lo), (right, hi), step in product(forms, forms, (-3, 2)):
+        name = f"shifted{len(expected)}"
+        outer = range(14, -12, -3)
+        count = sum(len(range(lo(i), hi(i), step)) for i in outer)
+        expected[name] = [len(outer)+1, len(outer)+count]
+        definitions.append(f"""function {name}() -> Int:
+    var count = 0
+    for i in range(14, -12, -3):
+        for j in range({left}, {right}, {step}):
+            count += 1
+    return count
+""")
+        calls.append(f"    assert {name}() == {count}")
+    verify_batch(definitions, calls, expected)
+
+    path.write_text("""function reverse() -> Int:
+    var n = 0
+    for i in range(10):
+        for j in range(i - 1, 10 - i):
+            n += 1
+    return n
+
+function forward() -> Int:
+    var n = 0
+    for i in range(10):
+        val stop = i + 1
+        if i == 3:
+            continue
+        for j in range(stop):
+            n += 1
+    return n
+
+function checked() -> Int:
+    var n = 0
+    for i in range(252 as UInt[8], 255 as UInt[8]):
+        for j in range(i, i + 2):
+            n += 1
+    return n
+
+function wrap() -> Int:
+    var n = 0
+    for i in range(252 as Wrapping[UInt[8]], 255 as Wrapping[UInt[8]]):
+        for j in range(i + 2, i):
+            n += 1
+    return n
+
+function saturate() -> Int:
+    var n = 0
+    for i in range(252 as Saturating[UInt[8]], 255 as Saturating[UInt[8]]):
+        for j in range(i + 2, i):
+            n += 1
+    return n
+
+function mixed(flag: Bool) -> Int:
+    var n = 0
+    for i in range(10):
+        var stop = i + 1
+        if flag:
+            stop = i + 100
+        for j in range(stop):
+            n += 1
+    return n
+""")
+    with path.open("a") as source:
+        source.write("\n" + (examples / "lower_triangle.lsyn").read_text())
+    for name, visits, count in (("count_cells", [11, 65], 55), ("reverse", [11, 46], 36),
+                                ("forward", [11, 65], 51), ("checked", [4, 9], None)):
+        functions = graph(name)
+        assert list(functions[0][2].values()) == visits, functions
+        budget = automatic(name, functions)
+        for mode in ("run", "jit"):
+            p = subprocess.run([cli, mode, "--steps", str(budget), path, name],
+                               capture_output=True, timeout=10)
+            if count is None:
+                assert p.returncode and b"E_OVERFLOW" in p.stderr, p
+            else:
+                assert not p.returncode and int(p.stdout) == count, p
+    for name in ("wrap", "saturate", "mixed"):
+        unsupported(name, b"unknown loop visit bound", b"for j in range")
+    assert int(subprocess.check_output([cli, "run", path, "wrap"], timeout=10)) == 254
+
+    # A huge translation cancels out even when the intermediate spans
+    # hundreds of bits. The two endpoints differ by exactly three.
+    path.write_text(f"""function translated() -> Int:
+    var n = 0
+    for i in range(5):
+        for j in range({big} - i, {big+3} - i):
+            n += 1
+    return n
+""")
+    functions = graph("translated")
+    assert list(functions[0][2].values()) == [6, 20], functions
+    budget = automatic("translated", functions)
+    assert int(subprocess.check_output([cli, "run", "--steps", str(budget), path, "translated"],
+                                       timeout=10)) == 15
+
     # These must be evaluated without enumerating the outer range.
     for n in (6074000999, 6074001000):
         path.write_text(f"""function huge() -> Int:

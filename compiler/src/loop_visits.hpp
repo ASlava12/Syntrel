@@ -124,22 +124,26 @@ inline LoopVisits loop_visits(const Function& f,
     std::vector<std::optional<BlockId>> parent(f.blocks.size());
     std::vector<std::size_t> rank(f.blocks.size());
     for (std::size_t i=0;i<order.size();++i) rank[order[i]]=i;
-    auto forwarded=[&](Reg value,BlockId outer) {
-        const auto origin=loops.at(outer).counter;
-        std::unordered_set<Reg> visited,barrier;
-        for (const auto& p:f.blocks[outer].parameters) barrier.insert(p.id);
+    auto forwarded_source=[&](Reg value,BlockId outer)->std::optional<Reg> {
+        std::unordered_set<Reg> visited;
         std::vector<Reg> work{value};
-        bool found=false;
+        std::optional<Reg> source;
         while (!work.empty()) {
             const auto r=work.back();
             work.pop_back();
-            if (r==origin) {found=true;continue;}
             if (!visited.insert(r).second) continue;
             auto it=inputs.find(r);
-            if (it==inputs.end() || barrier.contains(r)) return false;
-            for (auto arg:it->second) work.push_back(arg.value);
+            if (it==inputs.end() || parameter_block.at(r)==outer) {
+                if (source && *source!=r) return {};
+                source=r;
+            } else {
+                for (auto arg:it->second) work.push_back(arg.value);
+            }
         }
-        return found;
+        return source;
+    };
+    auto forwarded=[&](Reg value,BlockId outer) {
+        return forwarded_source(value,outer)==loops.at(outer).counter;
     };
     // Follow unsigned mask sources through forwarding, clearing and OR.
     // These operations cannot introduce a bit above every seed. Treat any
@@ -205,6 +209,75 @@ inline LoopVisits loop_visits(const Function& f,
         if (extra>UINT64_MAX-2) return {};
         return extra+1;
     };
+    auto signed_value=[](const Value& v) {
+        const auto n=v.bits.getBitWidth()+1;
+        return v.type.is_signed()?v.bits.sext(n):v.bits.zext(n);
+    };
+    auto range_constant=[&](Reg r)->std::optional<llvm::APInt> {
+        if (!defs.contains(r)) return {};
+        auto inst=defs.at(r);
+        const bool neg=inst->op==Op::Neg && inst->result.type.is_big_integer();
+        if (neg) {
+            if (!defs.contains(inst->operands[0])) return {};
+            inst=defs.at(inst->operands[0]);
+        }
+        if (inst->op!=Op::Constant || !inst->result.type.is_integer()) return {};
+        auto value=signed_value(*inst->literal);
+        return neg?-value:value;
+    };
+    // Peel checked additions, subtractions and negations. At each step
+    // the original endpoint equals offset + sign * current. Checked
+    // overflow aborts before the range can run, so counting that input
+    // as if the operation succeeded is conservative. Wrapping and
+    // saturating operations can change the distance in either direction.
+    struct Endpoint { llvm::APInt first; int slope; };
+    auto range_endpoint=[&](Reg r,BlockId header,const Loop& outer)->std::optional<Endpoint> {
+        llvm::APInt offset(1,0);
+        int sign=1;
+        auto add=[&](const llvm::APInt& value,int direction) {
+            const auto width=std::max(offset.getSignificantBits(),value.getSignificantBits())+1;
+            offset=offset.sextOrTrunc(width);
+            auto term=value.sextOrTrunc(width);
+            offset+=direction>0?term:-term;
+        };
+        std::unordered_set<Reg> seen;
+        for (;;) {
+            auto source=forwarded_source(r,header);
+            if (!source || !seen.insert(*source).second) return {};
+            r=*source;
+            if (r==outer.counter) {
+                add(outer.range->start,sign);
+                return Endpoint{std::move(offset),sign};
+            }
+            if (auto c=range_constant(r)) {
+                add(*c,sign);
+                return Endpoint{std::move(offset),0};
+            }
+            if (!defs.contains(r)) return {};
+            const auto& inst=*defs.at(r);
+            const auto& type=inst.result.type;
+            if (!type.is_integer() || type.overflow!=OverflowPolicy::Checked) return {};
+            const auto& args=inst.operands;
+            if (inst.op==Op::Neg) {
+                sign=-sign;
+                r=args[0];
+                continue;
+            }
+            if (inst.op!=Op::Add && inst.op!=Op::Sub) return {};
+            const int right=inst.op==Op::Sub?-sign:sign;
+            if (inst.literal) {
+                add(signed_value(*inst.literal),right);
+                r=args[0];
+            } else if (auto c=range_constant(args[1])) {
+                add(*c,right);
+                r=args[0];
+            } else if (auto left=range_constant(args[0])) {
+                add(*left,sign);
+                sign=right;
+                r=args[1];
+            } else return {};
+        }
+    };
     // Range.next clamps its successor to stop. Use the mathematical
     // distance even when the endpoints are wider than the step budget.
     auto range_count=[&](BlockId h,const Loop* outer,const Instruction& factory,
@@ -214,26 +287,17 @@ inline LoopVisits loop_visits(const Function& f,
         int coefficient=0;
         bool dependent=false;
         for (auto r:factory.operands) {
-            if (values.size()<2 && outer && outer->range && forwarded(r,*parent[h])) {
-                dependent=true;
-                coefficient+=values.empty()?-1:1;
-                values.push_back(outer->range->start);
-                width=std::max({width,values.back().getBitWidth(),outer->range->step.getBitWidth()});
-                continue;
+            if (auto c=range_constant(r)) values.push_back(std::move(*c));
+            else {
+                if (values.size()==2 || !outer || !outer->range) return {};
+                auto bound=range_endpoint(r,*parent[h],*outer);
+                if (!bound) return {};
+                dependent|=bound->slope!=0;
+                coefficient+=values.empty()?-bound->slope:bound->slope;
+                values.push_back(std::move(bound->first));
+                width=std::max(width,outer->range->step.getBitWidth());
             }
-            if (!defs.contains(r)) return {};
-            auto inst=defs.at(r);
-            const bool neg=inst->op==Op::Neg && inst->result.type.is_big_integer();
-            if (neg) {
-                if (!defs.contains(inst->operands[0])) return {};
-                inst=defs.at(inst->operands[0]);
-            }
-            if (inst->op!=Op::Constant || !inst->result.type.is_integer()) return {};
-            const auto& v=*inst->literal;
-            const auto n=v.bits.getBitWidth()+1;
-            auto value=v.type.is_signed()?v.bits.sext(n):v.bits.zext(n);
-            values.push_back(neg?-value:value);
-            width=std::max(width,n);
+            width=std::max(width,values.back().getBitWidth());
         }
         if (values[2].isZero()) return {};
         const U starts=outer?outer->bodies:1;
@@ -246,9 +310,8 @@ inline LoopVisits loop_visits(const Function& f,
         auto distance=values[1].sext(width)-values[0].sext(width);
         if (step.isNegative()) { step=-step; distance=-distance; coefficient=-coefficient; }
         if (dependent) {
-            auto delta=outer->range->step.sext(width);
-            if (!coefficient) delta.clearAllBits();
-            else if (coefficient<0) delta=-delta;
+            // Opposite endpoint slopes can double the outer stride.
+            const auto delta=outer->range->step.sext(width)*llvm::APInt(width,coefficient,true);
             const auto total=range_bodies(distance,delta,step,outer->trips);
             // The sum covers one complete outer range. Skipping individual
             // items or exiting early can only remove nonnegative terms.
