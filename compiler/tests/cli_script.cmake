@@ -216,6 +216,23 @@ foreach(mode run jit)
     run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}" reversed)
 endforeach()
 
+# The intervening initializer runs once, before the capture and mutation.
+file(APPEND "${src}" [=[
+function next_offset(inout calls: Int) -> Int:
+    calls += 1
+    return calls
+function intervening() -> (Int, Int):
+    var calls = 0
+    val double = n => n * 2
+    var offset = next_offset(inout calls)
+    val inc = x => x + offset + offset
+    offset = 10
+    return (double(inc(19)), calls)
+]=])
+foreach(mode run jit)
+    run(0 "(42, 1)\n" "^$" "${CLI}" "${mode}" "${src}" intervening)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

@@ -6157,6 +6157,15 @@ private:
         return base;
     }
 
+    // A prepared closure may know a capture's type before its local ID
+    // exists. Keep only the declaration and capture slot until emission.
+    using CaptureSlots=std::vector<std::pair<std::size_t,const Stmt*>>;
+    struct FutureCaptures {
+        const Expr& lambda;
+        std::map<std::string,std::pair<const Stmt*,Type>> types;
+        CaptureSlots slots;
+    };
+    FutureCaptures* future_captures_{};
     Expression resolve_lambda(const Expr& input,std::size_t nesting,const Type* expected,
                               std::optional<Expression> immediate={},LambdaUse use=LambdaUse::Ordinary,
                               std::optional<GenericAlias> forwarded={}) {
@@ -6212,6 +6221,22 @@ private:
         std::map<std::string,GenericAlias> static_names;
         auto capture=[&](const std::string& name,const Span& site,bool transfer) {
             if (excluded.contains(name)) return;
+            if (future_captures_ && &future_captures_->lambda==&input) {
+                auto& future=*future_captures_;
+                if (auto it=future.types.find(name);it!=future.types.end()) {
+                    auto& [decl,type]=it->second;
+                    if (!decl) return; // already captured
+                    if (type.contains_result())
+                        fail("E_MUST_USE","lambda cannot snapshot a Result-bearing capture '"+name+"'; handle it before capture",site,
+                            {{"binding declared here",decl->span}});
+                    if (captures.size()>=UINT32_MAX) fail("E_LIMIT","too many captures in lambda",site);
+                    future.slots.emplace_back(captures.size(),decl);
+                    child.parameters.push_back({name,type,site,ParameterMode::Borrow});
+                    captures.push_back({ExprKind::Name,type,{},{},{},{},site});
+                    decl=nullptr;
+                    return;
+                }
+            }
             auto local=bindings_.find(name);
             if (local==bindings_.end()) return;
             auto id=local->second.back();
@@ -6266,6 +6291,7 @@ private:
         // An explicit transfer anywhere in a worker expression moves the
         // binding at spawn, even if a short-circuit skips the inner call.
         for (const auto& value:captures) {
+            if (!value.local) continue; // deferred captures checked above
             const auto& parameter=child.parameters[captured.at(*value.local)];
             if (value.type.contains_result() && parameter.mode!=ParameterMode::Take)
                 fail("E_MUST_USE","lambda cannot snapshot a Result-bearing capture '"+parameter.name+"'; handle it before capture",value.span,
@@ -10946,6 +10972,7 @@ private:
         std::map<const Expr*,LocalId> outer_locals;
         std::map<const Stmt*,LocalId> checked;
         std::map<const Stmt*,Expression> prepared;
+        std::map<const Stmt*,CaptureSlots> pending_captures;
         mutable std::map<const Stmt*,std::optional<Type>> initializers;
         void remember(const Stmt& declaration,LocalId local) {
             checked.emplace(&declaration,local);
@@ -10987,11 +11014,11 @@ private:
                     Binding later;
                     if (arg->kind==ExprKind::Name) {
                         auto local=lookup(arg->name);
+                        if (local.declaration && !local.capture && (local.declaration->kind==StmtKind::Val ||
+                            local.declaration->kind==StmtKind::Var))
+                            callee.uses->producers.emplace_back(i,arg);
                         if (local.depth>=callee.depth) {
                             if (!local.declaration) continue;
-                            if (!local.capture && (local.declaration->kind==StmtKind::Val ||
-                                local.declaration->kind==StmtKind::Var))
-                                callee.uses->producers.emplace_back(i,arg);
                             if (local.source_depth>=callee.depth) continue;
                             later=local;
                         }
@@ -11784,21 +11811,23 @@ private:
         infer_lambda_inputs(root,index.calls.at(first),waiting);
         if (complete(root) || waiting.empty()) return;
 
-        // Only cross adjacent lambda declarations. Their bodies must see
-        // exactly the same captured locals as at their textual declaration.
-        std::set<std::string_view> names;
+        // Cross simple bindings without moving their initializers. Resolve
+        // each free name against the declarations preceding its own lambda.
+        std::map<std::string_view,const Stmt*> names;
+        std::map<const Stmt*,std::set<const Stmt*>> captures;
         std::set<const Stmt*> eligible;
         auto scan_until=[&](const Stmt* target) {
             while (!remaining.empty() && !std::less<const Stmt*>{}(target,&remaining.front())) {
                 const auto& stmt=remaining.front();
                 remaining=remaining.subspan(1);
-                if (stmt.kind!=StmtKind::Val || stmt.annotation || stmt.pattern ||
-                    stmt.expressions.size()!=1 || stmt.expressions.front().kind!=ExprKind::Lambda) {
+                if ((stmt.kind!=StmtKind::Val && stmt.kind!=StmtKind::Var) || stmt.pattern ||
+                    stmt.expressions.size()!=1 || stmt.name.empty() || stmt.name=="_") {
                     remaining={};
                     break;
                 }
                 const auto& lambda=stmt.expressions.front();
-                if (&stmt!=first && !index.prepared.contains(&stmt)) {
+                if (&stmt!=first && stmt.kind==StmtKind::Val && !stmt.annotation &&
+                    lambda.kind==ExprKind::Lambda && !index.prepared.contains(&stmt)) {
                     std::vector<const Expr*> scan{&lambda};
                     bool independent=true;
                     while (independent && !scan.empty()) {
@@ -11806,15 +11835,18 @@ private:
                         scan.pop_back();
                         if (e->kind==ExprKind::Name || e->kind==ExprKind::Call) {
                             auto name=std::string_view(e->name).substr(0,e->name.find('.'));
-                            if (names.contains(name) && std::none_of(lambda.lambda_parameters.begin(),
-                                lambda.lambda_parameters.end(),[&](const auto& p){return p.name==name;}))
-                                independent=false;
+                            if (auto it=names.find(name);it!=names.end() && std::none_of(lambda.lambda_parameters.begin(),
+                                lambda.lambda_parameters.end(),[&](const auto& p){return p.name==name;})) {
+                                const auto* binding=it->second;
+                                if (binding->expressions.front().kind==ExprKind::Lambda) independent=false;
+                                else captures[&stmt].insert(binding);
+                            }
                         }
                         for (const auto& arg:e->args) scan.push_back(&arg);
                     }
                     if (independent) eligible.insert(&stmt);
                 }
-                if (bindings_.contains(stmt.name) || !names.insert(stmt.name).second) remaining={};
+                if (bindings_.contains(stmt.name) || !names.emplace(stmt.name,&stmt).second) remaining={};
             }
         };
 
@@ -11850,8 +11882,22 @@ private:
             } else if (decl==first) {
                 root=std::move(lambda);
             } else {
-                index.prepared.emplace(decl,expr(lambda,nesting+1,nullptr));
-                index.initializers.clear();
+                FutureCaptures future{lambda,{},{}};
+                bool known=true;
+                for (auto* binding:captures[decl]) {
+                    auto type=binding->annotation?binding->annotation:index.evidence(binding->expressions.front());
+                    if (!type || symbolic(*type) || pending_result(*type)) {
+                        known=false;
+                        break;
+                    }
+                    future.types.emplace(binding->name,std::make_pair(binding,std::move(*type)));
+                }
+                if (known) {
+                    llvm::SaveAndRestore<FutureCaptures*> scope(future_captures_,&future);
+                    index.prepared.emplace(decl,expr(lambda,nesting+1,nullptr));
+                    if (!future.slots.empty()) index.pending_captures.emplace(decl,std::move(future.slots));
+                    index.initializers.clear();
+                }
             }
             stack.pop_back();
         }
@@ -12249,6 +12295,16 @@ private:
             if (lambda_index_ && operand.kind==ExprKind::Lambda) {
                 auto prepared=lambda_index_->prepared.extract(&input);
                 if (prepared) {
+                    auto pending=lambda_index_->pending_captures.extract(&input);
+                    if (pending) for (const auto& [slot,decl]:pending.mapped()) {
+                        auto& capture=prepared.mapped().args.at(slot);
+                        auto it=lambda_index_->checked.find(decl);
+                        if (it==lambda_index_->checked.end() || lookup(decl->name,capture.span)!=it->second)
+                            fail("E_INFER","cannot resolve lambda capture '"+decl->name+"'",capture.span);
+                        require_owned_binding(it->second,capture.span);
+                        expect(output_.locals[it->second].type,capture.type,capture.span);
+                        capture.local=it->second;
+                    }
                     out.expressions.push_back(std::move(prepared.mapped()));
                     continue;
                 }
