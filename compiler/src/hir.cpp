@@ -3401,6 +3401,24 @@ public:
         }
         group("",width,nullptr,true);
     }
+    void result_array(std::size_t extent,std::size_t columns,
+                      const std::vector<std::optional<std::size_t>>& payloads) {
+        if (!printable_ || !fits(extent) || row_.size()!=columns) return omit();
+        // Witness columns are stored in reverse order. Restore the array
+        // positions and their known outer tags before printing a pattern.
+        auto cells=std::move(row_);
+        row_.clear();
+        for (auto i=extent;i>0;--i) {
+            const auto pos=i-1;
+            if (pos>=payloads.size()) push(std::move(cells[columns-1-(pos-payloads.size())]));
+            else {
+                const auto column=payloads[pos];
+                push(column?std::move(cells[columns-1-*column]):"_");
+                group("Ok",1);
+            }
+        }
+        sequence(extent,std::nullopt);
+    }
     void remaining(const Type& type,const PatternMatrix& matrix) {
         if (!printable_) return;
         // A wildcard could include explicitly tested literals. Choose a
@@ -3842,14 +3860,14 @@ class Coverage {
         }
     }
 
-    // Outside the proven Ok prefix the terminal rows already cover
-    // everything. Inside it, project only if every other row and the query
-    // leave the success payloads unrestricted. Keep the original origins.
-    std::optional<bool> suffix_useful(const PatternMatrix& rows,const TypedPattern* candidate,
-                                      const Type& type) {
+    // Outside the proven Ok prefix its terminal rows cover everything.
+    // Inside it only the tags are known. Keep constrained payloads in the
+    // same row as the suffix, or e.g. (true, Err(true)) and (false, Err(false))
+    // could incorrectly discharge (true, Err(false)).
+    std::optional<bool> result_array_useful(const PatternMatrix& rows,const TypedPattern* candidate,
+                                            const Type& type) {
         const auto count=proven_ok_prefix();
-        if (!count || count>=type.extent) return {};
-        const auto width=type.extent-count;
+        if (!count) return {};
         if (rows.size()>budget_ || type.extent>(budget_-rows.size())/(rows.size()-count+1))
             return {};
         std::vector<bool> proof(rows.size()),explicit_ok(count);
@@ -3858,7 +3876,13 @@ class Coverage {
             proof[*prefixes_[node.next[1]].origin]=true;
             index=node.next[0];
         }
+        const auto& element=type.elements.front();
+        PatternTypes columns(type.extent-count,&element);
+        // Add one shared column per tested Ok payload. An earlier row
+        // that did not mention this position gets a wildcard there.
+        std::vector<std::optional<std::size_t>> payloads(count);
         auto project=[&](const TypedPattern* p,PatternRow& row,bool query) {
+            row.cells.resize(columns.size());
             if (any(p)) return true;
             if (p->kind!=PatternKind::Sequence) return false;
             for (std::size_t i=0;i<p->children.size();++i) {
@@ -3866,23 +3890,35 @@ class Coverage {
                 const auto pos=p->gap && i>=*p->gap?type.extent-p->children.size()+i:i;
                 if (pos>=count) row.cells[pos-count]=&child;
                 else if (!any(&child)) {
-                    if (child.variant!=0 || !std::all_of(child.children.begin(),child.children.end(),unrestricted))
-                        return false;
+                    if (child.variant!=0) return false;
                     if (query) explicit_ok[pos]=true;
+                    if (child.children.empty() || any(&child.children.front())) continue;
+                    auto& column=payloads[pos];
+                    if (!column) {
+                        column=columns.size();
+                        columns.push_back(&element.type_arguments.front());
+                        row.cells.push_back(nullptr);
+                    }
+                    row.cells[*column]=&child.children.front();
                 }
             }
             return true;
         };
-        PatternRow query{std::vector<const TypedPattern*>(width)};
+        PatternRow query;
         if (!project(candidate,query,true)) return {};
-        PatternMatrix suffix;
+        PatternMatrix projected;
         for (const auto& row:rows) {
             if (proof[row.origin]) continue;
-            suffix.push_back({std::vector<const TypedPattern*>(width),row.origin});
-            if (!project(row.cells.front(),suffix.back(),false)) return {};
+            projected.push_back({{},row.origin});
+            if (!project(row.cells.front(),projected.back(),false)) return {};
         }
-        budget_-=rows.size()+type.extent*(suffix.size()+1);
-        if (useful(suffix,query,PatternTypes(width,&type.elements.front()))) return true;
+        query.cells.resize(columns.size());
+        for (auto& row:projected) row.cells.resize(columns.size());
+        budget_-=rows.size()+type.extent*(projected.size()+1);
+        if (useful(projected,query,columns)) {
+            if (example_) example_->result_array(type.extent,columns.size(),payloads);
+            return true;
+        }
         // An explicitly matched Ok is already disjoint from the Err row
         // at that position, so it needs no citation in E_PATTERN.
         for (std::size_t i=0,index=0;i<count;++i) {
@@ -4592,8 +4628,9 @@ public:
             auto result=prefix_useful(rows,pattern,type.extent);
             if (result && (!*result || !example)) return *result;
             covering_.clear();
-            if (!example && type.elements.front().is_result())
-                if (auto tail=suffix_useful(rows,pattern,type)) return *tail;
+            if (type.elements.front().is_result()) {
+                if (auto projected=result_array_useful(rows,pattern,type)) return *projected;
+            }
         }
         if (pattern && !rows.empty() && (!view || !type.is_array()) &&
             (type.is_product() || type.is_sum() || type.is_collection())) {

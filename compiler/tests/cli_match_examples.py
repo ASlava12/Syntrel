@@ -35,6 +35,19 @@ with tempfile.TemporaryDirectory() as work:
         # domains have more gaps and still require a trailing catch-all.
         check(program(subject, arms + [example] + ([] if complete else ["_"]), statement))
 
+    # Projected columns are ordered by discovery, not array index.
+    # Reparse a witness for both a nonempty suffix and an all-Ok prefix.
+    subject = "Array[Result[Bool, Bool], 3]"
+    base = ["[Err(_), Ok(_) | Err(_), Ok(_) | Err(_)]", "[Ok(_), Err(_), Ok(_) | Err(_)]"]
+    for tag, other in (("Err", "Ok"), ("Ok", "Err")):
+        arms = base + [f"[Ok(_), Ok(_), {other}(_)]", f"[Ok(_), Ok(true), {tag}(_)]",
+                       f"[Ok(false), Ok(false), {tag}(_)]", f"[Ok(true), Ok(false), {tag}(true)]"]
+        missing = f"[Ok(true), Ok(false), {tag}(false)]"
+        verify(subject, arms, missing)
+        if tag == "Err":
+            msg = check(program(subject, arms + ["[*_]"]), "E_MUST_USE")
+            assert "Check index 2." in msg and missing in msg, msg
+
     for statement in (False, True):
         verify("Result[Option[Bool], Text]", ["Ok(Some(true))", "Ok(None)", "Err(_)"],
                "Ok(Some(false))", statement=statement)

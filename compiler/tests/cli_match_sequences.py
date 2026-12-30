@@ -126,6 +126,15 @@ with tempfile.TemporaryDirectory() as work:
             assert f"Check index {width - 1}." in msg, msg
             check(subject, prior[:-1] + [partial, other, "[*_]"])
 
+        if width == 192:
+            # One payload restriction in an otherwise proven prefix used
+            # to force the entire array back through the general matrix.
+            restricted = prior[-1].replace("Ok(_)", "Ok(1)", 1)
+            msg = check(subject, prior[:-1] + [restricted, "[*_]"], "E_MUST_USE")
+            assert "Check index 191." in msg, msg
+            split = [prior[-1].replace("Ok(_)", f"Ok({flag})", 1) for flag in ("false", "true")]
+            check(subject.replace("Int", "Bool"), prior[:-1] + split + ["[*_]"])
+
     # Prior Err arms force the first slot to Ok, but do not determine
     # its payload. Exhaust all subsets of the four possible error pairs.
     pair_type = "Array[Result[Bool, Bool], 2]"
@@ -137,6 +146,30 @@ with tempfile.TemporaryDirectory() as work:
             safe = all(mask & (1 << i) for i, (x, _) in enumerate(errors) if flag in ("_", x))
             check(pair_type, rows + [f"[Ok({flag}), *_]"] + ([] if flag == "_" else ["pending"]),
                   None if safe else "E_MUST_USE")
+    # All subsets of the eight correlated triples. Covering the two
+    # payload columns and the error column independently is insufficient.
+    flags = ("false", "true")
+    triples = list(itertools.product(flags, repeat=3))
+    prefix = ["[Err(_), Ok(_) | Err(_), Ok(_) | Err(_)]",
+              "[Ok(_), Err(_), Ok(_) | Err(_)]"]
+    bools = "Array[Result[Bool, Bool], 3]"
+    for mask in range(256):
+        rows = [f"[Ok({x}), Ok({y}), Err({z})]" for i, (x, y, z) in enumerate(triples) if mask & (1 << i)]
+        check(bools, prefix + rows + ["[*_]"], None if mask == 255 else "E_MUST_USE")
+
+    # The second payload column is introduced late. Earlier rows must
+    # receive a wildcard, including when both columns are queried.
+    sparse = prefix + ["[Ok(true), Ok(_), Err(true)]", "[Ok(_), Ok(false), Err(false)]"]
+    check(bools, sparse + ["[Ok(true), Ok(false), *_]", "pending"])
+    check(bools, sparse + ["[Ok(true), Ok(true), *_]", "pending"], "E_MUST_USE")
+    msg = check(bools, sparse + ["[Ok(true), Ok(false), Err(_)]"], "E_PATTERN")
+    assert set(map(int, re.findall(r"main\.lsyn:(\d+):", msg))) == {7, 9, 11}, msg
+    check(bools, sparse + ["[Ok(true), Ok(false), Err(_)] if false"], "E_PATTERN")
+    # With all outer tags fixed only the payloads remain.
+    all_ok = prefix + ["[Ok(_), Ok(_), Err(_)]", "[Ok(true), Ok(_), Ok(_)]"]
+    check(bools, all_ok + ["[Ok(false), *_]"])
+    check(bools, all_ok + ["[Ok(true), *_]"], "E_PATTERN")
+
     # Projection must retain the last position and the original origins.
     split = [first, "[Ok(_), Err(true)]", "[Ok(_), Err(false)]"]
     check(pair_type, split + ["[*_]"])
@@ -426,6 +459,17 @@ function exact_one(items: List[Result[Int, Bool]]) -> Int:
             ignore pending
             return 0
 
+function correlated(items: Array[Result[Bool, Bool], 2]) -> Int:
+    return match items:
+        case [Err(_), Ok(_) | Err(_)]:
+            -1
+        case [Ok(true), Err(_)]:
+            1
+        case [Ok(false), Err(_)]:
+            2
+        case [*_]:
+            0
+
 function endpoints(items: Array[Result[Int, Bool], 4]) -> Int:
     return match items:
         case [Ok(_), Err(_), Ok(_) | Err(_), Ok(_)]:
@@ -464,6 +508,10 @@ function read_job(item: Job) -> Int:
 
 @test
 function alternatives():
+    assert correlated(Array(Err(true), Ok(true))) == -1
+    assert correlated(Array(Ok(true), Err(false))) == 1
+    assert correlated(Array(Ok(false), Err(true))) == 2
+    assert correlated(Array(Ok(false), Ok(false))) == 0
     assert endpoints(Array(Ok(3), Ok(9), Ok(5), Ok(7))) == 10
     assert endpoints(Array(Ok(3), Err(true), Ok(5), Ok(7))) == -1
     assert endpoints(Array(Ok(3), Ok(9), Err(false), Ok(7))) == -2
