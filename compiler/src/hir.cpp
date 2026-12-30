@@ -6392,8 +6392,6 @@ private:
             fail("E_TYPE","name '"+input.name+"' denotes a function, not a value of expected type "+expected->display(),span);
         if (expected && !expected->is_callable()) expected=nullptr;
         const bool exact_context=expected && !symbolic(*expected);
-        if (!expected && !sig.effect_upper)
-            fail("E_INFER","function value '"+input.name+"' needs a known effect bound; annotate its function type or declaration",span);
         std::vector<InferenceSlot> inferred(sig.type_parameters.size());
         if (bind_type_prefix(input,sig,inferred) && expected) {
             if (expected->parameter_count()!=sig.parameters.size())
@@ -6432,7 +6430,14 @@ private:
             for (auto& param:params) param=concrete_type(param,arguments,limits_,span);
             result=concrete_type(result,arguments,limits_,span);
         }
-        auto bound=expected?expected->callable_effects:*sig.effect_upper;
+        // With neither a contextual nor a published bound, try the least
+        // permission required by the signature. The reference evidence
+        // below must still pass transitive effect checking, even if dead.
+        EffectMask bound{};
+        if (expected) bound=expected->callable_effects;
+        else if (sig.effect_upper) bound=*sig.effect_upper;
+        else if (std::find(sig.modes.begin(),sig.modes.end(),ParameterMode::Inout)!=sig.modes.end())
+            bound=effect_mutate;
         if (sig.effect_upper && (*sig.effect_upper&~bound))
             fail("E_EFFECT","function '"+input.name+"' publishes effects "+effects_str(*sig.effect_upper)+
                 ", outside expected callable bound "+effects_str(bound),span);
@@ -9569,7 +9574,8 @@ private:
         if (input.kind==ExprKind::MemberCall) return resolve_member(input,nesting,expected,acquire);
         if (input.kind==ExprKind::Name && input.args.empty()) if (auto alias=generic_alias(input.name)) {
             const auto& sig=signatures_.at(alias->target);
-            if ((!expected || !expected->is_callable()) && !sig.effect_upper)
+            if ((!expected || !expected->is_callable()) && !sig.effect_upper &&
+                alias->prefix.size()+input.specialization.size()<sig.type_parameters.size())
                 fail("E_INFER","use '"+input.name+"' in a call or provide an expected function type",s,
                      {{"generic function bound here",alias->declaration}});
             if (alias->prefix.empty()) return function_reference(input,expected,sig,alias->target,nesting);

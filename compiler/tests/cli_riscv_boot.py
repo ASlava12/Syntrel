@@ -593,9 +593,9 @@ function boot(x: UInt[64]) -> UInt[64]:
             execute(0, b"")
 
         # Select the same pair via an explicit table instead of a branch.
-        kind, pair = ("Handler", "dispatch, other") if program == numeric else ("Sender", "apply, relay")
+        pair = "dispatch, other" if program == numeric else "apply, relay"
         callback.write_text(program[:program.index("    var initial:")] +
-                            f"    val choices: Array[{kind}, 2] = Array({pair})\n" +
+                            f"    val choices = Array({pair})\n" +
                             "    val initial = choices[(x >> 4) & 1]\n" +
                             program[program.index("    val send = Wrapped"):])
         _, reserve = emit(callback, "boot", page)

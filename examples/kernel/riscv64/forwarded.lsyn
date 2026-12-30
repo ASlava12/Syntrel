@@ -15,10 +15,10 @@ function relay(f: Handler, n: UInt[64]) -> UInt[64]:
     return apply(f, n)
 
 function boot(x: UInt[64]) -> UInt[64]:
-    var send: (Handler, UInt[64]) -> UInt[64] effects [] = apply
+    var send = apply
     if (x & 8) != 0:
         send = relay
-    var handler: Handler = dec
+    var handler = dec
     if (x & 1) != 0:
         handler = inc
     return send(handler, x >> 12) + 1

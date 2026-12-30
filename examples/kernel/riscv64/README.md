@@ -3146,6 +3146,9 @@ syntrel emit-object "$src" delegated delegated.o riscv64-virt --stack-guard --re
 выбора. Бит с маской `8` направляет вызов в `apply` или через `relay`.
 Младший бит определяет обработчик `dec` или `inc`. Выражение
 `send(handler, x >> 12)` передаёт выбранный обработчик вместе с числом.
+С ADR 1169 достаточно написать `var send = apply` и `var handler = dec`.
+Компилятор проверит отсутствие внешних эффектов у обеих функций
+и совместимость последующих присваиваний `relay` и `inc`.
 
 ```sh
 src=examples/kernel/riscv64/forwarded.lsyn

@@ -3305,7 +3305,9 @@ function result(x: Int) -> Result[Int, Bool]:
     return Ok(x)
 )LANG");
     for (const auto& [code,body]:std::vector<std::pair<std::string,std::string>>{
-        {"E_INFER","    val callback = inferred\n"},
+        {"E_EFFECT","    val callback = impure\n"},
+        {"E_EFFECT","    val callbacks = Array(inferred, impure)\n"},
+        {"E_EFFECT","    return\n    val callback = impure\n"},
         {"E_EFFECT","    val callback: (Int) -> Int effects [] = impure\n"},
         {"E_EFFECT","    val callback: (Int) -> Int effects [] = explicit_impure\n"},
         {"E_INFER","    val callback: (Int) -> Int = pure\n"},
@@ -3337,6 +3339,49 @@ function main() -> Int:
     rejects("E_EFFECT",[&]{compile(pure+R"LANG(function main() -> Int:
     return 1
     val cb: (Int) -> Int effects [] = impure
+)LANG");});
+    auto minimal=compile(pure+R"LANG(function bump(inout x: Int):
+    x += 1
+function forward(x: Int) -> Int:
+    return inferred(x)
+function main() -> Int:
+    var x = 6
+    val change = bump
+    change(inout x)
+    val callbacks = Array(forward, inferred)
+    return callbacks[0](x)
+function published() -> Int:
+    val callback = explicit_impure
+    return callback(1)
+)LANG");
+    check(interpret(minimal,"main").str()=="7" && minimal.function("main").inferred_effects==0,
+        "context-free named callbacks and local inout");
+    check(minimal.function("published").inferred_effects==effect_identity,
+        "named callback retains its published upper bound");
+    rejects("E_EFFECT",[&]{compile(pure+R"LANG(function indirect(x: Int) -> Int:
+    return impure(x)
+function main():
+    val callback = indirect
+)LANG");});
+    rejects("E_EFFECT",[&]{compile(pure+R"LANG(function bad(inout x: Int):
+    x = impure(x)
+function main():
+    val callback = bad
+)LANG");});
+    auto aliases=compile(R"LANG(function first[T, U](x: T, y: U) -> T:
+    return x
+function main() -> Int:
+    val f = first
+    val g = first::[Int]
+    val callbacks = Array(f::[Int, Bool], g::[Bool])
+    return callbacks[1](7, false)
+)LANG");
+    check(interpret(aliases,"main").str()=="7","context-free specialized generic aliases");
+    rejects("E_EFFECT",[&]{compile(R"LANG(function retain[T](x: T) -> T:
+    return Shared(x).get()
+function main():
+    val f = retain
+    val callback = f::[Int]
 )LANG");});
     auto widen=compile(pure+R"LANG(function make() -> (Int) -> Int effects [identity]:
     effects []

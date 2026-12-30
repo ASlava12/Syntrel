@@ -1705,6 +1705,23 @@ function unused_reference() -> Int:
     auto fixed=session.compile(ast);
     check(fixed.module.get()==hir::compile(ast).get() && event(fixed.report,"main").reason==QueryReason::Reused,
         "invalid inferred reference bound rechecked on cache replay");
+    auto implicit=frontend::parse(R"LANG(function leaf(x: Int) -> Int:
+    return x
+function relay(x: Int) -> Int:
+    return leaf(x)
+function main() -> Int:
+    val callbacks = Array(relay, relay)
+    return callbacks[0](8)
+)LANG","implicit-callback.lsyn");
+    check(interpret(session.compile(implicit).module,"main").str()=="8","implicit callback table");
+    auto original=implicit.functions[0].body;
+    implicit.functions[0].body=changed.functions[0].body;
+    rejects("E_EFFECT",[&]{session.compile(implicit);});
+    rejects("E_EFFECT",[&]{session.compile(implicit);});
+    implicit.functions[0].body=original;
+    auto restored=session.compile(implicit);
+    check(restored.module.get()==hir::compile(implicit).get() && event(restored.report,"main").reason==QueryReason::Reused,
+        "transitive implicit callback permission rechecked on cache replay");
     auto higher=frontend::parse(R"LANG(function identity[T](x: T) -> T:
     effects []
     return x
