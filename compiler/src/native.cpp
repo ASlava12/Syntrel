@@ -1795,12 +1795,17 @@ class Generator {
         const auto& element=source.elements[0];
         // Allocate a bounded fixed slot in the function entry, never
         // dynamically in a loop. Only the checked success path loads.
+        // Mark just the scratch storage live through the load. The SSA
+        // result (including any handles) is independent of that storage.
         auto read=[&]() -> llvm::Value* {
             auto& entry=b_.GetInsertBlock()->getParent()->getEntryBlock();
             llvm::IRBuilder<> allocation(&entry,entry.begin());
             auto* slot=allocation.CreateAlloca(ty(source),nullptr,"array.index.slot");
+            b_.CreateLifetimeStart(slot);
             b_.CreateStore(array,slot);
-            return b_.CreateLoad(ty(element),b_.CreateGEP(ty(source),slot,{b_.getInt64(0),idx}));
+            auto* result=b_.CreateLoad(ty(element),b_.CreateGEP(ty(source),slot,{b_.getInt64(0),idx}));
+            b_.CreateLifetimeEnd(slot);
+            return result;
         };
         llvm::Value* selected=nullptr;
         if (inst.op==Op::Index) {
@@ -1840,10 +1845,13 @@ class Generator {
         if (source.extent) {
             auto& entry=b_.GetInsertBlock()->getParent()->getEntryBlock();
             llvm::IRBuilder<> allocation(&entry,entry.begin());
+            // The complete replacement is loaded before the slot can be reused.
             auto* slot=allocation.CreateAlloca(ty(source),nullptr,"array.replace.slot");
+            b_.CreateLifetimeStart(slot);
             b_.CreateStore(args[0],slot);
             b_.CreateStore(args[2],b_.CreateGEP(ty(source),slot,{b_.getInt64(0),idx}));
             value=b_.CreateLoad(ty(source),slot);
+            b_.CreateLifetimeEnd(slot);
         }
         Handles copied;
         handles(source,value,copied);

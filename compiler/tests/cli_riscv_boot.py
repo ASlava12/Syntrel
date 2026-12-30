@@ -150,6 +150,30 @@ parked_mask:
     inject("ecall", nested=True)
     execute(5, b"")
 
+    # Reuse scratch between array reads and replacements, even inside a
+    # loop. The original value must survive the updates. Leave room for
+    # spills but reject a separate 256-byte stack slot per access.
+    slots = root / "slots.lsyn"
+    slots.write_text("""function boot(address: UInt[64]) -> UInt[64]:
+    val index = address & 31
+    var data = array.fill(address >> 12, 32)
+    val original = data
+    var i: UInt[64] = 0
+    while i < 3:
+        data[index + i] = data[index + i] + i
+        i += 1
+    val a = data[index + 1]
+    val b = data[index + 2]
+    if a != 84 or b != 85 or original[index + 2] != 83:
+        return 0
+    return data[index]
+""")
+    assemble(src / "start.S")
+    frame = emit(slots, "boot", page)
+    assert frame <= 1024, frame
+    link()
+    execute(0, b"")
+
     # Keep logical call depth independent of the actual byte limit. A checked
     # addition after each call prevents tail recursion from erasing the frames.
     recursive = root / "recursive.lsyn"
