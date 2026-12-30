@@ -232,6 +232,8 @@ function size(data: Bytes) -> UInt[64]:
             assert "undefined" not in meta and "runtime" not in meta
             bound = int(meta["stack_frame_bytes"])
             assert 0 < bound < 65536 and bound % 16 == 0
+            reserve = int(meta["stack_reserve_bytes"])
+            assert reserve >= 3 * bound and reserve % bound == 0
             data = obj.read_bytes()
             # Read the actual .lang_stack word, independently of the compiler report.
             shoff, = struct.unpack_from("<Q", data, 40)

@@ -2,6 +2,7 @@
 from graphlib import CycleError
 from itertools import product
 import operator
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -1862,6 +1863,23 @@ function main():
 # Use the actual assembly setup, including the call shared with SMP.
 # A one-unit excess in either dimension must fail before emitting objects.
 bound = check(cli)
+# Even charging every explicit assembly allocation once (including
+# mutually exclusive paths) must fit the non-Syntrel part of each stack.
+sources = "start.S tasks.S elf.S smp.S parallel.S parallel_timer.S continuation.inc sv39.inc"
+asm = "\n".join((build_elf.SRC / name).read_text() for name in sources.split())
+constants = dict(re.findall(r"\.equ\s+(\w+),\s*(\d+)\b", asm))
+frames = re.findall(r"addi\s+sp,\s*sp,\s*-(\w+)", asm)
+limit = build_elf.KERNEL_STACK_BYTES
+assert 32 + sum(int(constants.get(x, x)) for x in frames) <= 16384 - limit
+assert build_elf.verify_stack("boot", f"stack_reserve_bytes\t{limit}") == limit
+for report in ["stack_frame_bytes\t64", "stack_reserve_bytes\t0", f"stack_reserve_bytes\t{limit + 16}"]:
+    try:
+        build_elf.verify_stack("boot", report)
+    except ValueError as exc:
+        assert "boot: " in str(exc)
+    else:
+        raise AssertionError(report)
+
 assembly = (build_elf.SRC / "elf.S").read_text()
 _, depth, budget, levels = build_elf.loader_budget(cli)
 report = f"steps\t{budget}\ncall_depth\t{levels}\n"

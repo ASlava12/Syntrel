@@ -41,5 +41,7 @@ SECTIONS {
         . += 16K;
         trap_stack_top = .;
     } > ram
+    ASSERT(stack_top - stack_bottom >= 16K, "kernel stack too small")
+    ASSERT(trap_stack_top - trap_stack_bottom >= 16K, "trap stack too small")
     ASSERT(trap_stack_top <= 0x801df000, "kernel exceeds Sv39 bootstrap window")
 }

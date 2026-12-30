@@ -134,14 +134,33 @@ def kernel_budgets(cli, smp, results=False):
     return budgets
 
 
+# virt.ld and parallel.S enforce the 16 KiB minimum. Allow 4 KiB
+# for assembly callers, trap records and the low guard strip.
+KERNEL_STACK_BYTES = 16 * 1024 - 4096
+
+
+def verify_stack(fn, report):
+    rows = dict(line.split("\t", 1) for line in report.splitlines())
+    reserve = int(rows.get("stack_reserve_bytes", 0))
+    if reserve <= 0:
+        raise ValueError(f"{fn}: unknown stack reserve")
+    if reserve > KERNEL_STACK_BYTES:
+        raise ValueError(f"{fn}: stack reserve {reserve} exceeds {KERNEL_STACK_BYTES} bytes")
+    return reserve
+
+
 def build(out, first, second, cli, pending=(), results=False, slots=2, smp=False, *, reader=1):
     validate_reader(reader, len(pending) + 2)
     kernel_budgets(cli, smp, results)
     out.mkdir(parents=True, exist_ok=True)
 
     def emit(source, fn, obj, export=None):
-        subprocess.run([cli, "emit-object", source, fn, out / obj, "riscv64-virt",
-                        "--stack-guard", "--export", export or fn], check=True)
+        command = [cli, "emit-object", source, fn, out / obj, "riscv64-virt",
+                   "--stack-guard", "--export", export or fn]
+        if fn == "program":
+            subprocess.run(command, check=True)
+        else:
+            verify_stack(fn, subprocess.check_output([*command, "--report"], text=True))
 
     assemble(out, "user")
     programs = [("first", first), ("second", second)]

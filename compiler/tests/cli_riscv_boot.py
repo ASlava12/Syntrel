@@ -28,7 +28,7 @@ with tempfile.TemporaryDirectory() as work:
         run("llvm-mc", "-triple=riscv64-unknown-none-elf", "-mattr=+m,+a,+c,+zicsr,+zifencei",
             "-filetype=obj", path, "-o", start)
 
-    def emit(source, function, obj, *options):
+    def emit(source, function, obj, *options, recursive=False):
         report = run(cli, "emit-object", source, function, obj, "riscv64-virt", "--stack-guard", *options, "--report")
         symbol = b"syntrel_entry_stack" + (b"_as_" + options[1].encode() if options else b"")
         assert b"entry\t" + symbol + b"\n" in report
@@ -37,7 +37,11 @@ with tempfile.TemporaryDirectory() as work:
         assert rows[b"abi"] == b"syntrel_entry_stack"
         frame = int(rows[b"stack_frame_bytes"])
         assert frame > 0 and frame % 16 == 0
-        return frame
+        if recursive:
+            assert b"stack_reserve_bytes" not in rows
+        else:
+            assert int(rows[b"stack_reserve_bytes"]) >= 3 * frame
+        return frame, int(rows.get(b"stack_reserve_bytes", 0))
 
     def link(script=src / "virt.ld"):
         run("ld.lld", "-m", "elf64lriscv", "--no-relax", "--no-undefined", "-static",
@@ -169,7 +173,7 @@ parked_mask:
     return data[index]
 """)
     assemble(src / "start.S")
-    frame = emit(slots, "boot", page)
+    frame, _ = emit(slots, "boot", page)
     assert frame <= 1024, frame
     link()
     execute(0, b"")
@@ -184,7 +188,7 @@ function boot(data: Array[UInt[64], 80], i: UInt[64]) -> UInt[64]:
     return read(data, i)
 """
     unpack.write_text(reader)
-    frame = emit(unpack, "boot", page)
+    frame, _ = emit(unpack, "boot", page)
     assert frame <= 1024, frame
 
     def packed(index, size, status, depth=16, site=0, prefix="", shift=1):
@@ -329,6 +333,25 @@ expected:
     check_words(7, 0, budget=0, status=2)
     check_words(0, 3, budget=0, status=2)
 
+    # Give a nested call exactly the reserve from its own object report.
+    nested = root / "nested.lsyn"
+    nested.write_text("""function plus(x: UInt[64]) -> UInt[64]:
+    return x + 1
+
+function pair(x: UInt[64]) -> UInt[64]:
+    return plus(plus(x))
+
+function boot(address: UInt[64]) -> UInt[64]:
+    return pair(address >> 12) - 2
+""")
+    frame, reserve = emit(nested, "boot", page)
+    assert 4 * frame <= reserve < 65536 - 32
+    injected.write_text(template.replace("    la a7, stack_bottom\n    call syntrel_entry_stack",
+                                         f"    li a7, {reserve}\n    sub a7, sp, a7\n    call syntrel_entry_stack"))
+    assemble(injected)
+    link()
+    execute(0, b"")
+
     # Keep logical call depth independent of the actual byte limit. A checked
     # addition after each call prevents tail recursion from erasing the frames.
     recursive = root / "recursive.lsyn"
@@ -340,7 +363,7 @@ expected:
 function boot(address: UInt[64]) -> UInt[64]:
     return descend(address >> 12)
 """)
-    frame = emit(recursive, "boot", page)
+    frame, _ = emit(recursive, "boot", page, recursive=True)
     deep = template.replace("li a5, 16", "li a5, 256")
     injected.write_text(deep)
     assemble(injected)

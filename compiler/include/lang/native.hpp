@@ -56,6 +56,8 @@ struct NativeObject {
     std::string export_symbol{};
     std::uint64_t stack_frame_bytes{};
     std::size_t removed_indices{};
+    // Guarded RV64 entry, including guard slack. Zero means unknown.
+    std::uint64_t stack_reserve_bytes{};
 };
 // Conservative per-invocation limits. Throws E_STEP_BOUND if unknown.
 struct StepBound {

@@ -123,6 +123,7 @@ inline void report(std::ostream& out,const NativeObject& object) {
     out<<"\nobject_bytes\t"<<object.object.size()<<'\n';
     if (object.removed_indices) out<<"array_checks_elided\t"<<object.removed_indices<<'\n';
     if (object.stack_frame_bytes) out<<"stack_frame_bytes\t"<<object.stack_frame_bytes<<'\n';
+    if (object.stack_reserve_bytes) out<<"stack_reserve_bytes\t"<<object.stack_reserve_bytes<<'\n';
     for (const auto& [needed,name]:runtimes(e))
         if (needed) out<<"runtime\t"<<name<<'\n';
     for (const auto& symbol:object_imports(object)) out<<"undefined\t"<<symbol<<'\n';

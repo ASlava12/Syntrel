@@ -12,6 +12,9 @@
 .equ NUMBERED_OFFSET, 24 + 8 * RESULT_BYTES
 .equ STACK_SHIFT, 14
 .equ STACK_SIZE, 1 << STACK_SHIFT
+.if STACK_SIZE < 16384
+.error "worker and IRQ stacks require at least 16 KiB"
+.endif
 
 # The boot gate is loaded from the image, never cleared concurrently with reads.
 .section .data,"aw"
