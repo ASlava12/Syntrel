@@ -53,6 +53,7 @@ function(install_sdk_tutorial)
         DESTINATION share/syntrel/tutorial COMPONENT SDK)
     install(FILES "${handbook}/kv.md" DESTINATION share/syntrel/examples/kv COMPONENT SDK RENAME README.md)
     install(FILES "${PROJECT_SOURCE_DIR}/examples/ui/transcript.lsyn"
+        "${PROJECT_SOURCE_DIR}/examples/ui/dialog.lsyn"
         "${PROJECT_SOURCE_DIR}/examples/ui/messages.jsonl"
         DESTINATION share/syntrel/examples/ui COMPONENT SDK)
     # Keep runnable protocol examples and their local package dependencies together.

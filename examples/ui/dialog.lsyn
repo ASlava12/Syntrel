@@ -1,0 +1,53 @@
+from std import ui, ui_local, net
+
+struct Turn:
+    question: Text
+    answer: Text
+
+function timeline(turns: List[Turn]) -> ui.View:
+    var items: List[ui.View] = []
+    for turn in turns:
+        val question = ui.card("Пользователь", ui.text(turn.question))
+        val answer = ui.card("Агент", ui.text(turn.answer))
+        items.append(ui.column([question, answer]))
+    return ui.search("Поиск по истории", items, "Сбросить", "История пуста")
+
+# The executable is selected at launch. User input is never a command or argument.
+function reply(worker: Option[Text], message: Text) -> Text:
+    match worker:
+        case None:
+            return f"Получено байтов в UTF-8: {message.byte_length()}"
+        case Some(path):
+            match process.capture(path, stdin = message.encode_utf8(), timeout_ms = Some(15000)):
+                case Err(ProcessError.TimedOut):
+                    return "Обработчик не ответил за 15 секунд."
+                case Err(_):
+                    return "Не удалось получить ответ от обработчика."
+                case Ok(output):
+                    if output.status != ProcessStatus.Exited(0):
+                        return "Обработчик завершился с ошибкой."
+                    if output.stdout.byte_length() > 16384:
+                        return "Ответ превышает 16 КиБ."
+                    return output.stdout.decode_utf8().ok().value_or("Ответ не является текстом UTF-8.")
+
+function update(worker: Option[Text], turns: List[Turn], event: ui_local.Event) -> List[Turn]:
+    effects [io]
+    match event:
+        case ui_local.Event.Clear:
+            return []
+        case ui_local.Event.Submit(message):
+            val answer = reply(worker, message)
+            var next = turns
+            if next.length() >= 32:
+                next = next[1:]
+            next.append(Turn(message, answer))
+            return next
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, net.Error]:
+    if args.length() != 0 and (args.length() != 2 or args[0] != "--worker"):
+        ignore stderr.write_line("Usage: dialog [--worker EXECUTABLE]")
+        return Ok(ExitStatus(2))
+    val worker = args.get(1)
+    val apply = (turns, event) => update(worker, turns, event)
+    return ui_local.serve("Диалог", [], timeline, apply, "Сообщение", "Отправить", "Очистить историю")

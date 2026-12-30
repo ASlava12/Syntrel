@@ -966,6 +966,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_file_limits COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_file_limits.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_file_limits PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_ui_local COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_ui_local.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_ui_local PROPERTIES TIMEOUT 90)
     add_test(NAME cli_tcp COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_tcp.py" "$<TARGET_FILE:syntrel>")
     add_executable(edge-workers "${PROJECT_SOURCE_DIR}/examples/edge/http/workers.c")

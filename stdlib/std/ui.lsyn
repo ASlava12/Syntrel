@@ -77,6 +77,10 @@ function stylesheet() -> Text:
         "label{flex:1 1 16rem;min-width:0;color:var(--muted);font-size:.92rem}",
         "input,button{border:1px solid var(--line);border-radius:.55rem;font:inherit;font-size:1rem;background:var(--card);height:2.8rem;padding:0 .9rem}",
         "input{display:block;width:100%;margin-top:.25rem;color:var(--ink)}",
+        "form.bar{margin:1rem 0 0}",
+        "form.bar button{background:var(--accent);color:var(--card)}",
+        "form.bar button:hover:enabled{filter:brightness(.88)}",
+        "form.clear{margin-top:.65rem}",
         "button:disabled{color:var(--muted);cursor:default}",
         "button:hover:enabled{color:var(--card);background:var(--accent)}",
         "output{line-height:2.8rem;font-variant-numeric:tabular-nums;color:var(--muted)}"])
@@ -108,8 +112,18 @@ function behavior() -> Text:
 
 ## Render a standalone document. Only the fixed search script is permitted.
 public function window(title: Text, body: View) -> Text:
+    return document(title, body, "'none'")
+
+## Render a same-origin form for std.ui_local. No application text becomes an attribute.
+public function dialog(title: Text, body: View, revision: UInt[64], label: Text, send: Text, clear: Text) -> Text:
+    val input = f"<label>{escape(label)}<input name='message' autofocus required maxlength='4096' autocomplete='off'></label>"
+    val submit = f"<form class='bar' method='post' action='/send/{revision}'>{input}<button>{escape(send)}</button></form>"
+    val reset = f"<form class='clear' method='post' action='/clear/{revision}'><button>{escape(clear)}</button></form>"
+    return document(title, View(f"{body.markup}{submit}{reset}"), "'self'")
+
+function document(title: Text, body: View, forms: Text) -> Text:
     val name = escape(title)
-    val policy = "default-src 'none'; script-src 'sha256-8PITDMWtly5YId/lGBs/sWdintu8L5s2eXYWM8k7FL4='; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    val policy = f"default-src 'none'; script-src 'sha256-8PITDMWtly5YId/lGBs/sWdintu8L5s2eXYWM8k7FL4='; style-src 'unsafe-inline'; base-uri 'none'; form-action {forms}"
     return "\n".join([
         "<!doctype html><html><head><meta charset='utf-8'>",
         f"<meta http-equiv='Content-Security-Policy' content=\"{policy}\">",

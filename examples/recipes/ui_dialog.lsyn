@@ -1,0 +1,23 @@
+# std.ui.dialog
+# интерактивный диалог форма ввода локальное приложение окно отправка сообщения local dialog message form typed submit event
+
+from std import ui, ui_local, net
+
+function update(state: Text, event: ui_local.Event) -> Text:
+    match event:
+        case ui_local.Event.Submit(value):
+            return value
+        case ui_local.Event.Clear:
+            return ""
+
+function view(state: Text) -> ui.View:
+    return ui.text(state)
+
+# Invoke serve() from an entry point to run the local application.
+function serve() -> Result[ExitStatus, net.Error]:
+    return ui_local.serve("Chat", "", view, update, "Message", "Send", "Clear")
+
+val message = update("", ui_local.Event.Submit("Hello"))
+val page = ui.dialog("Chat", ui.text(message), 3, "Message", "Send", "Clear")
+assert page.contains("action='/send/3'")
+assert update(message, ui_local.Event.Clear) == ""

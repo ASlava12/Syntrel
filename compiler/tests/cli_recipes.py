@@ -81,6 +81,8 @@ with tempfile.TemporaryDirectory() as work:
                        ("ordered index range", "std.collections.Index.range"),
                        ("кольцевая очередь", "std.ring.queue"),
                        ("интерфейс агента", "std.ui.window"),
+                       ("локальное приложение", "std.ui.dialog"),
+                       ("typed submit event", "std.ui.dialog"),
                        ("offline html", "std.ui.window"),
                        ("bounded fifo", "std.ring.queue"),
                        ("бинарный поиск", "std.list.binary_search"),
