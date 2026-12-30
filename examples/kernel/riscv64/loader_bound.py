@@ -18,7 +18,7 @@ def read_graph(text):
             blocks, automatic = {}, {}
             functions[index] = tail, blocks, automatic
         elif kind == "visits":
-            if index not in blocks or index in automatic or int(tail) < 1:
+            if index not in blocks or index in automatic or int(tail) < 0:
                 raise ValueError(line)
             automatic[index] = int(tail)
         elif kind == "block":
@@ -85,7 +85,6 @@ def loader_visits(functions):
             b"and left < right:": (records + 1) * (gaps + 1),
         },
         "plan_runs::[Array[Unit, 10], Array[Unit, 5]]": {
-            b"while j < i:": gaps * (gaps + 1) // 2,
             b"while depth < N:": prefixes * (gaps + 1) + 1,
             # Each decrement removes one prefix (even a zero request).
             # The root accounts for one additional visit on exhaustion.

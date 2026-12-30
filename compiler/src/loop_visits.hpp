@@ -57,6 +57,37 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
         }
         return {};
     };
+    struct Loop {
+        Reg counter;
+        U start,step,last; // last is an inclusive bound in the direction of travel
+        U trips;           // body executions per loop entry
+        U starts,bodies;   // loop entries and body executions per function call
+        bool up,uniform;
+    };
+    // A block argument may carry the outer counter through a diamond or
+    // around the inner loop. Stop at the enclosing header, never follow
+    // a different parameter back to a previous outer iteration.
+    std::unordered_map<BlockId,Loop> loops;
+    std::vector<std::optional<BlockId>> parent(f.blocks.size());
+    std::vector<std::size_t> rank(f.blocks.size());
+    for (std::size_t i=0;i<order.size();++i) rank[order[i]]=i;
+    auto forwarded=[&](Reg value,BlockId outer) {
+        const auto origin=loops.at(outer).counter;
+        std::unordered_set<Reg> visited,barrier;
+        for (const auto& p:f.blocks[outer].parameters) barrier.insert(p.id);
+        std::vector<Reg> work{value};
+        bool found=false;
+        while (!work.empty()) {
+            const auto r=work.back();
+            work.pop_back();
+            if (r==origin) {found=true;continue;}
+            if (!visited.insert(r).second) continue;
+            auto it=inputs.find(r);
+            if (it==inputs.end() || barrier.contains(r)) return false;
+            for (auto arg:it->second) work.push_back(arg.value);
+        }
+        return found;
+    };
     std::unordered_map<BlockId,U> result;
     std::vector<std::optional<BlockId>> owner(f.blocks.size());
     while (!order.empty()) {
@@ -81,10 +112,16 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
         const auto& test=*defs.at(*exit.value);
         if (!is_ordering(test.op)) continue;
         // Arbitrary Int can encode a right literal directly in the MIR.
-        const bool reversed=!test.literal && literal(test.operands[0]).has_value();
-        const auto counter=test.operands[reversed?1:0];
+        const Loop* outer=parent[h]?&loops.at(*parent[h]):nullptr;
+        bool reversed=!test.literal && literal(test.operands[0]).has_value();
         const auto limit=test.literal?bits(*test.literal):literal(test.operands[reversed?0:1]);
-        if (!limit) continue;
+        const bool dependent=!limit;
+        if (dependent) {
+            if (!outer || test.literal) continue;
+            reversed=forwarded(test.operands[0],*parent[h]);
+            if (!reversed && !forwarded(test.operands[1],*parent[h])) continue;
+        }
+        const auto counter=test.operands[reversed?1:0];
         auto param=std::find_if(header.parameters.begin(),header.parameters.end(),
                                [&](const Binding& p){return p.id==counter;});
         if (param==header.parameters.end() || param->type.overflow!=OverflowPolicy::Checked) continue;
@@ -94,7 +131,7 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
         const auto width=param->type.is_big_integer()?64:param->type.bits;
         const U sign=param->type.is_signed()?U{1}<<(width-1):0;
         std::optional<U> start,step;
-        bool valid=true;
+        bool valid=true,uniform=true;
         std::vector<std::pair<Reg,bool>> pending;
         for (auto [from,r]:inputs.at(counter)) {
             if (owner[from]==h) pending.emplace_back(r,false);
@@ -127,19 +164,60 @@ inline std::unordered_map<BlockId,std::uint64_t> loop_visits(const Function& f) 
                 const auto delta=inst.literal?bits(*inst.literal):literal(args[side]);
                 if (!delta || !*delta || (*delta&sign)) valid=false;
                 else {
+                    if (step && *step!=*delta) uniform=false;
                     step=std::min(step.value_or(*delta),*delta);
                     pending.emplace_back(args[1-side],true);
                 }
             } else valid=false;
         }
         if (!valid || !reached || !step) continue;
-        const U stop=*limit^sign;
+        // A dependent upper (lower) limit can use the largest (smallest)
+        // value reached by the outer counter, even with unequal advances.
+        const U stop=dependent?(up==outer->up?outer->last:outer->start):(*limit^sign);
         const U lo=up?*start:stop,hi=up?stop:*start;
-        if (lo>hi || (lo==hi && !inclusive)) result[h]=1;
-        else {
-            // One initial visit and at most one return per in-range value.
+        U trips=0,last=*start;
+        if (lo<hi || (lo==hi && inclusive)) {
             const U extra=(hi-lo-(inclusive?0:1)) / *step;
-            if (extra<=UINT64_MAX-2) result[h]=extra+2;
+            if (extra>UINT64_MAX-2) continue;
+            trips=extra+1;
+            if (uniform) {
+                const U distance=extra * *step; // at most hi-lo
+                last=up?*start+distance:*start-distance;
+            } else if (inclusive) last=stop;
+            else last=up?stop-1:stop+1;
+        }
+        const U starts=outer?outer->bodies:1;
+        // Count successful guard tests separately from final tests. When
+        // both counters start together and advance in equal increments,
+        // iteration k (zero-based) performs at most k or k+1 inner trips.
+        U x=starts,y=trips,groups=1;
+        if (dependent && outer->uniform && up==outer->up &&
+            *start==outer->start && *step==outer->step && outer->trips) {
+            x=outer->trips;
+            y=inclusive?x+1:x-1;
+            if (x%2==0) x/=2;
+            else y/=2;
+            groups=outer->starts;
+        }
+        if (x && y>UINT64_MAX/x) continue;
+        const U count=x*y;
+        if (groups && count>(UINT64_MAX-starts)/groups) continue;
+        const U bodies=count*groups;
+        result[h]=starts+bodies;
+        loops.emplace(h,Loop{counter,*start,*step,last,trips,starts,bodies,up,uniform});
+
+        // Removing the sole entry splits its body into SCCs executed at
+        // most once per successful test. The original DFS entered through
+        // h, so removing edges back to h leaves the body finish order valid.
+        // Process that body before moving on to any downstream component.
+        std::sort(component.begin()+1,component.end(),[&](BlockId a,BlockId b){
+            return rank[a]<rank[b];
+        });
+        for (std::size_t i=1;i<component.size();++i) {
+            const auto id=component[i];
+            owner[id].reset();
+            parent[id]=h;
+            order.push_back(id);
         }
     }
     return result;

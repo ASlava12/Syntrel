@@ -81,6 +81,87 @@ function nested() -> UInt[64]:
         i += 1
     return i
 
+function skipped() -> Int:
+    var i = 5
+    while i < 0:
+        var j = 0
+        while j < i:
+            j += 1
+        i += 1
+    return i
+
+function cube() -> Int:
+    var i = 0
+    while i < 3:
+        var j = 0
+        while j < 5:
+            var k = 0
+            while k < 2:
+                k += 1
+            j += 1
+        i += 1
+    return i
+
+function repeated() -> Int:
+    var i = 0
+    var count = 0
+    while i < 3:
+        var j = 0
+        while j < 5:
+            var k = 0
+            while k < j:
+                count += 1
+                k += 1
+            j += 1
+        var n = 6
+        while n > i:
+            n -= 2
+        i += 1
+    return count
+
+function product_overflow() -> UInt[64]:
+    var i: UInt[64] = 0
+    while i < 4294967296:
+        var j: UInt[64] = 0
+        while j < 4294967296:
+            j += 1
+        i += 1
+    return i
+
+function mutable_limit() -> Int:
+    var i = 0
+    while i < 5:
+        var j = 0
+        var n = i
+        while j < n:
+            j += 1
+            n += 1
+        i += 1
+    return i
+
+function uneven(flag: Bool) -> Int:
+    var i = 0
+    while i < 10:
+        var j = 0
+        while j < i:
+            j += 2
+        if flag:
+            i += 2
+        else:
+            i += 3
+    return i
+
+function stale() -> Int:
+    var i = 0
+    var prev = 100
+    while i < 5:
+        var j = 0
+        while j < prev:
+            j += 1
+        prev = i
+        i += 1
+    return i
+
 function wrap() -> Wrapping[UInt[8]]:
     var i: Wrapping[UInt[8]] = 0
     while i < 255:
@@ -150,27 +231,80 @@ function sequential() -> Int:
     return i + j
 """)
     for name, expected in [
-        ("simple", [11]), ("split", [6]), ("crossing", [2]), ("sequential", [3, 5]),
+        ("nested", [4, 18]), ("cube", [4, 18, 45]), ("skipped", [0, 1]), ("uneven", [6, 30]),
+        ("repeated", [4, 12, 18, 45]), ("simple", [11]), ("split", [6]), ("crossing", [2]), ("sequential", [3, 5]),
     ]:
         functions = graph(name)
         assert sorted(functions[0][2].values()) == expected, functions
         bound = costs(functions, {})[0][0]
         if name == "crossing":  # Checked overflow terminates before the last guard.
             continue
-        for args in (["true"], ["false"]) if name == "split" else ([],):
+        for args in (["true"], ["false"]) if name in ("split", "uneven") else ([],):
             for mode in ("run", "jit"):
                 subprocess.run([cli, mode, "--steps", str(bound), path, name, *args],
                                check=True, stdout=subprocess.PIPE, timeout=10)
-    for name in ("wrap", "wide", "stuck", "reset", "zero", "negative", "huge", "nested"):
+    rejected = {name: [] for name in ("wrap", "wide", "stuck", "reset", "zero", "negative", "huge")}
+    rejected.update(product_overflow=[4294967297], mutable_limit=[6], stale=[6])
+    for name, known in rejected.items():
         functions = graph(name)
-        # A local inner trip count does not bound visits across outer iterations.
-        assert list(functions[0][2].values()) == ([4] if name == "nested" else []), functions
+        assert list(functions[0][2].values()) == known, functions
         try:
             costs(functions, {})
         except CycleError:
             pass
         else:
             raise AssertionError(f"unbounded {name} accepted")
+
+    # Divide before multiplying triangular counts. The next n overflows.
+    for n in (6074000999, 6074001000):
+        path.write_text(f"""function large() -> UInt[64]:
+    var i: UInt[64] = 0
+    while i < {n}:
+        var j: UInt[64] = 0
+        while j < i:
+            j += 1
+        i += 1
+    return i
+""")
+        total = n * (n + 1) // 2
+        expected = [n + 1] + ([total] if total < 2**64 else [])
+        assert list(graph("large")[0][2].values()) == expected
+
+    def verify_batch(definitions, calls, expected):
+        path.write_text("\n".join(definitions + ["function all_cases():"] + calls) + "\n")
+        functions = graph("all_cases")
+        actual = {name: list(bounds.values()) for name, _, bounds in functions.values()
+                  if name != "all_cases"}
+        assert actual == expected, (actual, expected)
+        bound = costs(functions, {})[0][0]
+        for mode in ("run", "jit"):
+            subprocess.run([cli, mode, "--steps", str(bound), path, "all_cases"],
+                           check=True, stdout=subprocess.PIPE, timeout=15)
+
+    # Count both headers independently for each orientation of the triangle.
+    for sign in (-1, 1):
+        definitions, calls, expected = [], [], {}
+        op, flip, update = ("<", ">", "+") if sign == 1 else (">", "<", "-")
+        for step, distance, reverse, outer_eq, inner_eq in product(
+                (1, 3), (0, 1, 5, 6, 9), (False, True), ("", "="), ("", "=")):
+            name = f"nested{len(expected)}"
+            guard = f"i {flip}{inner_eq} j" if reverse else f"j {op}{inner_eq} i"
+            outer = list(range(0, distance + bool(outer_eq), step))
+            body = sum(len(range(0, i + bool(inner_eq), step)) for i in outer)
+            expected[name] = [len(outer) + 1, len(outer) + body]
+            definitions.append(f"""function {name}() -> Int:
+    var count = 0
+    var i = 0
+    while i {op}{outer_eq} {sign * distance}:
+        var j = 0
+        while {guard}:
+            count += 1
+            j {update}= {step}
+        i {update}= {step}
+    return count
+""")
+            calls.append(f"    assert {name}() == {body}")
+        verify_batch(definitions, calls, expected)
 
     # Independent reference by enumeration. Exercise both operand orders,
     # inclusive and strict guards, empty ranges and strides that overshoot.
@@ -195,14 +329,6 @@ function sequential() -> Int:
     return i
 """)
                 calls.append(f"    assert {name}() == {x}")
-            path.write_text("\n".join(definitions + ["function all_cases():"] + calls) + "\n")
-            functions = graph("all_cases")
-            actual = {name: list(bounds.values()) for name, _, bounds in functions.values()
-                      if name != "all_cases"}
-            assert actual == {k: [v] for k, v in expected.items()}, (ty, op, reverse, actual)
-            bound = costs(functions, {})[0][0]
-            for mode in ("run", "jit"):
-                subprocess.run([cli, mode, "--steps", str(bound), path, "all_cases"],
-                               check=True, stdout=subprocess.PIPE, timeout=15)
+            verify_batch(definitions, calls, {k: [v] for k, v in expected.items()})
 
 check(cli)
