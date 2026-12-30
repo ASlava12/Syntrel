@@ -96,7 +96,7 @@ private:
     Entries entries_; // most recently used first
     std::map<std::string, Entries::iterator> index_;
     std::size_t charged_{};
-    Compilation compile_resolved(hir::PreparedProgram ready);
+    Compilation compile_resolved(hir::PreparedProgram ready,bool replay_callbacks);
     void erase(Entries::iterator entry);
 };
 

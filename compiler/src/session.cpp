@@ -62,6 +62,83 @@ std::string changed_lookup(const hir::NameLookups& lookups,const hir::SourceName
     return {};
 }
 
+// The first pass may borrow inferred bounds from the last verified
+// build. If evidence changed, restart only with the independent bounds.
+// No speculative entry has been committed at this point.
+struct StaleCallbacks { detail::CallbackBounds stable; };
+template<class Build>
+Compilation infer_session_callbacks(Build build) {
+    return detail::infer_callbacks([&](auto& bounds) {
+        if (bounds.empty()) {
+            try { return build(bounds,true); }
+            catch (StaleCallbacks& stale) { bounds=std::move(stale.stable); }
+        }
+        return build(bounds,false);
+    });
+}
+
+struct CallbackReplay {
+    detail::CallbackBounds stable,check;
+};
+
+// Propagate two facts over restored MIR, including lifted bodies and
+// specializations. A dirty target can prove its old bound after verification
+// unless it depends on borrowed evidence: a cycle could justify its own
+// stale permission after the only effectful leaf disappeared.
+CallbackReplay replay_bounds(const Module& module,const std::vector<bool>& reused) {
+    CallbackReplay replay;
+    for (std::size_t i=0;i<module.functions.size();++i) if (reused[i])
+        for (const auto& ref:module.functions[i].reference_effects)
+            if (ref.infer_callback && (ref.upper&effect_ambient))
+                replay.stable[ref.function]|=ref.upper&effect_ambient;
+    if (replay.stable.empty()) return replay;
+
+    constexpr unsigned dirty=1,borrowed=2;
+    struct Node { unsigned flags{}; std::vector<std::size_t> callers; };
+    std::vector<Node> nodes(module.functions.size());
+    std::vector<std::size_t> pending;
+    auto mark=[&](std::size_t i,unsigned flags) {
+        if (flags&~nodes[i].flags) {
+            nodes[i].flags|=flags;
+            pending.push_back(i);
+        }
+    };
+    std::unordered_map<std::string_view,std::size_t> ids;
+    for (std::size_t i=0;i<nodes.size();++i) ids.emplace(module.functions[i].name,i);
+    for (std::size_t i=0;i<nodes.size();++i) {
+        const auto& fn=module.functions[i];
+        auto depend=[&](std::string_view target) {
+            auto found=ids.find(target);
+            if (found!=ids.end()) nodes[found->second].callers.push_back(i);
+        };
+        if (!reused[i]) mark(i,dirty);
+        for (const auto& ref:fn.reference_effects) {
+            if (reused[i] && ref.infer_callback && (ref.upper&effect_ambient)) mark(i,borrowed);
+            depend(ref.function);
+        }
+        for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
+            if (inst.op==Op::Call || inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate)
+                depend(inst.callee);
+            for (const auto& task:inst.task_callees) depend(task);
+        }
+    }
+    while (!pending.empty()) {
+        auto i=pending.back();
+        pending.pop_back();
+        for (auto caller:nodes[i].callers) mark(caller,nodes[i].flags);
+    }
+    bool stale=false;
+    for (auto it=replay.stable.begin();it!=replay.stable.end();) {
+        auto found=ids.find(it->first);
+        if (found!=ids.end() && !(nodes[found->second].flags&dirty)) {++it;continue;}
+        if (found==ids.end() || (nodes[found->second].flags&borrowed)) stale=true;
+        else replay.check.insert(*it);
+        it=replay.stable.erase(it);
+    }
+    if (stale) throw StaleCallbacks{std::move(replay.stable)};
+    return replay;
+}
+
 // Compare a declaration whose bytes moved uniformly, then translate only
 // its own diagnostic sites. Inherited contract spans may lie outside it.
 struct SourceShift {
@@ -114,18 +191,18 @@ Compilation CompilerSession::compile(const std::vector<hir::Definition>& definit
         hir::Program program; program.functions=definitions;
         return compile(program);
     }
-    return detail::infer_callbacks([&](const auto& bounds) {
+    return infer_session_callbacks([&](const auto& bounds,bool replay) {
         hir::PreparedProgram ready{definitions,hir::collect_signatures(definitions,limits_.semantic)};
         ready.callback_bounds=bounds;
-        return compile_resolved(std::move(ready));
+        return compile_resolved(std::move(ready),replay);
     });
 }
 Compilation CompilerSession::compile(const hir::Program& program,std::span<const hir::Parameter> retained,
                                      PrimitiveReceivers* receivers,hir::ReplTypes* repl) {
-    return detail::infer_callbacks([&](const auto& bounds) {
+    return infer_session_callbacks([&](const auto& bounds,bool replay) {
         auto ready=hir::prepare(program,limits_.semantic,retained,repl);
         ready.callback_bounds=bounds;
-        if (!receivers) return compile_resolved(std::move(ready));
+        if (!receivers) return compile_resolved(std::move(ready),replay);
         PrimitiveReceivers owners;
         auto record=[&](const hir::Definition& def) {
             if (def.receiver && hir::local_extension_target(def.parameters.front().type))
@@ -133,17 +210,17 @@ Compilation CompilerSession::compile(const hir::Program& program,std::span<const
         };
         for (const auto& def:ready.functions) record(def);
         for (const auto& [_,def]:ready.templates) record(def);
-        auto compiled=compile_resolved(std::move(ready));
+        auto compiled=compile_resolved(std::move(ready),replay);
         *receivers=std::move(owners);
         return compiled;
     });
 }
-Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
+Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready,bool replay_callbacks) {
     const auto& definitions=ready.functions;
     const auto& signatures=ready.signatures;
-    // Rebuild a caller if its contextual type changed, including when a
-    // body edit removed an effect and the first pass starts from zero.
+    std::vector<bool> reused;
     auto changed_callback=[&](const auto& entry)->std::string {
+        if (replay_callbacks) return {};
         for (const auto& fn:entry.functions) for (const auto& ref:fn.reference_effects) {
             if (!ref.infer_callback) continue;
             auto known=ready.callback_bounds.find(ref.function);
@@ -422,6 +499,7 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
                 if (event.dependency.empty()) {
                     auto offset=module.functions.size();
                     module.functions.insert(module.functions.end(),old->functions.begin(),old->functions.end());
+                    if (replay_callbacks) reused.resize(module.functions.size(),true);
                     if (old->instructions) old->instructions->restore(std::span<Function>(module.functions).subspan(offset));
                     if (old->registers)
                         deferred_types.push_back({offset,old->functions.size(),old->registers});
@@ -454,6 +532,7 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
         }
         auto offset=module.functions.size();
         auto resolved=inference.lower(i,module.functions,&cell_bindings,&cell_aliases);
+        if (replay_callbacks) reused.resize(module.functions.size(),false);
         auto count=module.functions.size()-offset;
         ready.request(resolved.specializations,limits_.semantic);
         ++report.misses;
@@ -480,7 +559,30 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready) {
         detail::visit_register_types(std::span<Function>(module.functions).subspan(restore.offset,restore.count),
             [&](Type& type){restore.types->restore(slot++,type);});
     }
-    auto verified=VerifiedModule::verify(std::move(module),limits_.semantic.mir);
+    CallbackReplay replay;
+    if (replay_callbacks && report.hits && report.misses)
+        replay=replay_bounds(module,reused);
+    auto verified=[&] {
+        try {
+            return VerifiedModule::verify(std::move(module),limits_.semantic.mir);
+        } catch (detail::RefineCallbacks& next) {
+            // A new reference may have inherited a permission that an
+            // edited leaf has lost. Do not retain provisional refinements.
+            if (!replay.check.empty()) throw StaleCallbacks{std::move(replay.stable)};
+            next.bounds.merge(replay.stable);
+            throw;
+        } catch (const Diagnostic&) {
+            if (!replay.check.empty()) throw StaleCallbacks{std::move(replay.stable)};
+            throw;
+        }
+    }();
+    if (!replay.check.empty()) {
+        for (const auto& fn:verified.get().functions) {
+            auto it=replay.check.find(fn.name);
+            if (it!=replay.check.end() && (fn.published_effects()&effect_ambient)!=it->second)
+                throw StaleCallbacks{std::move(replay.stable)};
+        }
+    }
     for (auto current:obsolete) {
         erase(current);
         ++report.evicted;

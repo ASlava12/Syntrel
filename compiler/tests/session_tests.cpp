@@ -1684,6 +1684,50 @@ function main() -> Int:
     rejects("E_EFFECT",[&]{proof.compile(structural);});
 }
 
+void callback_replay_queries() {
+    // When the leaf becomes pure, each side of the cycle still carries
+    // the old permission for the other. A local equality check would pass.
+    auto program=frontend::parse(R"LANG(function leaf(n: Int) -> Int:
+    return Shared(n).get()
+function a(n: Int) -> Int:
+    if n == 0:
+        return leaf(n)
+    val next = b
+    return next(n - 1)
+function b(n: Int) -> Int:
+    val handlers = Array(a, a)
+    return handlers[0](n)
+function independent[T](n: T) -> T:
+    return Shared(n).get()
+function other() -> Int:
+    val cb = independent::[Int]
+    return cb(7)
+)LANG","cycle.lsyn");
+    CompilerSession session;
+    auto initial=session.compile(program);
+    const auto bytes=session.cache_bytes();
+    check(initial.module.function("a").inferred_effects==effect_identity &&
+        initial.module.function("b").inferred_effects==effect_identity,"cycle starts effectful");
+    auto warm=session.compile(program);
+    check(!warm.report.misses && warm.report.hits==5 && session.cache_bytes()==bytes &&
+        warm.module.get()==initial.module.get(),"nonempty recursive and generic bounds reuse");
+    auto pure=frontend::parse("function leaf(n: Int) -> Int:\n    return n\n","pure.lsyn");
+    std::swap(program.functions.front().body,pure.functions.front().body);
+    auto reduced=session.compile(program);
+    check(!reduced.module.function("a").inferred_effects && !reduced.module.function("b").inferred_effects &&
+        reduced.module.get()==hir::compile(program).get(),"drop circular permission after leaf edit");
+    check(event(reduced.report,"other").reason==QueryReason::Reused &&
+        reduced.module.function("other").inferred_effects==effect_identity,"independent callback stays cached");
+    std::swap(program.functions.front().body,pure.functions.front().body);
+    auto raised=session.compile(program);
+    check(raised.module.get()==hir::compile(program).get() &&
+        event(raised.report,"other").reason==QueryReason::Reused,"independent callback survives refinement");
+    session.set_cache_budget(bytes/2);
+    check(session.compile(program).module.get()==initial.module.get(),"partial callback eviction preserves effects");
+    session.clear_cache();
+    check(session.compile(program).module.get()==initial.module.get(),"cold callback replay after reset");
+}
+
 void callable_queries() {
     CompilerSession session;
     auto ast=frontend::parse(R"LANG(function leaf(x: Int) -> Int:
@@ -1721,9 +1765,31 @@ function main() -> Int:
         widened.module.get()==hir::compile(implicit).get() &&
         session.compile(implicit).module.get()==widened.module.get(),
         "callback table widens after a transitive body edit");
+    auto hot=session.compile(implicit);
+    check(hot.report.hits==3 && !hot.report.misses && hot.module.get()==widened.module.get(),
+        "unchanged nonempty callback bounds reuse all three definitions");
+    auto added=frontend::parse("function extra() -> Int:\n    return 3\n","extra.lsyn");
+    implicit.functions.push_back(added.functions.front());
+    auto unrelated=session.compile(implicit);
+    check(unrelated.report.hits==3 && unrelated.report.misses==1 &&
+        unrelated.module.get()==hir::compile(implicit).get(),"new unrelated function preserves callback cache");
+    implicit.functions.pop_back();
+    auto same=frontend::parse("function leaf(x: Int) -> Int:\n    return Shared(x + 1).get()\n","same.lsyn");
+    implicit.functions[0].body=same.functions[0].body;
+    auto preserved=session.compile(implicit);
+    check(preserved.report.hits==2 && preserved.report.misses==1 &&
+        interpret(preserved.module,"main").str()=="9" && preserved.module.get()==hir::compile(implicit).get(),
+        "same permission leaf edit reuses callback and relay");
     implicit.functions[0].body=original;
+    auto client=frontend::parse(R"LANG(function client() -> Int:
+    effects []
+    val callback = main
+    return callback()
+)LANG","client.lsyn");
+    implicit.functions.push_back(client.functions.front());
     auto restored=session.compile(implicit);
-    check(restored.module.get()==hir::compile(implicit).get() && !restored.module.function("main").inferred_effects,
+    check(restored.module.get()==hir::compile(implicit).get() && !restored.module.function("main").inferred_effects &&
+        interpret(restored.module,"client").str()=="8",
         "transitive implicit callback permission rechecked on cache replay");
     auto higher=frontend::parse(R"LANG(function identity[T](x: T) -> T:
     effects []
@@ -2186,7 +2252,7 @@ void entry_queries() {
 }
 int main() {
     try {
-        bool_copy_queries(); queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
+        bool_copy_queries(); queries(); budgets(); marker_edits(); packed_instructions(); packed_type_queries(); deferred_result_queries(); compact_queries(); tuple_queries(); named_product_queries(); enum_queries(); generic_queries(); shared_argument_queries(); type_argument_keys(); nested_type_keys(); generic_function_queries(); interface_queries(); repeated_interface_queries(); shared_interface_queries(); parameterized_interface_queries(); contract_queries(); refinement_queries(); checked_conversion_queries(); checked_construction_queries(); blob_queries(); sequence_queries(); array_queries(); indexed_assignment_queries(); for_queries(); iterator_queries(); access_queries(); defer_queries(); resource_queries(); copy_policy_queries(); take_queries(); effect_queries(); callback_replay_queries(); callable_queries(); closure_queries(); entry_queries(); console_queries(); script_queries();
         chain_queries(); module_queries(); visibility_queries(); shifted_queries(); initializer_queries();
         std::cout<<"Queries: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
