@@ -3,7 +3,7 @@ target_include_directories(lang_console_runtime PUBLIC include)
 target_compile_options(lang_console_runtime PRIVATE -Wall -Wextra -Wpedantic)
 set_target_properties(lang_console_runtime PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
-add_library(lang_core STATIC src/api_check.cpp src/mir.cpp src/effects.cpp src/numeric.cpp src/interpreter.cpp src/hir.cpp src/method_hints.cpp src/core_iteration.cpp src/access.cpp src/must_use.cpp src/lower.cpp src/session.cpp src/frontend.cpp)
+add_library(lang_core STATIC src/api_check.cpp src/mir.cpp src/effects.cpp src/numeric.cpp src/interpreter.cpp src/data_cost.cpp src/hir.cpp src/method_hints.cpp src/core_iteration.cpp src/access.cpp src/must_use.cpp src/lower.cpp src/session.cpp src/frontend.cpp)
 set(sdk_inputs "")
 set(core_methods_source "")
 foreach(module result option)

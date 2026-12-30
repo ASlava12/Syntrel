@@ -88,3 +88,54 @@ build()
     source.write_text('var a = [1]\n' + 'a.append(1)\n' * 24)
     assert "showing 20 of 24 sites" in run("check", "--data-cost", source)[1]
     assert "showing 10 of 25 sites" in run("start", "--data-cost", source)[1]
+
+    branch = lesson.with_name("data_cost_branch.lsyn")
+    for report in (run("check", "--data-cost", branch)[1],
+                   run("start", "--list-work-bytes", "152", branch, error="E_LIMIT")[1]):
+        for marker in (":7:5", ":9:16", ":2:12", "previous value may be used here",
+                       "parameter used here", "save length()"):
+            assert report.count(marker) == 1, report
+    run("start", branch)
+    source.write_text(branch.read_text().replace("change(true)", "change(false)"))
+    run("start", source)
+
+    source.write_text(branch.read_text().replace("val before = xs", "val before = xs.length()")
+                      .replace("read_size(before)", "before"))
+    costs = run("start", "--data-cost", "--list-work-bytes", "152", source)[1]
+    assert "append (reuse) | 40 bytes" in costs and "list work: 152" in costs, costs
+
+    source.write_text(branch.read_text().replace("    xs.append(3)\n    if flag:",
+                      "    if flag:\n        xs.append(3)\n    else:").replace("    assert xs.length() == 3", ""))
+    plan = run("check", "--data-cost", source)[1]
+    assert "previous value" not in plan and "save length()" not in plan, plan
+
+    relay = """function relay(borrow items: List[UInt[64]]) -> UInt[64]:
+    return read_size(items)
+
+"""
+    source.write_text(branch.read_text().replace("function change", relay + "function change")
+                      .replace("read_size(before)", "relay(before)").replace("snapshot.length()", "snapshot[1]"))
+    plan = run("check", "--data-cost", source)[1]
+    assert "return read_size(items)" in plan and "return snapshot[1]" in plan and "save length()" not in plan, plan
+    run("start", source)
+
+    source.write_text(branch.read_text().replace("snapshot.length()", "read_size(snapshot)"))
+    plan = run("check", "--data-cost", source)[1]
+    assert plan.count("return read_size(snapshot)") == 1, plan
+
+    source.write_text("""function change(count: UInt[64]):
+    var xs: List[UInt[64]] = [1, 2]
+    val before = xs
+    xs.append(3)
+    for i in range(0 as UInt[64], count):
+        assert xs.length() == 3
+    assert before.length() == 2
+
+change(0)
+change(1)
+change(12)
+""")
+    run("start", source)
+    for report in (run("check", "--data-cost", source)[1],
+                   run("start", "--list-work-bytes", "152", source, error="E_LIMIT")[1]):
+        assert report.count("assert before.length() == 2") == 1 and "save length()" in report, report

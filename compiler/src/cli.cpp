@@ -1,3 +1,4 @@
+#include "data_cost.hpp"
 #include "object_targets.hpp"
 #include "find.hpp"
 #include "prove.hpp"
@@ -140,29 +141,22 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
     show(error.span,"here");
     show_related(error,trace,show);
 }
-// A consuming update can reuse storage only if the previous value dies.
-// Report a concrete later operand when it is visible in the same MIR block.
 void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
-    std::map<Key,const Span*> sites;
-    for (const auto& fn:module.get().functions) for (const auto& block:fn.blocks) {
-        std::map<Reg,const Span*> later;
-        for (auto it=block.instructions.rbegin();it!=block.instructions.rend();++it) {
-            const auto& inst=*it;
-            auto& at=inst.span;
-            auto& type=inst.result.type;
-            auto report=[&](unsigned priority,std::string_view label,const Span* use=nullptr) {
+    struct Site {const Function* fn; BlockId block; std::size_t pc;};
+    std::map<Key,Site> sites;
+    for (const auto& fn:module.get().functions) for (BlockId id=0;id<fn.blocks.size();++id) {
+        const auto& block=fn.blocks[id];
+        for (std::size_t pc=0;pc<block.instructions.size();++pc) {
+            const auto& inst=block.instructions[pc];
+            const auto& at=inst.span;
+            auto report=[&](unsigned priority,std::string_view label) {
                 if (at.file.empty() || at.file.front()=='<') return;
-                sites.try_emplace({priority,at.file,at.begin,at.end,label},use);
+                sites.try_emplace({priority,at.file,at.begin,at.end,label},Site{&fn,id,pc});
             };
-            const bool update=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow ||
-                inst.op==Op::ListInsert || inst.op==Op::ListRemove ||
-                (inst.op==Op::ReplaceIndex && type.heap_sequence()) || (inst.op==Op::Add && type.is_list());
-            if (update) {
+            if (detail::collection_update(inst)) {
                 if (inst.transferred.empty()) {
-                    auto found=later.find(inst.operands[0]);
-                    report(0,"materialize: work scales with the whole result",
-                           found==later.end()?nullptr:found->second);
+                    report(0,"materialize: work scales with the whole result");
                 } else if (inst.op==Op::ListAppend) {
                     report(3,"append: reuse, charge the added element");
                 } else if (inst.op==Op::ListInsert || inst.op==Op::ListRemove) {
@@ -170,19 +164,18 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
                 } else {
                     report(1,"reuse if local and unique, otherwise detach");
                 }
-            } else if (inst.op==Op::Add && type.is_blob()) {
+            } else if (inst.op==Op::Add && inst.result.type.is_blob()) {
                 report(2,"concat: output is the sum of both byte lengths");
             } else if (inst.op==Op::TextJoin || inst.op==Op::JoinList) {
                 report(2,"join: output includes parts and separators");
             } else if (inst.op==Op::Slice || inst.op==Op::TrySlice) {
                 report(2,"slice: materialize the selected data on success");
             }
-            for (auto operand:inst.operands) later[operand]=&at;
         }
     }
     std::cerr<<"Data plan | collection updates, slices and joins | no execution\n";
     unsigned count=0;
-    for (const auto& [key,use]:sites) {
+    for (const auto& [key,site]:sites) {
         if (count++==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
         const auto& [priority,file,begin,end,label]=key;
         auto show=[&](const Span& span,std::string_view note) {
@@ -191,7 +184,9 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
             else location(span,src->first,src->second,note);
         };
         show({file,begin,end},label);
-        if (use) show(*use,"previous value used here");
+        // Trace only displayed updates, never every instruction in a large module.
+        for (const auto& note:detail::previous_value_uses(module,*site.fn,site.block,site.pc))
+            show(note.span,note.label);
     }
 }
 void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,const SourceProject& project,bool partial) {

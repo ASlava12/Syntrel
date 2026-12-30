@@ -1,3 +1,4 @@
+#include "data_cost.hpp"
 #include "lang/decimal.hpp"
 #include "lang/tcp.hpp"
 #include "inferred_errors.hpp"
@@ -1833,16 +1834,9 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             const auto& frame=stack.back();
             const auto& instructions=frame.function->blocks[frame.block].instructions;
             const auto& site=instructions.at(frame.pc-1);
-            if (site.span==primary && site.transferred.empty() && site.result.type.heap_sequence() &&
-                (site.op==Op::ListAppend || site.op==Op::ListInsert || site.op==Op::ListRemove ||
-                 site.op==Op::ReplaceIndex || site.op==Op::Add)) {
-                for (auto i=frame.pc;i<instructions.size();++i) {
-                    const auto& use=instructions[i];
-                    if (std::find(use.operands.begin(),use.operands.end(),site.operands.front())!=use.operands.end()) {
-                        related.push_back({"previous value used here",use.span});
-                        break;
-                    }
-                }
+            if (site.span==primary) {
+                auto uses=detail::previous_value_uses(code.resolve(frame.slot),*frame.function,frame.block,frame.pc-1);
+                related.insert(related.end(),uses.begin(),uses.end());
             }
         }
         if (!core && !limits.trace_calls) {

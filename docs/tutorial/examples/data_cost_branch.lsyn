@@ -1,0 +1,12 @@
+function read_size(borrow snapshot: List[UInt[64]]) -> UInt[64]:
+    return snapshot.length()
+
+function change(flag: Bool):
+    var xs: List[UInt[64]] = [1, 2]
+    val before = xs
+    xs.append(3)
+    if flag:
+        assert read_size(before) == 2
+    assert xs.length() == 3
+
+change(true)
