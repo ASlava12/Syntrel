@@ -1,5 +1,6 @@
 #include "lang/frontend.hpp"
 #include "../src/prove_header.hpp"
+#include "../src/callback_effects.hpp"
 #include "lang/interpreter.hpp"
 #include "lang/native.hpp"
 #include "lang/numeric.hpp"
@@ -3197,6 +3198,80 @@ function main() -> Int:
     rejects("E_MIR",[&]{VerifiedModule::verify(verified);});
 }
 
+void callback_fields() {
+    // All fields have the same explicit upper bound. Only the selected
+    // implementation can establish the lower bound used for replay.
+    auto m=compile(R"LANG(type Handler = (Int) -> Int effects [identity, io]
+distinct type Action = Handler
+struct Pair:
+    var left: Action
+    var right: Action
+function fresh(n: Int) -> Int:
+    return Shared(n).get()
+function write(n: Int) -> Int:
+    ignore stdout.write_line("call")
+    return n
+function clean(n: Int) -> Int:
+    return n
+function changed(n: Int) -> Int:
+    var pair = Pair(Action(fresh), Action(write))
+    pair.left = Action(clean)
+    val f = pair.left as Handler
+    return f(n)
+function sibling(n: Int) -> Int:
+    var pair = Pair(Action(fresh), Action(write))
+    pair.left = Action(clean)
+    val f = pair.right as Handler
+    return f(n)
+function both(n: Int) -> Int:
+    val pair = Pair(Action(fresh), Action(write))
+    val f = pair.left as Handler
+    val g = pair.right as Handler
+    return f(n) + g(n)
+function replaced(n: Int) -> Int:
+    var pair = Pair(Action(clean), Action(clean))
+    pair.left = Action(fresh)
+    val f = pair.left as Handler
+    return f(n)
+)LANG");
+    auto evidence=detail::grounded_effects(m.get(),2048);
+    auto mask=[&](std::string_view name) {
+        return evidence.at(&m.function(name)-m.get().functions.data());
+    };
+    check(mask("changed")==0 && mask("sibling")==effect_io && mask("replaced")==effect_identity,
+        "distinct callbacks respect field replacement and preserve untouched siblings");
+    check(mask("both")==(effect_identity|effect_io) &&
+        m.function("changed").inferred_effects==(effect_identity|effect_io),
+        "two paths through the same register preserve the declared bound");
+    auto limited=detail::grounded_effects(m.get(),0);
+    check(!limited.at(&m.function("both")-m.get().functions.data()),
+        "exhausted replay budget does not justify a cached effect");
+
+    std::string source=R"LANG(struct Box[T]:
+    value: T
+function leaf(n: Int) -> Int:
+    return Shared(n).get()
+function other(n: Int) -> Int:
+    ignore stdout.write_line("call")
+    return n
+)LANG";
+    constexpr int count=24;
+    for (int i=0;i<count;++i) {
+        source+="function h"+std::to_string(i)+"(n: Int) -> Int:\n";
+        if (!i) source+="    if n == 0:\n        return leaf(n)\n";
+        source+="    val slots = Box((other, h"+std::to_string((i+1)%count)+"))\n"
+                "    val rows = Array(slots, slots)\n"
+                "    val f = rows[0].value[1]\n"
+                "    return f(n - 1)\n";
+    }
+    hir::Limits budget;
+    budget.mir.effect_work=2048;
+    auto ring=hir::compile(frontend::parse(source,"fields.lsyn"),budget);
+    for (int i=0;i<count;++i)
+        check(ring.function("h"+std::to_string(i)).inferred_effects==effect_identity,
+            "projected callback skips the unrelated io field");
+}
+
 void callable_values() {
     auto m=compile(R"LANG(type Transformer = (Int[16]) -> Int[16] effects []
 struct Operator:
@@ -3952,7 +4027,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callable_values(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callable_values(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

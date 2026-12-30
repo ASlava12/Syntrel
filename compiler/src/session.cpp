@@ -85,7 +85,7 @@ struct CallbackReplay {
 // specializations. If a changed target depends on borrowed evidence,
 // first prove every cached bit from operations in the current bodies.
 // Otherwise a cycle could justify its own stale permissions.
-CallbackReplay replay_bounds(const Module& module,const std::vector<bool>& reused) {
+CallbackReplay replay_bounds(const Module& module,const std::vector<bool>& reused,std::size_t effect_work) {
     CallbackReplay replay;
     for (std::size_t i=0;i<module.functions.size();++i) if (reused[i])
         for (const auto& ref:module.functions[i].reference_effects)
@@ -135,7 +135,7 @@ CallbackReplay replay_bounds(const Module& module,const std::vector<bool>& reuse
         if (found==ids.end()) stale=true;
         else {
             if (nodes[found->second].flags&borrowed) {
-                if (grounded.empty()) grounded=detail::grounded_effects(module);
+                if (grounded.empty()) grounded=detail::grounded_effects(module,effect_work);
                 if (it->second&~grounded[found->second]) stale=true;
             }
             replay.check.insert(*it);
@@ -568,7 +568,7 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready,bool re
     }
     CallbackReplay replay;
     if (replay_callbacks && report.hits && report.misses)
-        replay=replay_bounds(module,reused);
+        replay=replay_bounds(module,reused,limits_.semantic.mir.effect_work);
     auto verified=[&] {
         try {
             return VerifiedModule::verify(std::move(module),limits_.semantic.mir);

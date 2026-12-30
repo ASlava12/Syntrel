@@ -1,5 +1,6 @@
 """Measure repeated type checking of tables with inferred callback effects."""
 import argparse
+from functools import partial
 import json
 from pathlib import Path
 import runpy
@@ -31,26 +32,32 @@ def check_rows(cli, rows, repeats, count, stderr=""):
     return rows[-1]
 
 
-def cycle_sources(count):
+def cycle_sources(count, fields):
     handlers = count - 1
-    bodies = []
+    bodies = ["struct Box[T]:\n    value: T\n"] if fields else []
     for i in range(handlers):
         name = f"handler{(i + 1) % handlers}"
         bodies.append(f"function handler{i}(n: Int) -> Int:\n")
         if not i:
             bodies.append("    if n == 0:\n        return leaf(n)\n")
-        bodies.append(f"    val calls = Array({name}, {name})\n    return calls[0](n - 1)\n")
+        if fields:
+            bodies.append(f"    val pair = Box((n, {name}))\n"
+                          "    val rows = Array(pair, pair)\n"
+                          "    val next = rows[0].value[1]\n"
+                          "    return next(n - 1)\n")
+        else:
+            bodies.append(f"    val calls = Array({name}, {name})\n    return calls[0](n - 1)\n")
     return [f"function leaf(n: Int) -> Int:\n    return Shared(n + {n}).get()\n" +
             "".join(bodies) for n in (1, 2)]
 
 
-def measure_cold_cycle(cli, source, repeats, count):
-    source.write_text(cycle_sources(count)[0])
+def measure_cold_cycle(cli, source, repeats, count, *, fields=False):
+    source.write_text(cycle_sources(count, fields)[0])
     return measure(cli, source, repeats, count, cold=True)
 
 
-def measure_cycle(cli, source, repeats, count):
-    versions = cycle_sources(count)
+def measure_cycle(cli, source, repeats, count, *, fields=False):
+    versions = cycle_sources(count, fields)
     source.write_text(versions[0])
     rows = []
     start = time.monotonic()
@@ -89,13 +96,19 @@ def main():
                       help="edit a leaf called by a recursive ring of handlers")
     mode.add_argument("--cold-cycle", action="store_true",
                       help="check the recursive ring repeatedly with the session cache disabled")
+    parser.add_argument("--fields", action="store_true",
+                        help="read each recursive callback from a tuple in a generic struct")
     parser.add_argument("--handlers", type=int, default=100)
     parser.add_argument("--repeats", type=int, default=100)
     parser.add_argument("--rounds", type=int, default=4)
     args = parser.parse_args()
     if min(args.handlers, args.repeats, args.rounds) < 1:
         parser.error("handlers, repeats and rounds must be positive")
-    run = measure_cycle if args.cycle_edits else measure_cold_cycle if args.cold_cycle else measure
+    run = measure
+    if args.cycle_edits or args.cold_cycle:
+        run = partial(measure_cycle if args.cycle_edits else measure_cold_cycle, fields=args.fields)
+    elif args.fields:
+        parser.error("--fields requires --cycle-edits or --cold-cycle")
     commands = {"current": args.cli}
     if args.baseline:
         commands = {"baseline": args.baseline, **commands}
@@ -120,6 +133,8 @@ def main():
         report["cycle_edits"] = True
     if args.cold_cycle:
         report["cold_cycle"] = True
+    if args.fields:
+        report["fields"] = True
     for key, times in samples.items():
         _, reused, checked, cache_bytes = observations[key]
         report[key] = dict(reused=reused, checked=checked, cache_bytes=cache_bytes,

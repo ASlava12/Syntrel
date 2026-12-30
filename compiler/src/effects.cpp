@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <deque>
+#include <set>
 #include <unordered_map>
 
 namespace lang {
@@ -36,16 +37,19 @@ EffectMask intrinsic_effects(Op op) {
 // propagate permissions before rebuilding provisional callable types.
 class InvokedReferences {
     std::unordered_map<Reg,const Instruction*> producers;
-    std::vector<std::pair<Reg,const Span*>> pending;
+    struct Use { Reg reg; const Span* site; std::size_t path; };
+    std::vector<Use> pending;
 public:
     void observe(const Instruction& inst) {
         switch (inst.op) {
         case Op::CallIndirect:
-            pending.emplace_back(inst.operands.at(0),&inst.span);
+            pending.push_back({inst.operands.at(0),&inst.span,0});
             break;
         case Op::FunctionRef: case Op::FunctionWiden: case Op::Index:
         case Op::ArrayFill: case Op::Array: case Op::List:
-            if (inst.result.type.is_callable() || inst.result.type.is_array() || inst.result.type.is_list())
+        case Op::Project: case Op::Tuple: case Op::Product: case Op::ReplaceField:
+        case Op::WrapDistinct: case Op::UnwrapDistinct:
+            if (inst.result.type.contains_callable())
                 producers.emplace(inst.result.id,&inst);
             break;
         default: break;
@@ -53,23 +57,47 @@ public:
     }
 
     void visit(auto call,auto tick) {
+        // Intern projection stacks: a table can fan out without copying
+        // its field path, and two reads of one register may select
+        // different siblings. Zero denotes the empty stack.
+        using Field=std::pair<std::size_t,std::uint32_t>;
+        std::map<Field,std::size_t> paths;
+        std::vector<Field> fields;
+        std::set<std::pair<Reg,std::size_t>> visited;
         while (!pending.empty()) {
-            auto [reg,site]=pending.back();
+            auto [reg,site,path]=pending.back();
             pending.pop_back();
-            auto entry=producers.extract(reg);
-            if (entry.empty()) continue;
-            const auto& inst=*entry.mapped();
-            auto follow=[&](Reg operand) {
-                tick(inst.span);
-                pending.emplace_back(operand,site);
+            auto entry=producers.find(reg);
+            if (entry==producers.end()) continue;
+            const auto& inst=*entry->second;
+            if (!path) producers.erase(entry);
+            else if (!visited.emplace(reg,path).second) continue;
+            auto follow=[&](Reg operand,std::size_t next) {
+                if (!tick(inst.span)) return false;
+                pending.push_back({operand,site,next});
+                return true;
             };
             if (inst.op==Op::FunctionRef) call(inst.callee,*site);
-            else if (inst.op==Op::FunctionWiden || inst.op==Op::Index || inst.op==Op::ArrayFill)
-                follow(inst.operands.at(0));
-            else if ((inst.op==Op::Array || inst.op==Op::List) && !inst.index)
+            else if (inst.op==Op::FunctionWiden || inst.op==Op::Index || inst.op==Op::ArrayFill) {
+                if (!follow(inst.operands.at(0),path)) return;
+            } else if ((inst.op==Op::Array || inst.op==Op::List) && !inst.index) {
                 // A constant index still calls through the common element
                 // contract, which must cover every explicit operand.
-                for (auto operand:inst.operands) follow(operand);
+                for (auto operand:inst.operands) if (!follow(operand,path)) return;
+            } else if (inst.op==Op::Project || inst.op==Op::UnwrapDistinct) {
+                Field field{path,inst.op==Op::Project?inst.index.value():0};
+                auto [it,inserted]=paths.emplace(field,fields.size()+1);
+                if (inserted) fields.push_back(field);
+                if (!follow(inst.operands.at(0),it->second)) return;
+            } else if (path) {
+                auto [rest,slot]=fields[path-1];
+                if (inst.op==Op::Tuple || inst.op==Op::Product || inst.op==Op::WrapDistinct) {
+                    if (!follow(inst.operands.at(slot),rest)) return;
+                } else if (inst.op==Op::ReplaceField) {
+                    const bool updated=slot==inst.index.value();
+                    if (!follow(inst.operands.at(updated?1:0),updated?rest:path)) return;
+                }
+            }
         }
     }
 };
@@ -101,7 +129,7 @@ std::string effects_str(EffectMask mask) {
 // cached callable type. Only actual operations seed this worklist.
 // Unsupported producers give no evidence and force normal inference
 // whenever a cached bit cannot be justified.
-std::vector<EffectMask> detail::grounded_effects(const Module& module) {
+std::vector<EffectMask> detail::grounded_effects(const Module& module,std::size_t remaining) {
     const auto& functions=module.functions;
     std::unordered_map<std::string_view,std::size_t> ids;
     for (std::size_t i=0;i<functions.size();++i) ids.emplace(functions[i].name,i);
@@ -119,7 +147,13 @@ std::vector<EffectMask> detail::grounded_effects(const Module& module) {
             if (inst.op==Op::Call) call(inst.callee);
             invoked.observe(inst);
         }
-        invoked.visit([&](const auto& name,const Span&){call(name);},[](const Span&){});
+        // An incomplete lower bound is safe: the session rechecks any
+        // permission without a witness. Never expand paths indefinitely.
+        if (remaining) invoked.visit([&](const auto& name,const Span&){call(name);},[&](const Span&) {
+            if (!remaining) return false;
+            --remaining;
+            return true;
+        });
         if (masks[i]) pending.push_back(i);
     }
     while (!pending.empty()) {
@@ -220,7 +254,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
         if (refining) invoked.visit([&](const auto& name,const Span& site) {
             auto target=find(name,site);
             if (!functions[target].effect_upper) nodes[target].callers.push_back({i,&site});
-        },tick);
+        },[&](const Span& site){tick(site);return true;});
     }
     while (!pending.empty()) {
         auto [callee,bit]=pending.front();pending.pop_front();

@@ -1750,6 +1750,36 @@ function other() -> Int:
     std::swap(program.functions.front().body,both.functions.front().body);
     auto narrowed=session.compile(program);
     check(narrowed.module.get()==initial.module.get(),"removing one ambient bit from a cycle preserves the other");
+
+    // The unused sibling still creates an identity after leaf becomes
+    // pure. It must not justify retaining the selected field's old bit.
+    auto boxed=frontend::parse(R"LANG(struct Box[T]:
+    value: T
+function leaf(n: Int) -> Int:
+    return Shared(n).get()
+function other(n: Int) -> Int:
+    return Shared(n).get()
+function a(n: Int) -> Int:
+    if n == 0:
+        return leaf(n)
+    val rows = Array(Box((other, b)), Box((other, b)))
+    val f = rows[0].value[1]
+    return f(n - 1)
+function b(n: Int) -> Int:
+    val handlers = (other, a)
+    return handlers[1](n)
+)LANG","fields.lsyn");
+    CompilerSession fields;
+    auto first=fields.compile(boxed);
+    check(first.module.function("a").inferred_effects==effect_identity,"initial nested callback bound");
+    boxed.functions.front().body=edited.functions.front().body;
+    auto kept=fields.compile(boxed);
+    check(kept.report.hits==3 && kept.report.misses==1 && kept.module.get()==hir::compile(boxed).get(),
+        "only leaf is retyped when the projected callback keeps its permission");
+    boxed.functions.front().body=frontend::parse("function leaf(n: Int) -> Int:\n    return n\n","pure.lsyn").functions.front().body;
+    auto dropped=fields.compile(boxed);
+    check(!dropped.module.function("a").inferred_effects && !dropped.module.function("b").inferred_effects &&
+        dropped.module.get()==hir::compile(boxed).get(),"sibling callback cannot support a stale permission");
 }
 
 void callable_queries() {

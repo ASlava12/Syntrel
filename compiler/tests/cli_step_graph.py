@@ -14,8 +14,8 @@ import build_elf
 from loader_bound import check, costs, read_graph
 
 cli = sys.argv[1]
-with tempfile.TemporaryDirectory() as work:
-    path = Path(work) / "cost.lsyn"
+
+def check_graph():
     path.write_text("""function inc(x: Int) -> Int:
     return x + 1
 
@@ -57,21 +57,6 @@ function recurse(x: Int) -> Int:
         return 0
     return recurse(x - 1)
 """)
-
-    def graph(name):
-        return read_graph(subprocess.check_output([cli, "step-graph", path, name], text=True, timeout=10))
-
-    def automatic(name, functions):
-        totals, depths = costs(functions, {})
-        output = subprocess.check_output([cli, "step-bound", path, name], text=True, timeout=10)
-        assert output == f"steps\t{totals[0]}\ncall_depth\t{depths[0]}\n", output
-        return totals[0]
-
-    def unsupported(name, *messages, source=path):
-        p = subprocess.run([cli, "step-bound", source, name], capture_output=True, timeout=10)
-        assert p.returncode and not p.stdout and b"error[E_STEP_BOUND]" in p.stderr, p
-        for message in messages:
-            assert message in p.stderr, p
 
     unsupported("loop", b"unknown loop visit bound", b"while i < x")
     unsupported("recurse", b"recursive call to recurse")
@@ -1108,6 +1093,8 @@ function sequential() -> Int:
         if total < 2**64:
             unsupported("large", b"exceeds the largest finite budget", b"while j < i")
 
+
+def check_loops():
     def verify_batch(definitions, calls, expected):
         path.write_text("\n".join(definitions + ["function all_cases():"] + calls) + "\n")
         functions = graph("all_cases")
@@ -2440,6 +2427,34 @@ function check(back: Bool) -> UInt[64]:
             output = subprocess.check_output([cli, mode, "--steps", str(budget), path,
                                               name, *args], timeout=10)
             assert int(output) == value, output
+
+
+if sys.argv[2:] not in ([], ["graph"], ["loops"]):
+    sys.exit("usage: cli_step_graph.py CLI [graph|loops]")
+
+with tempfile.TemporaryDirectory() as work:
+    path = Path(work) / "cost.lsyn"
+    def graph(name):
+        return read_graph(subprocess.check_output([cli, "step-graph", path, name], text=True, timeout=10))
+
+    def automatic(name, functions):
+        totals, depths = costs(functions, {})
+        output = subprocess.check_output([cli, "step-bound", path, name], text=True, timeout=10)
+        assert output == f"steps\t{totals[0]}\ncall_depth\t{depths[0]}\n", output
+        return totals[0]
+
+    def unsupported(name, *messages, source=path):
+        p = subprocess.run([cli, "step-bound", source, name], capture_output=True, timeout=10)
+        assert p.returncode and not p.stdout and b"error[E_STEP_BOUND]" in p.stderr, p
+        for message in messages:
+            assert message in p.stderr, p
+
+    if sys.argv[2:] != ["loops"]:
+        check_graph()
+    if sys.argv[2:] != ["graph"]:
+        check_loops()
+    if sys.argv[2:] == ["loops"]:
+        sys.exit(0)
 
     path.write_text("""function inc(x: Int) -> Int:
     return x + 1
