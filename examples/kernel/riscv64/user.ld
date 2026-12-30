@@ -16,5 +16,5 @@ SECTIONS {
     .data : { *(.data .data.* .sdata .sdata.*) } :writable
     .bss (NOLOAD) : { *(.bss .bss.* .sbss .sbss.* COMMON) } :writable
     ASSERT(. <= 0x80130000, "user data and BSS exceed 64 KiB")
-    /DISCARD/ : { *(.riscv.attributes .comment) }
+    /DISCARD/ : { *(.riscv.attributes .comment .stack_sizes) }
 }

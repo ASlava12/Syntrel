@@ -2,6 +2,7 @@
 #include <llvm/Object/ELFObjectFile.h>
 #include <llvm/Support/Endian.h>
 #include <llvm/Support/MathExtras.h>
+#include <llvm/Support/LEB128.h>
 #include <algorithm>
 #include <cstdint>
 #include <optional>
@@ -134,7 +135,51 @@ inline bool calls(llvm::StringRef code,uint64_t start,std::vector<uint64_t>& out
     return true;
 }
 
-inline StackPath machine_path(const llvm::object::ObjectFile& file,const StackFrames& frames) {
+// LLVM's stack warning omits zero-byte frames. In an RV64 relocatable
+// object the address slot is a placeholder, not a function address.
+inline std::optional<uint64_t> read_stack_size(llvm::StringRef& data) {
+    if (data.size()<9 || llvm::support::endian::read64le(data.data())) return {};
+    auto* begin=reinterpret_cast<const uint8_t*>(data.data());
+    unsigned length=0;
+    const char* error=nullptr;
+    auto size=llvm::decodeULEB128(begin+8,&length,begin+data.size(),&error);
+    if (error || length!=llvm::getULEB128Size(size) || size%16) return {};
+    data=data.drop_front(8+length);
+    return size;
+}
+
+using FrameTable=std::unordered_map<uint64_t,uint64_t>;
+inline bool stack_table(const llvm::object::ObjectFile& file,llvm::object::section_iterator text,
+                        const llvm::object::SectionRef& relocations,FrameTable& table) {
+    using namespace llvm::object;
+    auto target=relocations.getRelocatedSection();
+    if (!target) { llvm::consumeError(target.takeError()); return false; }
+    if (*target==file.section_end()) return false;
+    auto name=(*target)->getName();
+    if (!name) { llvm::consumeError(name.takeError()); return false; }
+    if (*name!=".stack_sizes" || (*target)->isText()) return false;
+    auto contents=(*target)->getContents();
+    if (!contents) { llvm::consumeError(contents.takeError()); return false; }
+    auto remaining=*contents;
+    for (auto reloc:relocations.relocations()) {
+        if (reloc.getOffset()!=contents->size()-remaining.size() ||
+            reloc.getType()!=llvm::ELF::R_RISCV_64) return false;
+        auto addend=ELFRelocationRef(reloc).getAddend();
+        if (!addend) { llvm::consumeError(addend.takeError()); return false; }
+        auto symbol=reloc.getSymbol();
+        if (*addend || symbol==file.symbol_end()) return false;
+        auto section=symbol->getSection();
+        if (!section) { llvm::consumeError(section.takeError()); return false; }
+        if (*section!=text) return false;
+        auto address=symbol->getAddress();
+        if (!address) { llvm::consumeError(address.takeError()); return false; }
+        auto size=read_stack_size(remaining);
+        if (!size || !table.emplace(*address,*size).second) return false;
+    }
+    return remaining.empty();
+}
+
+inline StackPath machine_path(const llvm::object::ObjectFile& file,StackFrames& frames) {
     using namespace llvm::object;
     if (!llvm::isa<ELFObjectFileBase>(file) || file.getArch()!=llvm::Triple::riscv64) return {};
     auto text=file.section_end();
@@ -142,6 +187,18 @@ inline StackPath machine_path(const llvm::object::ObjectFile& file,const StackFr
         if (it->isText() && it->getSize()) {
             if (text!=file.section_end()) return {};
             text=it;
+        }
+    }
+    if (text==file.section_end()) return {};
+    FrameTable table;
+    for (auto it=file.section_begin();it!=file.section_end();++it) {
+        if (ELFSectionRef(*it).getType()==llvm::ELF::SHT_RELA) {
+            auto name=it->getName();
+            if (!name) { llvm::consumeError(name.takeError()); return {}; }
+            if (*name==".rela.stack_sizes") {
+                if (!stack_table(file,text,*it,table)) return {};
+                continue;
+            }
         }
         // Only PC-relative data references may still need linker fixups.
         for (auto reloc:it->relocations()) switch (reloc.getType()) {
@@ -151,7 +208,6 @@ inline StackPath machine_path(const llvm::object::ObjectFile& file,const StackFr
         default: return {};
         }
     }
-    if (text==file.section_end()) return {};
     auto bytes=text->getContents();
     if (!bytes) { llvm::consumeError(bytes.takeError()); return {}; }
     struct Function { llvm::StringRef code,name; uint64_t frame; };
@@ -168,10 +224,18 @@ inline StackPath machine_path(const llvm::object::ObjectFile& file,const StackFr
         if (*address>bytes->size() || elf.getSize()>bytes->size()-*address) return {};
         auto name=symbol.getName();
         if (!name) { llvm::consumeError(name.takeError()); return {}; }
-        Function fn{bytes->substr(*address,elf.getSize()),*name,frames.size(name->str())};
+        auto key=name->str();
+        if (auto row=table.find(*address);row!=table.end()) {
+            // Never reduce a reported size or exceed the runtime guard.
+            auto [entry,fresh]=frames.sizes.emplace(key,row->second);
+            if ((!fresh && entry->second!=row->second) || row->second>frames.largest) return {};
+            table.erase(row);
+        }
+        Function fn{bytes->substr(*address,elf.getSize()),*name,frames.size(key)};
         if (!functions.emplace(*address,fn).second) return {};
         if (*name=="lang.stack.body") root=*address;
     }
+    if (!table.empty()) return {}; // No function begins at this address.
     return stack_path(root,[&](uint64_t start,auto& out,uint64_t& frame) {
         auto it=functions.find(start);
         if (it==functions.end()) return false;

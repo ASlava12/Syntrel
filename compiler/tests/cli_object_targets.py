@@ -243,14 +243,20 @@ function size(data: Bytes) -> UInt[64]:
             stride, count, strings = struct.unpack_from("<HHH", data, 58)
             table, = struct.unpack_from("<Q", data, shoff + stride * strings + 24)
             windows = []
+            sizes = []
             for i in range(count):
                 header = shoff + stride * i
                 index, = struct.unpack_from("<I", data, header)
+                if data.startswith(b".stack_sizes\0", table + index):
+                    flags, = struct.unpack_from("<Q", data, header + 8)
+                    assert not flags & 2  # SHF_ALLOC
+                    sizes.append(struct.unpack_from("<Q", data, header + 32)[0])
                 if data.startswith(b".lang_stack\0", table + index):
                     offset, size = struct.unpack_from("<QQ", data, header + 24)
                     assert size == 8
                     windows.append(struct.unpack_from("<Q", data, offset)[0])
             assert windows == [bound]
+            assert len(sizes) == 1 and sizes[0] >= 9
         original = obj.read_bytes()
         for target in ("linux-riscv64", "linux-x64"):
             run("emit-object", source, "add", obj, target, "--stack-guard", fail=True)

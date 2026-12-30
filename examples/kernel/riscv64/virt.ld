@@ -2,6 +2,7 @@ OUTPUT_ARCH(riscv)
 ENTRY(_start)
 MEMORY { ram (rwx) : ORIGIN = 0x80000000, LENGTH = 16M }
 SECTIONS {
+    /DISCARD/ : { *(.stack_sizes) }
     .text : { KEEP(*(.text.start))
         . = ALIGN(DEFINED(syntrel_entry_stack_as_work) ? 4096 : 4);
         user_begin = .;

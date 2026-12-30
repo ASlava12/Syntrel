@@ -5103,6 +5103,7 @@ std::vector<uint8_t> object_bytes(detail::PreparedNative& generated,uint64_t* un
     llvm::SmallVector<char,0> bytes;
     llvm::raw_svector_ostream out(bytes);
     llvm::legacy::PassManager passes;
+    if (bare_stack) generated.target->Options.EmitStackSizeSection=true;
     if (generated.target->addPassesToEmitFile(passes,out,nullptr,llvm::CodeGenFileType::ObjectFile,false))
         codegen_error("target does not support object emission");
     passes.run(*generated.module);

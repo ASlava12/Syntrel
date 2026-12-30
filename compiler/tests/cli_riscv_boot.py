@@ -52,7 +52,7 @@ with tempfile.TemporaryDirectory() as work:
             assert sum(int(size) for size, _ in sizes) == peak
             assert all(int(size) == frame for size, fallback in sizes if fallback)
             if source.name == "nested.lsyn":
-                assert b" -> boot (" in path and b" -> plus (" in path, path
+                assert b" -> boot (" in path and b" -> plus (0 B)" in path, path
             assert int(rows[b"stack_reserve_bytes"]) == peak + 2 * frame
         return frame, int(rows.get(b"stack_reserve_bytes", 0))
 
@@ -60,6 +60,7 @@ with tempfile.TemporaryDirectory() as work:
         run("ld.lld", "-m", "elf64lriscv", "--no-relax", "--no-undefined", "-static",
             "-T", script, start, page, trap, timer, "-o", image)
         assert not run("llvm-nm", "-u", image)
+        assert b".stack_sizes\0" not in image.read_bytes()
         symbols = {name: int(address, 16) for address, _, name in
                    (line.split() for line in run("llvm-nm", "--defined-only", image).decode().splitlines())}
         assert len({symbols["syntrel_entry_stack" + suffix] for suffix in ("", "_as_fault", "_as_tick")}) == 3

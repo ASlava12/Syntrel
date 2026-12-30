@@ -86,6 +86,18 @@ void rv64_stack_calls() {
     weights[4]=16;
     graph[3]={2};
     check(!path().depth && path().symbols.empty(),"RV64 recursive call graph");
+    using lang::detail::rv64::read_stack_size;
+    std::string records(17,0);
+    records+="\xc0\x08"; // zero and 1088, each after an eight-byte placeholder
+    llvm::StringRef remaining(records);
+    check(read_stack_size(remaining)==0 && read_stack_size(remaining)==1088 && remaining.empty(),
+          "RV64 explicit zero and multi-byte stack sizes");
+    for (auto bad:{std::string(8,0),std::string(8,0)+"\x80",std::string(8,0)+"\x03",
+                   std::string(8,0)+std::string("\x80\0",2),std::string(9,1),
+                   std::string(8,0)+std::string(10,char(0xff))}) {
+        llvm::StringRef input(bad);
+        check(!read_stack_size(input) && input.size()==bad.size(),"RV64 invalid stack-size row");
+    }
     lang::detail::StackFrames frames{{{"small",16},{"leaf",0}},256};
     check(frames.size("small")==16 && !frames.size("leaf") && frames.size("missing")==256,
           "RV64 missing frame uses largest known size");
