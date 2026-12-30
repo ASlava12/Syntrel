@@ -332,8 +332,8 @@ enum class Op {
     MakeVariant, IsVariant, VariantProject, Require, Ensure, Assert, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, CheckIndex, ReplaceIndex, List, ListLength, ListAppend, TextNext, RangeAdvance, SharedCreate, SharedGet, FunctionRef, CallIndirect, FunctionWiden, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesReadAt, FilesWriteText, FilesWriteBytes, FilesAppendBytes, FilesReplaceBytes, ProcessCapture, ProcessPipeline, ReadGroup, TaskGroup, ViewIndex, ListAppendCow, ListInsert, ListRemove, CountByte, StreamBegin, StreamNext, StreamEnd, StdinBegin,
     ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, StreamLineNext, FindAnyByte, StreamBind, ReaderNext, StreamEndParent, FloatPower, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, VariantText, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice, PreviousField, TcpClient, VirtUartStatus, VirtUartWrite, VirtTime, VirtCompare, VirtUserWrite, VirtProcessId
 };
-// Single-hart RV64 virt register allowlist. Width and access direction are
-// part of the opcode, never operands supplied by a program.
+// RV64 virt register allowlist. VirtCompare uses the current hart's slot
+// starting at the listed base. Programs cannot supply addresses or widths.
 struct VirtRegister {
     Op op;
     std::uint64_t address;

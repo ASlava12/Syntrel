@@ -155,6 +155,9 @@ wait_job:
     sd t1, 8(sp)
     sd s0, 16(sp)
     sd s4, 24(sp)
+    .ifdef LOCAL_TIMERS
+    call arm_local_timer
+    .endif
     mv a0, sp
     li a1, 32
     la a2, results
@@ -166,8 +169,14 @@ wait_job:
     li a5, 16
     addi a6, sp, 32
     addi a7, s2, 16
+    .ifdef LOCAL_TIMERS
+    csrsi mstatus, 8
+    .endif
     call syntrel_entry_stack_as_partial
     bnez a0, error
+    .ifdef LOCAL_TIMERS
+    call await_local_timer
+    .endif
     bne sp, s3, corrupt
     ld t0, 0(s2)
     bne t0, s1, corrupt

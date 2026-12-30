@@ -3345,7 +3345,20 @@ class Generator {
                     value=b_.CreateCall(write,{buffer,count,b_.getInt64(2)});
                 }
                 else if (const auto* reg=virt_register(inst.op)) {
-                    auto* address=llvm::ConstantExpr::getIntToPtr(b_.getInt64(reg->address),ptr());
+                    llvm::Value* location_bits=b_.getInt64(reg->address);
+                    if (inst.op==Op::VirtCompare) {
+                        // Only the executing hart owns this comparator. No
+                        // program-supplied offset can select another hart.
+                        auto* read_hart=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),false),
+                            "csrr $0, mhartid","=r",true);
+                        auto* hart=b_.CreateCall(read_hart);
+                        constexpr auto slots=(virt_register(Op::VirtTime)->address-
+                                              virt_register(Op::VirtCompare)->address)/8;
+                        guard(b_.CreateICmpULT(hart,b_.getInt64(slots)),error_site,location,
+                              SYNTREL_BAD_ARGUMENT,f.result);
+                        location_bits=b_.CreateAdd(location_bits,b_.CreateShl(hart,3));
+                    }
+                    auto* address=b_.CreateIntToPtr(location_bits,ptr());
                     const llvm::Align alignment(reg->bits/8);
                     auto* barrier=llvm::InlineAsm::get(llvm::FunctionType::get(b_.getVoidTy(),false),
                         "fence iorw, iorw","~{memory}",true);

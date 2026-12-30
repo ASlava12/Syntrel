@@ -55,7 +55,7 @@ public function ticks() -> UInt[64]:
     effects [io]
     return read_mtime()
 
-# Absolute machine timer deadline for hart 0. Only for a single timer owner.
+# Absolute machine timer deadline for the calling M-mode hart on QEMU virt.
 public function set_timer(deadline: UInt[64]) -> Unit:
     effects [io]
     return write_mtimecmp(deadline)

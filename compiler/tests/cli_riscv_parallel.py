@@ -22,11 +22,11 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     image = root / "parallel.elf"
     objects = []
-    for fn in ("partial", "report", "next_job"):
+    for fn in ("partial", "report", "next_job", "tick"):
         obj = root / (fn + ".o")
-        if fn != "next_job":
+        if fn in ("partial", "report"):
             objects.append(obj)
-        module = "batch.lsyn" if fn == "next_job" else "parallel.lsyn"
+        module = {"next_job": "batch.lsyn", "tick": "timer.lsyn"}.get(fn, "parallel.lsyn")
         report = run(cli, "emit-object", src / module, fn, obj, "riscv64-virt",
                      "--stack-guard", "--export", fn, "--report")
         assert b"runtime" not in report and b"undefined" not in report, report
@@ -35,12 +35,14 @@ with tempfile.TemporaryDirectory() as work:
 
     source = (src / "parallel.S").read_text()
 
-    def build(workers, count, text=source, batch=False):
+    def build(workers, count, text=source, batch=False, timers=False):
         start = root / "start.o"
         if batch:
             text = ".equ BATCH, 1\n" + text
         extra = [root / "next_job.o"] if batch else []
-        subprocess.run(["llvm-mc", "-triple=riscv64-unknown-none-elf", "-mattr=+m,+a,+c,+zicsr,+zifencei",
+        if timers:
+            extra.append(root / "tick.o")
+        subprocess.run(["llvm-mc", "-I", src, "-triple=riscv64-unknown-none-elf", "-mattr=+m,+a,+c,+zicsr,+zifencei",
                         f"--defsym=HARTS={workers}", f"--defsym=ITEMS={count}",
                         "-filetype=obj", "-o", start], input=text.encode(), check=True, timeout=10)
         run("ld.lld", "-m", "elf64lriscv", "--no-relax", "--no-undefined", "-static",
@@ -54,8 +56,14 @@ with tempfile.TemporaryDirectory() as work:
         assert s["worker_stacks_end"] - s["worker_stacks"] == workers * 16384
         assert s["worker_stacks_end"] <= s["bss_end"]
 
-    def boot(harts, status=0, expected=b""):
-        p = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", str(harts),
+        if timers:
+            assert s["worker_stacks_end"] <= s["irq_stacks"] and s["irq_stacks"] % 16 == 0
+            assert s["irq_stacks_end"] - s["irq_stacks"] == workers * 16384
+            assert s["irq_stacks_end"] <= s["bss_end"] and s["local_irq"] % 4 == 0
+
+    def boot(harts, status=0, expected=b"", counted_time=False):
+        clock = ["-icount", "shift=0"] if counted_time else []
+        p = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", str(harts), *clock,
                             "-m", "128M", "-bios", "none", "-display", "none", "-monitor", "none",
                             "-serial", "stdio", "-nic", "none", "-kernel", image],
                            capture_output=True, timeout=15)
@@ -111,6 +119,85 @@ with tempfile.TemporaryDirectory() as work:
     for workers in range(1, 9):
         build(workers, 0, batch=True)
         boot(workers, expected=rows(workers))
+
+    # Two local machine timer deadlines on every worker, including empty
+    # jobs. Every job must reset its counter and rearm its own comparator.
+    timed = (src / "parallel_timer.S").read_text()
+    for workers in (1, 2, 4, 8):
+        build(workers, 0, timed, batch=True, timers=True)
+        boot(workers, expected=rows(workers))
+
+    # Hold the first handler on each hart until all eight frames are live.
+    # Require at least one actual interrupt inside the generated partial
+    # object on each worker, on its own stack below the assembly caller.
+    probe = timed.replace("    addi a7, s8, 32", """    csrr t0, mhartid
+    li t1, 1
+    sll t1, t1, t0
+    la t2, active_irqs
+    amoor.d.aqrl zero, t1, (t2)
+    li t1, (1 << HARTS) - 1
+    rdtime t3
+    li t4, 20000000
+irq_barrier:
+    ld t5, 0(t2)
+    beq t5, t1, irq_check
+    rdtime t5
+    sub t5, t5, t3
+    bgeu t5, t4, corrupt
+    j irq_barrier
+irq_check:
+    ld t1, 256(sp)
+    la t2, syntrel_entry_stack_as_partial
+    bltu t1, t2, irq_checked
+    la t2, syntrel_entry_stack_as_report
+    bgeu t1, t2, irq_checked
+    la t1, worker_stacks
+    slli t0, t0, STACK_SHIFT
+    add t1, t1, t0
+    ld t2, 16(sp)
+    bltu t2, t1, corrupt
+    li t3, STACK_SIZE - 48
+    add t3, t3, t1
+    bgeu t2, t3, irq_checked
+    li t1, 1
+    sd t1, 24(s8)
+irq_checked:
+    addi a7, s8, 32""").replace("    ld t0, 0(s8)", """    ld t0, 24(s8)
+    beqz t0, corrupt
+    csrr t0, mhartid
+    slli t0, t0, 3
+    li t1, 0x02004000
+    add t0, t0, t1
+    fence iorw, iorw
+    ld t0, 0(t0)
+    li t1, -1
+    bne t0, t1, corrupt
+    ld t0, 0(s8)""")
+    # Deliberately clobber all saved integer registers before restoration.
+    probe = probe.replace("    ld t0, 256(sp)", "".join(
+        f"    li x{reg}, -1\n" for reg in range(1, 32) if reg != 2) + "    ld t0, 256(sp)")
+    probe += '\n.section .bss,"aw",@nobits\n.balign 8\nactive_irqs: .zero 8\n'
+    build(8, 1000000, probe, timers=True)
+    boot(8, expected=line(8, 1000000), counted_time=True)
+
+    for fault, status in (("mv a7, sp", 6), ("sd zero, 0(s8)", 1), ("ecall", 4)):
+        injected = timed.replace("    addi a7, s8, 32", f"""    addi a7, s8, 32
+    csrr t0, mhartid
+    li t1, 2
+    bne t0, t1, 1f
+    {fault}
+1:""")
+        build(4, 0, injected, timers=True)
+        boot(4, status)
+
+    # With MTIE masked on just one secondary the job must time out, not
+    # consume a completion from another hart.
+    muted = timed.replace("    csrw mie, t0", """    li t1, 2
+    beq s0, t1, 1f
+    csrw mie, t0
+1:""").replace("li t1, 20000000", "li t1, 2000000")
+    build(4, 0, muted, timers=True)
+    boot(4, 8)
 
     # Count actual entries in an independent per-hart register, including
     # zero-length jobs and repeated identical work.
