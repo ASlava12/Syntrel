@@ -4718,6 +4718,45 @@ class Generator {
             wrapper_guard(b_.CreateICmpULE(output_size,b_.getInt64(UINT32_MAX)),SYNTREL_BAD_ARGUMENT);
         }
     }
+    static bool abi_word(const Type& t) { return t.is_fixed_integer() && t.bits==64; }
+    bool short_words(const std::vector<Type>& types) const {
+        return bare_stack_ && !types.empty() && types.size()<=16 &&
+               std::all_of(types.begin(),types.end(),abi_word);
+    }
+    // Test the actual address once for each buffer. Volatile on the aligned
+    // arm keeps LLVM from merging the two paths into byte accesses. The
+    // packed ABI is little-endian on RV64 and each word has all bits valid.
+    std::vector<llvm::Value*> packed_words(llvm::Value* buffer,unsigned count,llvm::Value* result=nullptr) {
+        auto* fn=b_.GetInsertBlock()->getParent();
+        auto* aligned=llvm::BasicBlock::Create(context_,"words.aligned",fn);
+        auto* bytes=llvm::BasicBlock::Create(context_,"words.bytes",fn);
+        auto* join=llvm::BasicBlock::Create(context_,"words.done",fn);
+        auto* low=b_.CreateAnd(b_.CreatePtrToInt(buffer,i64()),b_.getInt64(7));
+        b_.CreateCondBr(b_.CreateIsNull(low),aligned,bytes);
+        auto emit=[&](llvm::BasicBlock* block,llvm::Align alignment) {
+            b_.SetInsertPoint(block);
+            std::vector<llvm::Value*> values;
+            for (unsigned i=0;i<count;++i) {
+                auto* address=b_.CreateGEP(i64(),buffer,b_.getInt64(i));
+                if (result) {
+                    auto* word=result->getType()->isStructTy()?b_.CreateExtractValue(result,{i}):result;
+                    b_.CreateAlignedStore(word,address,alignment,block==aligned);
+                } else values.push_back(b_.CreateAlignedLoad(i64(),address,alignment,block==aligned));
+            }
+            b_.CreateBr(join);
+            return values;
+        };
+        auto words=emit(aligned,llvm::Align(8));
+        auto fallback=emit(bytes,llvm::Align(1));
+        b_.SetInsertPoint(join);
+        for (unsigned i=0;i<words.size();++i) {
+            auto* phi=b_.CreatePHI(i64(),2);
+            phi->addIncoming(words[i],aligned);
+            phi->addIncoming(fallback[i],bytes);
+            words[i]=phi;
+        }
+        return words;
+    }
     // RV64 packed inputs are little-endian and may start at any byte.
     // Copy once to private aligned storage before any user code runs.
     template<class Check>
@@ -4784,17 +4823,20 @@ class Generator {
             params.push_back(floor);
         }
         params.push_back(null());
-        auto* offset=bare_stack_?entry_alloca(i64(),"args.offset"):b_.CreateAlloca(i64(),nullptr,"args.offset");
-        b_.CreateAlignedStore(b_.getInt64(0),offset,llvm::Align(8));
         auto check=[&](llvm::Value* condition,llvm::Value* failure) { wrapper_guard(condition,static_cast<int32_t>(llvm::cast<llvm::ConstantInt>(failure)->getZExtValue())); };
-        for (const auto& t:entry_.parameters) {
-            if (!input_words(t)) {
-                params.push_back(decode(t,args,args_size,offset,check));
-                continue;
+        if (short_words(entry_.parameters)) {
+            // valid_args already checked the exact length of this fixed layout.
+            auto words=packed_words(args,entry_.parameters.size());
+            params.insert(params.end(),words.begin(),words.end());
+        } else {
+            auto* offset=bare_stack_?entry_alloca(i64(),"args.offset"):b_.CreateAlloca(i64(),nullptr,"args.offset");
+            b_.CreateAlignedStore(b_.getInt64(0),offset,llvm::Align(8));
+            for (const auto& t:entry_.parameters) {
+                if (input_words(t)) params.push_back(unpack_words(t,args,args_size,offset,check,wrapper));
+                else params.push_back(decode(t,args,args_size,offset,check));
             }
-            params.push_back(unpack_words(t,args,args_size,offset,check,wrapper));
+            check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(SYNTREL_BAD_ARGUMENT));
         }
-        check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(SYNTREL_BAD_ARGUMENT));
         wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),SYNTREL_DEPTH_LIMIT);
         // A packed caller may supply an unaligned diagnostic address. Use one
         // aligned word for all internal calls and publish it at the boundary.
@@ -4813,7 +4855,10 @@ class Generator {
         b_.SetInsertPoint(success);
         llvm::Value* value=b_.CreateExtractValue(returned,{1});
         output=result_storage(mode,output,output_size,value,check);
-        encode(entry_.result,value,output,b_.getInt64(0),nullptr,nullptr);
+        if (bare_stack_ && abi_word(entry_.result)) packed_words(output,1,value);
+        else if (entry_.result.is_tuple() && short_words(entry_.result.elements))
+            packed_words(output,entry_.result.elements.size(),value);
+        else encode(entry_.result,value,output,b_.getInt64(0),nullptr,nullptr);
         b_.CreateRet(status(0));
     }
     void float_wrapper() {

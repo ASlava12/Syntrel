@@ -246,6 +246,64 @@ words:
     emit(unpack, "boot", page)
     packed(39, 648, 0)
 
+    # Short packed words have independent alignment checks for the two
+    # buffers. Exercise the sign bit and check every byte, including guards.
+    unpack.write_text("""function boot(a: Int[64], b: UInt[64]) -> (Int[64], UInt[64]):
+    return (a, b)
+""")
+    emit(unpack, "boot", page)
+    def check_words(src_shift, dst_shift, *, input_size=16, output_size=16, budget=65536, status=0):
+        setup = f"""    la a0, packed_input
+    li a1, {input_size}
+    la a2, packed_output
+    li a3, {output_size}
+    li a4, {budget}
+"""
+        check = f"""    li t0, {status}
+    bne a0, t0, fail
+    la t0, packed_output
+    la t1, expected
+    li t2, 18
+compare_packed:
+    lbu t3, -1(t0)
+    lbu t4, 0(t1)
+    bne t3, t4, fail
+    addi t0, t0, 1
+    addi t1, t1, 1
+    addi t2, t2, -1
+    bnez t2, compare_packed
+"""
+        words = ".quad 0x8102030405060708, 0xfedcba9876543210"
+        body = template[:template.index("    mv a0, sp")] + setup + template[template.index("    li a5, 16"):]
+        body = body[:body.index("    li t0, 40")] + check + body[body.index("    li t0, 0x5555"):]
+        injected.write_text(body + f"""
+.section .data
+.balign 8
+    .zero {src_shift}
+packed_input:
+    {words}
+.balign 8
+    .zero {7 + dst_shift}
+    .byte 0xab
+packed_output:
+    .zero 16
+    .byte 0xcd
+expected:
+    .byte 0xab
+    {words if status == 0 else '.zero 16'}
+    .byte 0xcd
+""")
+        assemble(injected)
+        link()
+        execute(0, b"")
+
+    for src_shift, dst_shift in [(0, 0), (0, 7), (1, 0), (3, 5)]:
+        check_words(src_shift, dst_shift)
+    check_words(0, 0, input_size=15, status=4)
+    check_words(0, 0, output_size=15, status=4)
+    check_words(7, 0, budget=0, status=2)
+    check_words(0, 3, budget=0, status=2)
+
     # Keep logical call depth independent of the actual byte limit. A checked
     # addition after each call prevents tail recursion from erasing the frames.
     recursive = root / "recursive.lsyn"

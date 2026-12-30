@@ -1,12 +1,17 @@
 """Count guest instructions inside write_source on QEMU TCG, including the ABI."""
+import argparse
 from pathlib import Path
 import re
 import subprocess
-import sys
 import tempfile
 
 src = Path(__file__).resolve().parent
-cli = sys.argv[1] if len(sys.argv) > 1 else "syntrel"
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("cli", nargs="?", default="syntrel")
+parser.add_argument("--input-offset", type=int, choices=range(8), default=0)
+parser.add_argument("--output-offset", type=int, choices=range(8), default=0)
+options = parser.parse_args()
+cli = options.cli
 # Each row has ten packed arguments followed by the two expected words.
 valid = [0, 4096, 0, 1, 1239, 1239, 0x100000, 0x8000000000000100, 0x40401, 0x40801]
 cases = {
@@ -17,34 +22,46 @@ cases = {
     "wrong_first": valid[:4] + [0] + valid[5:] + [1, 0],
     "wrong_last": valid[:5] + [0] + valid[6:] + [1, 0],
 }
-start = """
+start = f"""
 .section .text.start,"ax"
 .globl _start
 _start:
     la sp, stack_top
-    addi sp, sp, -32
+    addi sp, sp, -48
     la s0, inputs
     la s1, inputs_end
 next_case:
     mv a0, s0
     li a1, 80
-    mv a2, sp
+    addi s2, sp, {8 + options.output_offset}
+    li t0, -1
+    sb t0, -1(s2)
+    sb t0, 16(s2)
+    mv a2, s2
     li a3, 16
     li a4, 65536
     li a5, 16
-    addi a6, sp, 16
+    addi a6, sp, 32
     la a7, stack_bottom
     call syntrel_entry_stack
 returned:
     bnez a0, fail
-    lw t0, 16(sp)
+    lw t0, 32(sp)
     bnez t0, fail
-    ld t0, 0(sp)
-    ld t1, 80(s0)
+    li t1, -1
+    lb t0, -1(s2)
     bne t0, t1, fail
-    ld t0, 8(sp)
-    ld t1, 88(s0)
+    lb t0, 16(s2)
     bne t0, t1, fail
+    addi t2, s0, 80
+    addi t3, s0, 96
+compare_bytes:
+    lbu t0, 0(s2)
+    lbu t1, 0(t2)
+    bne t0, t1, fail
+    addi s2, s2, 1
+    addi t2, t2, 1
+    bne t2, t3, compare_bytes
     addi s0, s0, 96
     bne s0, s1, next_case
     li t0, 0x5555
@@ -58,6 +75,7 @@ park:
     j park
 .section .rodata
 .balign 8
+    .zero {options.input_offset}
 inputs:
 """
 
