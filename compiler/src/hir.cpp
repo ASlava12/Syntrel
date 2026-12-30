@@ -10817,7 +10817,13 @@ private:
         const auto& arg=stage.args[i];
         return &stage!=&expression && arg.kind==ExprKind::PipeInput?expression.args.front():arg;
     }
-    // Index only unchanged parameters in literal products. Paths share
+    static const Type* aggregate_element(const Expr& value,const Type& type,std::size_t slot) {
+        if (value.kind==ExprKind::List && type.is_list()) return &type.elements.front();
+        if (value.kind==ExprKind::Array && type.is_array() && value.args.size()==type.extent)
+            return &type.elements.front();
+        return product_element(value,type,slot);
+    }
+    // Index only unchanged parameters in literal aggregates. Paths share
     // prefixes and belong to the declaration, including calls via aliases.
     struct ReturnedParameters {
         struct Step {
@@ -10840,12 +10846,32 @@ private:
                 if (value.kind==ExprKind::Name) {
                     if (auto it=names.find(value.name);it!=names.end())
                         leaves[it->second].push_back(i);
-                } else if (value.kind==ExprKind::Tuple || value.kind==ExprKind::Record) {
+                } else if (value.kind==ExprKind::Tuple || value.kind==ExprKind::Record ||
+                           value.kind==ExprKind::List || value.kind==ExprKind::Array) {
                     for (std::size_t j=0;j<value.args.size();++j)
                         steps.push_back({&value.args[j],i,j});
                 }
             }
         }
+        // A whole call visits each shared prefix once. Borrow from the
+        // result only during this traversal, before its substitution expires.
+        template<class Accept>
+        void project_all(const Type& result,Accept accept) const {
+            std::vector<const Type*> types(steps.size());
+            types.front()=&result;
+            for (std::size_t i=1;i<steps.size();++i) {
+                const auto& step=steps[i];
+                if (auto* parent=types[step.parent])
+                    types[i]=aggregate_element(*steps[step.parent].value,*parent,step.slot);
+            }
+            for (const auto& [slot,positions]:leaves) {
+                auto* first=types[positions.front()];
+                if (first && std::all_of(positions.begin()+1,positions.end(),[&](auto index) {
+                    return types[index] && *types[index]==*first;
+                })) accept(slot,*first);
+            }
+        }
+        // A nested consumer needs only the requested argument.
         const Type* project(std::size_t slot,const Type* result) const {
             if (!result) return nullptr;
             const Type* agreed=nullptr;
@@ -10856,7 +10882,7 @@ private:
                 while (!path.empty()) {
                     const auto& step=steps[path.back()];
                     path.pop_back();
-                    type=product_element(*steps[step.parent].value,*type,step.slot);
+                    type=aggregate_element(*steps[step.parent].value,*type,step.slot);
                     if (!type) return nullptr;
                 }
                 if (agreed && *agreed!=*type) return nullptr;
@@ -10890,7 +10916,8 @@ private:
     };
     struct CallbackSite {
         const HintNode* source;
-        std::size_t position,depth;
+        std::optional<std::size_t> position; // absent for a whole call result
+        std::size_t depth;
     };
     struct LambdaUses {
         std::vector<LambdaArgument> direct;
@@ -11173,12 +11200,11 @@ private:
                 if (!callee.uses->returned.leaves.empty()) {
                     auto& node=producers.at(e);
                     node.returned=&callee.uses->returned;
+                    callee.uses->forwarded.push_back({&node,std::nullopt,callee.depth});
                     sites.push_back(&node);
                 }
                 for (std::size_t i=0;i<params.size();++i) {
                     if (params[i].annotation) continue;
-                    if (callee.uses->returned.leaves.contains(i))
-                        callee.uses->forwarded.push_back({&producers.at(e),i,callee.depth});
                     auto* arg=e->args[i].kind==ExprKind::PipeInput?pipe:&e->args[i];
                     if (!arg) continue;
                     Binding later;
@@ -11895,17 +11921,16 @@ private:
             }
             const auto* type=node.expected?node.expected:context;
             if (!type) return peer?node.peer_item:nullptr;
-            if (value.kind==ExprKind::List && type->is_list()) return &type->elements.front();
-            if (value.kind==ExprKind::Array && type->is_array() && value.args.size()==type->extent)
-                return &type->elements.front();
-            return product_element(value,*type,slot);
+            return aggregate_element(value,*type,slot);
         };
         while (!path.empty()) {
             auto* child=path.back();
             path.pop_back();
             context=project(*child->parent,child->parent_slot,false);
         }
-        if (auto* type=project(*site.source,site.position,callback_input);type && (!callback_input || type->is_callable())) {
+        auto* type=site.position?project(*site.source,*site.position,callback_input):
+                   site.source->expected?site.source->expected:context;
+        if (type && (!callback_input || type->is_callable())) {
             if (owner && type==&*owner) return owner;
             return *type;
         }
@@ -11948,7 +11973,7 @@ private:
                     if (type) agreed.add(*type);
                 }
                 for (auto site:consumers.passed) {
-                    if (site.source->callee_depth>=depth && !site.source->returns(site.position)) continue;
+                    if (site.source->callee_depth>=depth && !site.source->returns(*site.position)) continue;
                     site.depth=depth;
                     if (auto type=callback_hint(site,hints,peer,&inferred,false))
                         agreed.add(std::move(*type));
@@ -12055,10 +12080,13 @@ private:
             for (bool peer:{false,true}) {
                 if (!missing) break;
                 for (const auto& site:uses.forwarded) {
-                    auto& agreed=by_parameter[site.position];
-                    if (agreed.conflict || lambda.lambda_parameters[site.position].annotation) continue;
                     auto type=callback_hint(site,sources,peer,peer?nullptr:&results,false);
-                    if (type) agreed.add(std::move(*type));
+                    if (!type) continue;
+                    uses.returned.project_all(*type,[&](std::size_t slot,const Type& input) {
+                        auto& agreed=by_parameter[slot];
+                        if (!agreed.conflict && !lambda.lambda_parameters[slot].annotation)
+                            agreed.add(input);
+                    });
                 }
                 for (std::size_t i=0;i<hints.size();++i) {
                     auto& agreed=by_parameter[i];

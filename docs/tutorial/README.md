@@ -753,6 +753,21 @@ assert answer() == (None, None)
 Чтобы увидеть перестановку, замените вызов на `swap(Some(true), Some(42))`
 и проверьте `assert answer() == (Some(42), Some(true))`.
 
+### Как собрать список из необязательных значений
+
+```syntrel
+function answer() -> List[Option[Int]]:
+    val collect = (a, b) => [b, a]
+    return collect(None, Some(42))
+
+assert answer() == [Some(42), None]
+```
+
+Тип результата задаёт тип каждого элемента списка. Оба параметра
+принимают `Option[Int]`, поэтому можно передать и два пустых значения.
+Попробуйте `return collect(None, None)` и проверьте
+`assert answer() == [None, None]`.
+
 ### Как сохранить функцию между командами
 
 Лямбда запоминает значения из своего окружения. В новом сеансе REPL введите по одной строке.

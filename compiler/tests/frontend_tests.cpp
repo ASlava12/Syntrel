@@ -5001,6 +5001,67 @@ function outer(n: Text) -> Int:
         interpret(m,"capture",{integer("42")}).str()=="42","match arm propagates callback effect");
 }
 
+void returned_collection_inputs() {
+    auto m=compile(R"LANG(function wrap[T](x: T) -> T:
+    return x
+function listed() -> List[Option[Int]]:
+    val collect = (a, b) => [b, a]
+    return wrap(collect(None, Some(42)))
+function fixed() -> Array[Option[Bool], 2]:
+    val collect = (a, b) => Array(b, a)
+    return collect(None, Some(true))
+function mixed() -> (List[Option[Int]], Array[Option[Text], 2]):
+    val pack = (a, b) => ([a, a], Array(b, b))
+    val saved = pack(None, None)
+    return saved
+function nested() -> List[(Option[Bool], Option[Int])]:
+    val id = x => x
+    val pairs = (a, b) => [(b, a)]
+    return pairs(id(None), None)
+function records() -> List[record(a: Option[Text], b: Option[Bool])]:
+    val rows = (x, y) => [record(b = y, a = x)]
+    return None |> rows(None, it)
+)LANG");
+    for (const auto& [fn,expected]:std::vector<std::pair<std::string,std::string>>{
+        {"listed","[Option[Int].Some(value = 42), Option[Int].None]"},
+        {"fixed","Array[Option[Bool], 2](Option[Bool].Some(value = true), Option[Bool].None)"},
+        {"mixed","([Option[Int].None, Option[Int].None], Array[Option[Text], 2](Option[Text].None, Option[Text].None))"},
+        {"nested","[(Option[Bool].None, Option[Int].None)]"},
+        {"records","[record(a = Option[Text].None, b = Option[Bool].None)]"}
+    }) check(interpret(m,fn).str()==expected,"returned collection context for "+fn);
+    rejects("E_INFER",[]{compile(R"LANG(function bad() -> (List[Option[Int]], Array[Option[Bool], 1]):
+    val pack = x => ([x], Array(x))
+    return pack(None)
+)LANG");});
+    rejects("E_INFER",[]{compile(R"LANG(function bad() -> Array[Option[Int], 3]:
+    val pack = (x, y) => Array(y, x)
+    return pack(None, None)
+)LANG");});
+    rejects("E_MUST_USE",[]{compile(R"LANG(function bad():
+    val pack = x => [x]
+    val saved: List[Result[Int, Bool]] = pack(Ok(42))
+)LANG");});
+    rejects("E_COPY",[]{compile(R"LANG(@noncopyable
+struct Token:
+    id: Int
+function bad() -> List[Option[Token]]:
+    val pack = x => [x, x]
+    return pack(None)
+)LANG");});
+
+    // A single enclosing generic call supplies all parameter types.
+    std::string params,values,types,args;
+    for (int i=0;i<512;++i) {
+        if (i) {params+=", ";values+=", ";types+=", ";args+=", ";}
+        params+="x"+std::to_string(i);
+        values+="x"+std::to_string(511-i);
+        types+=i%2?"Option[Int]":"Option[Bool]";
+        args+="None";
+    }
+    compile("function wrap[T](x: T) -> T:\n    return x\nfunction wide() -> ("+types+
+            "):\n    val pack = ("+params+") => ("+values+")\n    return wrap(pack("+args+"))\n");
+}
+
 void returned_product_inputs() {
     auto m=compile(R"LANG(function swapped() -> (Option[Int], Option[Bool]):
     val pair = (a, b) => (b, a)
@@ -6502,7 +6563,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); returned_product_inputs(); returned_parameter_inputs(); variant_lambda_inputs(); constructor_lambda_inputs(); struct_binding_inputs(); tuple_binding_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); initializer_peer_lambda_inputs(); generic_peer_lambda_inputs(); collection_peer_lambda_inputs(); peer_lambda_inputs(); match_lambda_inputs(); assignment_lambda_inputs(); aggregate_lambda_inputs(); nested_contextual_lambda_inputs(); contextual_lambda_inputs(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); returned_collection_inputs(); returned_product_inputs(); returned_parameter_inputs(); variant_lambda_inputs(); constructor_lambda_inputs(); struct_binding_inputs(); tuple_binding_inputs(); match_binding_inputs(); assignment_sequence_inputs(); intervening_lambda_inputs(); reverse_lambda_inputs(); composed_lambda_inputs(); producer_lambda_inputs(); lambda_alias_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

@@ -412,6 +412,22 @@ foreach(mode run jit)
     run(0 "record(a = Option[Int].None, z = (Option[Bool].None, 42))\n" "^$" "${CLI}" "${mode}" "${src}" fields)
 endforeach()
 
+# List and array element types flow through a returned collection.
+file(APPEND "${src}" [=[
+function wrap[T](x: T) -> T:
+    return x
+function listed() -> List[Option[Int]]:
+    val collect = (a, b) => [b, a]
+    return wrap(collect(None, Some(42)))
+function fixed() -> Array[Option[Bool], 2]:
+    val collect = (a, b) => Array(b, a)
+    return collect(None, Some(true))
+]=])
+foreach(mode run jit)
+    run(0 "[Option[Int].Some(value = 42), Option[Int].None]\n" "^$" "${CLI}" "${mode}" "${src}" listed)
+    run(0 "Array[Option[Bool], 2](Option[Bool].Some(value = true), Option[Bool].None)\n" "^$" "${CLI}" "${mode}" "${src}" fixed)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:
