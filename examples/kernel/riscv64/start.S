@@ -5,6 +5,9 @@ _start:
     .option push
     .option norelax
     csrci mstatus, 8
+    csrw mie, zero
+    la t0, trap_stack_top
+    csrw mscratch, t0
     la t0, trap_entry
     csrw mtvec, t0
     la sp, stack_top
@@ -15,8 +18,23 @@ _start:
     addi t0, t0, 8
     j 1b
 
+    # Arm the first deadline with interrupts disabled. Wait for two real ticks.
+2:  la a7, stack_bottom
+    call timer_update
+    li t0, 128
+    csrw mie, t0
+    csrsi mstatus, 8
+    la t0, timer_state
+    li t1, 2
+wait_ticks:
+    ld t2, 0(t0)
+    bltu t2, t1, wait_ticks
+    csrci mstatus, 8
+    csrw mie, zero
+    bne t2, t1, fail
+
     # Packed syntrel_entry_stack ABI, see compiler/include/lang/native_abi.h.
-2:  addi sp, sp, -32
+    addi sp, sp, -32
     li t0, 0x53000
     sd t0, 0(sp)
     mv a0, sp
@@ -54,12 +72,47 @@ park:
     wfi
     j park
 
-    # Terminal traps only. Never dereference the interrupted stack or return.
+    # Both callers supply the bottom of their current stack in a7.
+timer_update:
+    addi sp, sp, -32
+    sd ra, 24(sp)
+    la a0, timer_state
+    li a1, 16
+    mv a2, sp
+    li a3, 16
+    li a4, 4096
+    li a5, 12
+    addi a6, sp, 16
+    call syntrel_entry_stack_as_tick
+    li t0, 40
+    beq a0, t0, stack_failed
+    bnez a0, timer_failed
+    la t0, timer_state
+    ld t1, 0(sp)
+    ld t2, 8(sp)
+    sd t2, 8(t0)
+    sd t1, 0(t0)
+    ld ra, 24(sp)
+    addi sp, sp, 32
+    ret
+timer_failed:
+    li t0, 0x73333
+    j finish
+
+    # No access through the interrupted sp. Save x5 before using it as scratch.
     .balign 4
 trap_entry:
+    csrrw sp, mscratch, sp
+    addi sp, sp, -272
+    sd t0, 40(sp)
     la t0, nested_trap
     csrw mtvec, t0
+    sd t1, 48(sp)
     csrr t0, mcause
+    li t1, 0x8000000000000007
+    beq t0, t1, timer_interrupt
+
+    # All other causes are terminal.
     csrr t1, mepc
     csrr t2, mtval
     la sp, trap_stack_top
@@ -87,6 +140,32 @@ report_failed:
     li t0, 0x43333
     j finish
 
+    # Slots 8*n hold xN. x2 stays in mscratch, x5 and x6 are saved above.
+    # No F or V registers are used by the RV64IMAC profile.
+timer_interrupt:
+    .irp n,1,3,4,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    sd x\n, (8 * \n)(sp)
+    .endr
+    csrr t0, mepc
+    csrr t1, mstatus
+    sd t0, 256(sp)
+    sd t1, 264(sp)
+    la a7, trap_stack_bottom
+    call timer_update
+    ld t0, 256(sp)
+    ld t1, 264(sp)
+    csrw mepc, t0
+    csrw mstatus, t1
+    .irp n,1,3,4,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
+    ld x\n, (8 * \n)(sp)
+    .endr
+    la t0, trap_entry
+    csrw mtvec, t0
+    ld t0, 40(sp)
+    addi sp, sp, 272
+    csrrw sp, mscratch, sp
+    mret
+
     .balign 4
 nested_trap:
     la t0, park
@@ -94,3 +173,8 @@ nested_trap:
     li t0, 0x53333
     j finish
     .option pop
+
+.section .bss
+.balign 8
+timer_state:
+    .zero 16

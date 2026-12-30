@@ -249,11 +249,18 @@ function size(data: Bytes) -> UInt[64]:
             check_header(virt, data)
             # fence iorw, iorw (0x0ff0000f) on each side of both MMIO operations.
             assert data.count(struct.pack("<I", 0x0ff0000f)) >= 4
+        timer = board.with_name("timer.lsyn")
+        rows = run("emit-object", timer, "tick", obj, virt, "--report").splitlines()
+        assert "entry\tsyntrel_entry" in rows
+        assert not any(row.startswith(("runtime\t", "undefined\t")) for row in rows)
         original = obj.read_bytes()
         for target in (name, targets[name], "linux-riscv64", "linux-x64"):
+            error = run("emit-object", timer, "tick", obj, target, fail=True)
+            assert "requires riscv64-virt" in error and obj.read_bytes() == original
             error = run("emit-object", board, "boot", obj, target, fail=True)
             assert "requires riscv64-virt" in error and obj.read_bytes() == original
         for mode in ("jit", "run"):
+            assert "requires riscv64-virt" in run(mode, timer, "tick", "0", "0", fail=True)
             assert "requires riscv64-virt" in run(mode, board, "boot", "339968", fail=True)
         for fn in ("page", "real", "size"):
             assert "cannot use runtime" in run("emit-object", cases, fn, obj, virt, fail=True)
@@ -262,6 +269,11 @@ function size(data: Bytes) -> UInt[64]:
         run("emit-object", board, "frame", obj, name)
         for text, code in [
             (board.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
+            (timer.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
+            ("from std import riscv_virt\nfunction f() -> UInt[64]:\n"
+             "    requires riscv_virt.ticks() > 0\n    return 0\n", b"E_EFFECT"),
+            ("from std import riscv_virt\nfunction f() -> Unit:\n"
+             "    effects []\n    riscv_virt.set_timer(0)\n", b"E_EFFECT"),
             ("from std import riscv_virt\nfunction f() -> UInt[8]:\n"
              "    requires riscv_virt.put_byte(1)\n    return 0\n", b"E_EFFECT"),
             ("from std import riscv_virt\nfunction f() -> UInt[8]:\n    return riscv_virt.line_status()\n",

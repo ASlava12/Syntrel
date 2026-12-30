@@ -258,12 +258,19 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
             unit=frontend::parse_source_unit(it->second,file,limits);
         }
         if (contents && file=="<std.riscv_virt>") {
-            for (auto& def:unit.program.functions) if (def.name=="line_status" || def.name=="transmit") {
+            struct Bridge { std::string_view name,primitive; hir::ExprKind kind; };
+            static constexpr Bridge bridges[]={
+                {"line_status","uart_status",hir::ExprKind::VirtUartStatus},
+                {"transmit","uart_write",hir::ExprKind::VirtUartWrite},
+                {"ticks","read_mtime",hir::ExprKind::VirtTime},
+                {"set_timer","write_mtimecmp",hir::ExprKind::VirtCompare},
+            };
+            for (auto& def:unit.program.functions) for (const auto& bridge:bridges) {
+                if (def.name!=bridge.name) continue;
                 auto& call=def.body.at(0).expressions.at(0);
-                const bool read=def.name=="line_status";
-                if (call.kind!=hir::ExprKind::Call || call.name!=(read?"uart_status":"uart_write"))
+                if (call.kind!=hir::ExprKind::Call || call.name!=bridge.primitive)
                     throw Diagnostic("E_HIR","invalid std.riscv_virt primitive",def.span);
-                call.kind=read?hir::ExprKind::VirtUartStatus:hir::ExprKind::VirtUartWrite;
+                call.kind=bridge.kind;
                 call.name.clear();
             }
         }

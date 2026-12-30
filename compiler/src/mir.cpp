@@ -1441,10 +1441,13 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::StreamEnd: case Op::StreamEndParent:
         arity(0);expect(inst.result.type,Type::unit(),s);break;
-    case Op::VirtUartStatus:
-        arity(0);expect(inst.result.type,Type::natural(8),s);break;
-    case Op::VirtUartWrite:
-        arity(1);expect(args[0],Type::natural(8),s);expect(inst.result.type,Type::unit(),s);break;
+    case Op::VirtUartStatus: case Op::VirtUartWrite: case Op::VirtTime: case Op::VirtCompare: {
+        const auto& reg=*virt_register(inst.op);
+        arity(reg.read?0:1);
+        if (!reg.read) expect(args[0],Type::natural(reg.bits),s);
+        expect(inst.result.type,reg.read?Type::natural(reg.bits):Type::unit(),s);
+        break;
+    }
     case Op::TcpClient: case Op::Tcp: {
         if (inst.op==Op::TcpClient) arity(3);
         const auto u64=Type::natural(64);
@@ -1967,8 +1970,8 @@ VerifiedModule VerifiedModule::verify(Module module, VerifyLimits limits) {
         auto& f=*pending.back();pending.pop_back();
         for (const auto& b:f.blocks) for (const auto& inst:b.instructions) {
             if (inst.op==Op::Call || inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) visit(inst.callee);
-            if (is_virt_uart(inst.op))
-                throw Diagnostic("E_TASK","task functions cannot access a UART",inst.span);
+            if (virt_register(inst.op))
+                throw Diagnostic("E_TASK","task functions cannot access device registers",inst.span);
             if (inst.op==Op::Tcp)
                 throw Diagnostic("E_TASK","task functions cannot use blocking TCP",inst.span);
             if (is_file_write(inst.op) || is_console_write(inst.op) ||

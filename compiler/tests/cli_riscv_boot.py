@@ -22,6 +22,7 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     start, page, image = (root / f for f in ("start.o", "page.o", "kernel.elf"))
     trap = root / "trap.o"
+    timer = root / "timer.o"
 
     def assemble(path):
         run("llvm-mc", "-triple=riscv64-unknown-none-elf", "-mattr=+m,+a,+c,+zicsr,+zifencei",
@@ -29,7 +30,7 @@ with tempfile.TemporaryDirectory() as work:
 
     def emit(source, function, obj, *options):
         report = run(cli, "emit-object", source, function, obj, "riscv64-virt", "--stack-guard", *options, "--report")
-        symbol = b"syntrel_entry_stack_as_fault" if options else b"syntrel_entry_stack"
+        symbol = b"syntrel_entry_stack" + (b"_as_" + options[1].encode() if options else b"")
         assert b"entry\t" + symbol + b"\n" in report
         assert b"undefined" not in report and b"runtime" not in report
         rows = dict(line.split(b"\t") for line in report.splitlines())
@@ -38,13 +39,13 @@ with tempfile.TemporaryDirectory() as work:
         assert frame > 0 and frame % 16 == 0
         return frame
 
-    def link():
+    def link(script=src / "virt.ld"):
         run("ld.lld", "-m", "elf64lriscv", "--no-relax", "--no-undefined", "-static",
-            "-T", src / "virt.ld", start, page, trap, "-o", image)
+            "-T", script, start, page, trap, timer, "-o", image)
         assert not run("llvm-nm", "-u", image)
         symbols = {name: int(address, 16) for address, _, name in
                    (line.split() for line in run("llvm-nm", "--defined-only", image).decode().splitlines())}
-        assert symbols["syntrel_entry_stack"] != symbols["syntrel_entry_stack_as_fault"]
+        assert len({symbols["syntrel_entry_stack" + suffix] for suffix in ("", "_as_fault", "_as_tick")}) == 3
         for vector in ("trap_entry", "nested_trap", "park"):
             assert symbols[vector] % 4 == 0
         assert symbols["trap_stack_top"] % 16 == 0
@@ -65,6 +66,7 @@ with tempfile.TemporaryDirectory() as work:
 
     assemble(src / "start.S")
     emit(src / "trap.lsyn", "fault", trap, "--export", "fault")
+    emit(src / "timer.lsyn", "tick", timer, "--export", "tick")
     boot(src / "pages.lsyn", 0, b"S\n")
     original = (src / "pages.lsyn").read_text()
     for expression, status, uart in [
@@ -154,7 +156,7 @@ check_strip:
     lw t1, 16(sp)
     {check_site}
 """
-        injected.write_text(deep.replace("    la a7, stack_bottom", setup)
+        injected.write_text(deep.replace("    la a7, stack_bottom\n    call syntrel_entry_stack\n", setup + "    call syntrel_entry_stack\n")
                             .replace("stack_failed:\n", "stack_failed:\n" + verify))
         assemble(injected)
         link()
@@ -173,3 +175,121 @@ check_strip:
     assemble(injected)
     link()
     execute(6, b"")
+
+    # Keep MTIE set but MIE clear until MTIP is pending. This places the first
+    # interrupt precisely before resume_here, including with compressed code.
+    emit(src / "pages.lsyn", "boot", page)
+    regs = [n for n in range(1, 32) if n != 2]
+    seed = "\n".join(f"    li x{n}, {100 + n}" for n in regs)
+    trash = "\n".join(f"    li x{n}, -1" for n in regs)
+    snapshot = "\n".join(f"    sd x{n}, {8*n}(sp)" for n in regs if n != 5)
+    verify = "\n".join(f"    ld t0, {8*n}(sp)\n    li t1, {100+n}\n    bne t0, t1, fail" for n in regs)
+    context = f"""
+    addi sp, sp, -256
+await_pending:
+    csrr t0, mip
+    andi t0, t0, 128
+    beqz t0, await_pending
+{seed}
+    csrsi mstatus, 8
+resume_here:
+    sd t0, 40(sp)
+    csrrci t0, mstatus, 8
+    andi t0, t0, 8
+    beqz t0, fail
+{snapshot}
+    la t0, stack_top
+    addi t0, t0, -256
+    bne sp, t0, fail
+    csrr t0, mscratch
+    la t1, trap_stack_top
+    bne t0, t1, fail
+    la t0, timer_state
+    ld t1, 0(t0)
+    li t2, 1
+    bne t1, t2, fail
+{verify}
+    addi sp, sp, 256
+    csrsi mstatus, 8
+"""
+    clobber = f"""
+    csrw mepc, zero
+    li t0, 128
+    csrc mstatus, t0
+{trash}
+"""
+    probe = template.replace("    csrsi mstatus, 8\n", context, 1)
+    probe = probe.replace("    ld t0, 256(sp)", clobber + "    ld t0, 256(sp)")
+    injected.write_text(probe)
+    assemble(injected)
+    link()
+    execute(0, b"S\n")
+
+    # An exception inside the interrupt handler must take the fail-stop vector.
+    injected.write_text(template.replace("    la a7, trap_stack_bottom\n    call timer_update", "    ecall"))
+    assemble(injected)
+    link()
+    execute(5, b"")
+
+    # A failed packed call must never be treated as a timer state update.
+    injected.write_text(template.replace("    li a4, 4096", "    li a4, 0"))
+    assemble(injected)
+    link()
+    execute(7, b"")
+
+    # Force MTIP inside generated Syntrel code, then check the captured PC
+    # against the linked range of page.o. The interrupted code must finish.
+    script = root / "probe.ld"
+    script.write_text((src / "virt.ld").read_text().replace(
+        "KEEP(*(.text.start))", "KEEP(*(.text.start)) . = ALIGN(16); page_begin = .; "
+        "*page.o(.text .text.*) page_end = .;"))
+    interrupted = root / "interrupted.lsyn"
+    interrupted.write_text(original.replace("    val number = frame(address)",
+        "    val number = frame(address)\n    riscv_virt.set_timer(0)"))
+    emit(interrupted, "boot", page)
+    probe = template.replace("    call syntrel_entry_stack\n", """
+    la t0, timer_state
+    sd zero, 0(t0)
+    sd zero, 8(t0)
+    sd zero, 16(t0)
+    li t0, 128
+    csrw mie, t0
+    csrsi mstatus, 8
+    call syntrel_entry_stack
+    csrci mstatus, 8
+    la t0, timer_state
+    ld t1, 16(t0)
+    la t2, page_begin
+    bltu t1, t2, fail
+    la t2, page_end
+    bgeu t1, t2, fail
+""").replace("    .zero 16", "    .zero 24").replace("    sd t0, 256(sp)", """
+    sd t0, 256(sp)
+    la t1, timer_state
+    sd t0, 16(t1)
+    csrr t1, mstatus""")
+    injected.write_text(probe)
+    assemble(injected)
+    link(script)
+    execute(0, b"S\n")
+
+    # Observe the actual compare register independently of the Syntrel driver.
+    # A redundant delivery after disarming must not produce a third tick.
+    emit(src / "pages.lsyn", "boot", page)
+    injected.write_text(template.replace("    bne t2, t1, fail", """
+    bne t2, t1, fail
+    la a7, stack_bottom
+    call timer_update
+    la t0, timer_state
+    ld t1, 0(t0)
+    li t2, 2
+    bne t1, t2, fail
+    li t0, 0x02004000
+    fence iorw, iorw
+    ld t1, 0(t0)
+    li t2, -1
+    bne t1, t2, fail
+""", 1))
+    assemble(injected)
+    link()
+    execute(0, b"S\n")

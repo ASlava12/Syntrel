@@ -1252,8 +1252,8 @@ class Generator {
             for (const auto& inst : f.blocks[n].instructions) {
                 check_width(inst.result.type,inst.span);
                 if (inst.literal && inst.literal->type.is_big_integer()) entry_.bigint_runtime=true;
-                if (is_virt_uart(inst.op) && module_.getTargetTriple().str()!=objects::virt_riscv)
-                    throw Diagnostic("E_TARGET","UART access requires riscv64-virt",inst.span);
+                if (virt_register(inst.op) && module_.getTargetTriple().str()!=objects::virt_riscv)
+                    throw Diagnostic("E_TARGET","device access requires riscv64-virt",inst.span);
                 if (inst.op==Op::TaskGroup) entry_.task_runtime=true;
                 if (inst.op==Op::StdinBegin && process_) entry_.blob_runtime=true;
                 if (inst.op==Op::ClosureCreate) entry_.list_runtime=true;
@@ -3316,16 +3316,15 @@ class Generator {
                 llvm::Value* value=nullptr;
                 if (inst.op==Op::Constant)
                     value=literal(*inst.literal,error_site,location,f.result);
-                else if (is_virt_uart(inst.op)) {
-                    // QEMU virt NS16550A. No address or offset comes from the program.
-                    const bool read=inst.op==Op::VirtUartStatus;
-                    auto* address=llvm::ConstantExpr::getIntToPtr(b_.getInt64(read?0x10000005:0x10000000),ptr());
+                else if (const auto* reg=virt_register(inst.op)) {
+                    auto* address=llvm::ConstantExpr::getIntToPtr(b_.getInt64(reg->address),ptr());
+                    const llvm::Align alignment(reg->bits/8);
                     auto* barrier=llvm::InlineAsm::get(llvm::FunctionType::get(b_.getVoidTy(),false),
                         "fence iorw, iorw","~{memory}",true);
                     b_.CreateCall(barrier);
-                    if (read) value=b_.CreateAlignedLoad(b_.getInt8Ty(),address,llvm::Align(1),true);
+                    if (reg->read) value=b_.CreateAlignedLoad(b_.getIntNTy(reg->bits),address,alignment,true);
                     else {
-                        b_.CreateAlignedStore(args.at(0),address,llvm::Align(1),true);
+                        b_.CreateAlignedStore(args.at(0),address,alignment,true);
                         value=zero(inst.result.type);
                     }
                     b_.CreateCall(barrier);

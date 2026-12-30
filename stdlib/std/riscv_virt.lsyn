@@ -1,6 +1,6 @@
 module std.riscv_virt
 
-# Only these two private operations touch registers on the virt board.
+# Private access to the UART registers on QEMU virt.
 function line_status() -> UInt[8]:
     effects [io]
     return uart_status()
@@ -49,3 +49,17 @@ public function report_trap(cause: UInt[64], pc: UInt[64], detail: UInt[64]) -> 
     if not put_byte(32) or not put_hex(detail):
         return false
     return put_byte(10)
+
+# Machine time in board ticks. This is not a wall clock.
+public function ticks() -> UInt[64]:
+    effects [io]
+    return read_mtime()
+
+# Absolute machine timer deadline for hart 0. Only for a single timer owner.
+public function set_timer(deadline: UInt[64]) -> Unit:
+    effects [io]
+    return write_mtimecmp(deadline)
+
+public function stop_timer() -> Unit:
+    effects [io]
+    set_timer(18446744073709551615)

@@ -1,0 +1,18 @@
+from std import riscv_virt
+
+# The first call arms the timer. Later calls acknowledge machine timer interrupts.
+# A late deassertion of MTIP must not count the same deadline twice.
+function tick(count: UInt[64], deadline: UInt[64]) -> (UInt[64], UInt[64]):
+    effects [io]
+    val now = riscv_virt.ticks()
+    if now < deadline:
+        return (count, deadline)
+    var delivered = count
+    if deadline != 0:
+        delivered += 1
+    if delivered >= 2:
+        riscv_virt.stop_timer()
+        return (delivered, 18446744073709551615)
+    val next = now + 10000
+    riscv_virt.set_timer(next)
+    return (delivered, next)
