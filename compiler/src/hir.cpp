@@ -10743,6 +10743,14 @@ private:
         const Stmt* later_binding;
         const MatchPattern* capture;
     };
+    static const Expr& hint_stage(const Expr& expression) {
+        return expression.kind==ExprKind::Pipe && expression.args.size()==2?expression.args[1]:expression;
+    }
+    static const Expr& hint_argument(const Expr& expression,std::size_t i) {
+        const auto& stage=hint_stage(expression);
+        const auto& arg=stage.args[i];
+        return &stage!=&expression && arg.kind==ExprKind::PipeInput?expression.args.front():arg;
+    }
     // A passing site shares its lexical environment between all callbacks.
     // An argument name introduced after the lambda must not be read from
     // the resolver's (earlier) environment.
@@ -10758,7 +10766,7 @@ private:
         std::vector<Argument> args;
     };
     struct CallbackSite {
-        std::shared_ptr<const CallbackCall> source;
+        const CallbackCall* source;
         std::size_t position,depth;
     };
     struct LambdaUses {
@@ -10775,6 +10783,9 @@ private:
             const MatchPattern* capture{};
         };
         LambdaCalls calls;
+        // Nested producers need the same lexical snapshot as the consumer.
+        // Map nodes keep passing-site pointers stable while indexing the block.
+        std::map<const Expr*,CallbackCall> producers;
         std::map<std::string_view,std::vector<Binding>> bindings;
         std::vector<std::string_view> path;
         std::vector<std::pair<const Expr*,const Expr*>> pending;
@@ -10824,11 +10835,15 @@ private:
         }
         // A later range may bind its endpoints to names that were not yet
         // visible at the declaration. Never substitute an outer namesake.
-        std::size_t source_depth(const Expr& source) const {
+        std::size_t source_depth(const Expr& expression) const {
+            const auto& source=hint_stage(expression);
             auto depth=lookup(std::string_view(source.name).substr(0,source.name.find('.'))).depth;
-            if (source.kind==ExprKind::Call && source.name=="range")
-                for (const auto& arg:source.args) if (arg.kind==ExprKind::Name)
-                    depth=std::max(depth,lookup(arg.name).depth);
+            if (source.kind==ExprKind::Call && source.name=="range") {
+                for (std::size_t i=0;i<source.args.size();++i) {
+                    const auto& arg=hint_argument(expression,i);
+                    if (arg.kind==ExprKind::Name) depth=std::max(depth,lookup(arg.name).depth);
+                }
+            }
             return depth;
         }
         void callbacks(const Expr& call,const Expr* pipe) {
@@ -10836,31 +10851,22 @@ private:
             auto root=std::string_view(call.name).substr(0,call.name.find('.'));
             auto target=lookup(root);
             auto argument=[&](const Expr& arg){return arg.kind==ExprKind::PipeInput?pipe:&arg;};
-            std::shared_ptr<CallbackCall> source;
-            for (std::size_t i=0;i<call.args.size();++i) {
-                auto* value=argument(call.args[i]);
-                if (!value || value->kind!=ExprKind::Name) continue;
-                auto local=lookup(value->name);
-                if (!local.declaration || target.depth>=local.depth) continue;
-                auto entry=calls.find(local.declaration);
-                if (entry==calls.end()) continue;
-                if (!source) {
-                    source=std::make_shared<CallbackCall>();
-                    source->call=&call;
-                    source->args.reserve(call.args.size());
-                    for (const auto& item:call.args) {
-                        auto* arg=argument(item);
-                        if (!arg) return;
-                        auto name=arg->kind==ExprKind::Name?lookup(arg->name):Binding{};
-                        auto* decl=name.declaration;
-                        auto* type=decl && !name.capture && decl->annotation?&*decl->annotation:nullptr;
-                        const Expr* init=arg;
-                        if (decl && !name.capture && (decl->kind==StmtKind::Val || decl->kind==StmtKind::Var) &&
-                            decl->expressions.size()==1) init=&decl->expressions.front();
-                        source->args.push_back({arg,name.depth,init,init==arg?source_depth(*arg):name.source_depth,type});
-                    }
-                }
-                entry->second.passed.push_back({source,i,local.depth});
+            auto& source=producers[&call];
+            source.call=&call;
+            source.args.reserve(call.args.size());
+            for (const auto& item:call.args) {
+                auto* arg=argument(item);
+                if (!arg) return;
+                auto local=arg->kind==ExprKind::Name?lookup(arg->name):Binding{};
+                auto* decl=local.declaration;
+                auto* type=decl && !local.capture && decl->annotation?&*decl->annotation:nullptr;
+                const Expr* init=arg;
+                if (decl && !local.capture && (decl->kind==StmtKind::Val || decl->kind==StmtKind::Var) &&
+                    decl->expressions.size()==1) init=&decl->expressions.front();
+                source.args.push_back({arg,local.depth,init,init==arg?source_depth(*arg):local.source_depth,type});
+                if (!decl || target.depth>=local.depth) continue;
+                if (auto entry=calls.find(decl);entry!=calls.end())
+                    entry->second.passed.push_back({&source,source.args.size()-1,local.depth});
             }
         }
         void expression(const Expr& root) {
@@ -10938,7 +10944,7 @@ private:
             restore(base);
         }
     };
-    const LambdaCalls* lambda_calls_{};
+    const LambdaIndex* lambda_index_{};
     const Type* lambda_local_type(const Expr& arg) const {
         if (arg.kind==ExprKind::Cast && arg.target) return &*arg.target;
         if (arg.kind==ExprKind::Literal && arg.literal) return &arg.literal->type;
@@ -10948,7 +10954,8 @@ private:
     }
     // Only use intrinsic iteration shapes whose inputs are visible at the
     // lambda declaration. The normal for resolver checks the actual protocol.
-    std::optional<Type> lambda_item_type(const Expr& source) {
+    std::optional<Type> lambda_item_type(const Expr& input) {
+        const auto& source=hint_stage(input);
         if (const auto* type=lambda_local_type(source)) {
             if (type->is_collection() || type->is_blob()) return type->sequence_element();
             if (type->nominal=="Range" && type->type_arguments.size()==2) return type->type_arguments[0];
@@ -10969,7 +10976,7 @@ private:
         for (std::size_t i=0;i<source.args.size();++i) {
             bool named=i<source.labels.size() && !source.labels[i].empty();
             if (named?source.labels[i]=="step":i==2) continue;
-            const auto& arg=source.args[i];
+            const auto& arg=hint_argument(input,i);
             if (integer_expression_shape(arg)) continue;
             auto* t=lambda_local_type(arg);
             if (!t || !t->is_integer()) return {};
@@ -10979,7 +10986,10 @@ private:
     }
     // Build the source type, not just its element. Interface equations can
     // relate a user-defined source, cursor and item through several slots.
-    std::optional<Type> lambda_source_type(const Expr& source) {
+    using SourceHints=std::map<const Expr*,std::optional<Type>>;
+    std::optional<Type> lambda_source_type(const Expr& input,std::size_t depth,
+                                           SourceHints& hints,std::size_t nesting) {
+        const auto& source=hint_stage(input);
         if (source.kind==ExprKind::List || source.kind==ExprKind::Array) {
             if (source.args.size()>UINT32_MAX) return {};
             auto item=lambda_item_type(source);
@@ -10987,8 +10997,15 @@ private:
             return source.kind==ExprKind::List?Type::list(std::move(*item)):
                 Type::array(std::move(*item),static_cast<std::uint32_t>(source.args.size()));
         }
-        if (source.kind!=ExprKind::Call || !source.owner_specialization.empty() ||
-            bindings_.contains(source.name.substr(0,source.name.find('.')))) return {};
+        if (source.kind!=ExprKind::Call || !source.owner_specialization.empty()) return {};
+        auto nested=[&]() -> std::optional<Type> {
+            auto found=lambda_index_->producers.find(&source);
+            if (found==lambda_index_->producers.end() || nesting>=limits_.nesting) return {};
+            auto result=generic_call_hint(found->second,depth,std::nullopt,hints,nesting+1);
+            if (!result || symbolic(*result)) return {};
+            return result;
+        };
+        if (bindings_.contains(source.name.substr(0,source.name.find('.')))) return nested();
         auto name=visible_callee(source);
         auto found=signatures_.find(name);
         if (found==signatures_.end()) return {};
@@ -10998,15 +11015,15 @@ private:
             consult(name,sig,false);
             return sig.result;
         }
-        if (name!="range" || sig.type_parameters.size()!=2 || sig.result.nominal!="Range") return {};
-        auto endpoint=lambda_item_type(source);
+        if (name!="range" || sig.type_parameters.size()!=2 || sig.result.nominal!="Range") return nested();
+        auto endpoint=lambda_item_type(input);
         if (!endpoint) return {};
         // range(stop) and range(start, stop) have an implicit UInt[1] step.
         auto stride=Type::natural(1);
         for (std::size_t i=0;i<source.args.size();++i) {
             bool named=i<source.labels.size() && !source.labels[i].empty();
             if (named?source.labels[i]!="step":i!=2) continue;
-            const auto& arg=source.args[i];
+            const auto& arg=hint_argument(input,i);
             if (source.specialization.size()>1) stride=source.specialization.at(1);
             else if (integer_expression_shape(arg)) stride=Type::big_integer();
             else if (auto* t=lambda_local_type(arg);t && t->is_integer()) stride=*t;
@@ -11027,16 +11044,19 @@ private:
         const auto& payload=type->elements[tag-type->fields.begin()].elements;
         return payload.size()==1?&payload.front():nullptr;
     }
-    // Inspect the declared callback input only. Resolution of the call,
-    // including argument evaluation, effect bounds and modes, stays in place.
-    std::optional<Type> callback_hint(const CallbackSite& site) {
-        const auto& call=*site.source->call;
+    // Request either a callback parameter or the producer's result.
+    // Only signatures participate. Actual evaluation and checking of
+    // arguments, modes and effects remain at the original call sites.
+    std::optional<Type> generic_call_hint(const CallbackCall& input,std::size_t depth,
+                                  std::optional<std::size_t> position,SourceHints& hints,std::size_t nesting) {
+        const auto& call=*input.call;
+        if (input.args.size()!=call.args.size()) return {};
         auto root=call.name.substr(0,call.name.find('.'));
         if (auto local=bindings_.find(root);local!=bindings_.end()) {
             if (root!=call.name || local->second.empty() || generic_alias(root)) return {};
             const auto& target=output_.locals[local->second.back()].type;
             if (!target.is_callable() || target.parameter_count()!=call.args.size()) return {};
-            return target.elements[site.position];
+            return position?target.elements[*position]:target.callable_result();
         }
         auto name=visible_callee(call);
         auto found=signatures_.find(name);
@@ -11054,21 +11074,21 @@ private:
         auto parameter=[&](std::size_t i)->const Type& {
             return sig.parameters[positions.empty()?i:positions[i]];
         };
-        const auto& callback=parameter(site.position);
-        if (!callback.is_callable()) return {};
+        const auto& wanted=position?parameter(*position):sig.result;
+        if (position && !wanted.is_callable()) return {};
         consult(name,sig,!call.labels.empty());
-        if (!symbolic(callback)) return callback;
+        if (!symbolic(wanted)) return wanted;
         std::vector<InferenceSlot> slots(sig.type_parameters.size());
         bind_type_prefix(call,sig,slots);
         // Prefer known local types over numeric defaults. No speculative
         // expressions, specialization requests or new closure captures here.
         for (bool defaults:{false,true}) {
             for (std::size_t i=0;i<call.args.size();++i) {
-                if (i==site.position || !symbolic(parameter(i))) continue;
-                const auto& arg=site.source->args[i];
+                if (position==i || !symbolic(parameter(i))) continue;
+                const auto& arg=input.args[i];
                 const auto& pattern=parameter(i);
                 if (!defaults) {
-                    const auto* type=arg.depth>=site.depth?arg.annotation:lambda_local_type(*arg.value);
+                    const auto* type=arg.depth>=depth?arg.annotation:lambda_local_type(*arg.value);
                     if (type && !integer_literal_shape(*arg.value) && !infer_type(pattern,*type,slots)) return {};
                     continue;
                 }
@@ -11078,11 +11098,14 @@ private:
                     if (slot.kind==TypeKind::GenericParam && slot.bits<slots.size() && !slots[slot.bits])
                         slots[slot.bits]=type;
                 };
-                if (pattern.kind==TypeKind::GenericParam && pattern.bits<slots.size() &&
-                    !slots[pattern.bits] && pattern.bits<sig.constraints.size() &&
-                    !sig.constraints[pattern.bits].empty() && arg.source_depth<site.depth) {
-                    const auto& source=arg.depth>=site.depth?*arg.source:*arg.value;
-                    if (auto type=lambda_source_type(source)) fallback(pattern,*type);
+                const auto& source=arg.depth>=depth?*arg.source:*arg.value;
+                if (arg.source_depth<depth && (source.kind==ExprKind::Call || source.kind==ExprKind::Pipe ||
+                    source.kind==ExprKind::List || source.kind==ExprKind::Array)) {
+                    auto [it,inserted]=hints.try_emplace(&source);
+                    if (inserted) it->second=lambda_source_type(source,depth,hints,nesting);
+                    if (it->second && pattern.kind==TypeKind::GenericParam) fallback(pattern,*it->second);
+                    else if (it->second && source.kind!=ExprKind::List && source.kind!=ExprKind::Array &&
+                             !infer_type(pattern,*it->second,slots)) return {};
                 }
                 if (pattern.is_list() && arg.value->kind==ExprKind::List) {
                     if (auto item=lambda_item_type(*arg.value)) fallback(pattern.elements.front(),*item);
@@ -11091,14 +11114,15 @@ private:
             }
         }
         std::size_t nodes=0;
-        auto hint=substitute(callback,slots,1,nodes,call.span);
-        // An open result alone does not require interface inference. Leave
-        // the lambda body to determine that result at the ordinary call.
-        if (sig.constraints.empty() ||
-            std::none_of(hint.elements.begin(),hint.elements.end()-1,symbolic)) return hint;
+        auto hint=substitute(wanted,slots,1,nodes,call.span);
+        // A consumer needs only the callback inputs. A producer must
+        // supply its whole result type before it can guide another call.
+        if (sig.constraints.empty()) return hint;
+        bool open=position?std::any_of(hint.elements.begin(),hint.elements.end()-1,symbolic):symbolic(hint);
+        if (!open) return hint;
         infer_interface_arguments(sig,slots,call.span,name);
         nodes=0;
-        return substitute(callback,slots,1,nodes,call.span);
+        return substitute(wanted,slots,1,nodes,call.span);
     }
     void infer_lambda_inputs(Expr& lambda,const LambdaUses& uses) {
         std::map<const Stmt*,std::optional<Type>> items;
@@ -11146,9 +11170,10 @@ private:
             if (hints[i].type && !hints[i].flexible) annotation=*hints[i].type;
             if (!annotation) ++missing;
         }
+        SourceHints sources;
         for (const auto& site:uses.passed) {
             if (!missing) break;
-            auto target=callback_hint(site);
+            auto target=generic_call_hint(*site.source,site.depth,site.position,sources,0);
             if (!target || !target->is_callable() || target->parameter_count()!=hints.size()) continue;
             for (std::size_t i=0;i<hints.size();++i) {
                 auto& annotation=lambda.lambda_parameters[i].annotation;
@@ -11166,21 +11191,20 @@ private:
     std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting,bool split_tail=false) {
         std::vector<Statement> result;
         bool falls = true;
-        std::optional<LambdaCalls> calls;
-        llvm::SaveAndRestore<const LambdaCalls*> scope(lambda_calls_);
+        std::unique_ptr<LambdaIndex> index;
+        llvm::SaveAndRestore<const LambdaIndex*> scope(lambda_index_);
         for (const auto& stmt : body) {
             if (split_tail && &stmt==&body.back()) break;
             auto prior_break=loop_has_break_;
             std::unique_ptr<Stmt> inferred;
             if (needs_lambda_inputs(stmt)) {
-                if (!lambda_calls_ || !lambda_calls_->contains(&stmt)) {
-                    LambdaIndex index;
-                    index.block(body);
-                    calls=std::move(index.calls);
-                    lambda_calls_=&*calls;
+                if (!lambda_index_ || !lambda_index_->calls.contains(&stmt)) {
+                    index=std::make_unique<LambdaIndex>();
+                    index->block(body);
+                    lambda_index_=index.get();
                 }
                 inferred=std::make_unique<Stmt>(stmt);
-                infer_lambda_inputs(inferred->expressions.front(),lambda_calls_->at(&stmt));
+                infer_lambda_inputs(inferred->expressions.front(),lambda_index_->calls.at(&stmt));
             }
             auto [typed, next_falls] = statement(inferred?*inferred:stmt, nesting);
             if (!falls) loop_has_break_=prior_break;

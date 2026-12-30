@@ -70,6 +70,24 @@ run(0 "" "^$" "${CLI}" build "${src}" "${out}")
 run(0 "1 4 10\n" "^$" "${out}")
 
 file(WRITE "${src}" [=[
+from std import iter, list
+
+val even = x => x % 2 == 0
+val inc = x => x + 1
+val numbers = list.collect(iter.map(iter.filter(range(4), even), inc))
+val step = x => x + 1
+val keep = x => x % 2 == 0
+val piped = 4 |> range |> iter.filter(it, keep) |> iter.map(it, step) |> list.collect
+assert piped == numbers
+stdout.write_line(f"{numbers[0]} {numbers[1]}")?
+]=])
+foreach(mode start start-jit)
+    run(0 "1 3\n" "^$" "${CLI}" "${mode}" "${src}")
+endforeach()
+run(0 "" "^$" "${CLI}" build "${src}" "${out}")
+run(0 "1 3\n" "^$" "${out}")
+
+file(WRITE "${src}" [=[
 defer:
     ignore console.write_line("cleanup")
 ignore console.write_line("before")

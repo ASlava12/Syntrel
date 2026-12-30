@@ -3989,6 +3989,52 @@ function consume(take x: Int) -> (Int) -> Int effects []:
     rejects("E_MIR",[&]{VerifiedModule::verify({{target,narrowing}});});
 }
 
+void chained_lambda_inputs() {
+    const auto source=std::string(R"LANG(function wrap[T](item: T) -> List[T]:
+    return [item]
+function produce(inout calls: Int) -> Int:
+    calls += 1
+    return 41
+function transform[S: Iterable[C], C: Iterator[T], T, U](items: S, f: (T) -> U effects []) -> List[U]:
+    var results: List[U] = []
+    for item in items:
+        results.append(f(item))
+    return results
+function once() -> (Int, Int):
+    var calls = 0
+    var offset = 1
+    val inc = x => x + offset
+    offset = 10
+    val out = transform(wrap(produce(inout calls)), inc)
+    return (out[0], calls)
+function changed() -> List[Bool]:
+    val test = x => x > 0
+    val invert = x => not x
+    return transform(transform(wrap(1), test), invert)
+function named() -> List[Int]:
+    val inc = x => x + 1
+    return transform(f = inc, items = wrap(item = 41))
+function piped() -> List[Int]:
+    val inc = x => x + 1
+    return 41 |> wrap |> transform(it, inc)
+function later() -> List[Int]:
+    val inc = x => x + 1
+    val values = wrap(41)
+    return transform(values, inc)
+)LANG");
+    auto m=compile(source);
+    for (auto name:{"named","piped","later"})
+        check(interpret(m,name).str()=="[42]","nested generic call gives the callback input");
+    check(interpret(m,"changed").str()=="[false]","nested transform changes element type");
+    check(interpret(m,"once").str()=="(42, 1)","nested factory executes once after capture");
+    for (const auto& [code,body]:std::vector<std::pair<std::string,std::string>>{
+        {"E_TYPE","    val f = x => Shared(x).get()\n    ignore transform(wrap(42), f)\n"},
+        {"E_TYPE","    val f = x => x\n    ignore transform(wrap(42), f)\n    ignore transform(wrap(true), f)\n"},
+        {"E_INFER","    val f = x => x\n    ignore transform(wrap(f), f)\n"},
+        {"E_INFER","    val f = x => x\n    if true:\n        val wrap = (n: Int) => [true]\n        ignore transform(1 |> wrap, f)\n"},
+    }) rejects(code,[&]{compile(source+"function bad():\n"+body);});
+}
+
 void iterable_lambda_inputs() {
     const auto source=std::string(R"LANG(struct Countdown:
     number: Int[32]
@@ -4834,7 +4880,7 @@ int main() {
     try {
         header_origins();
         record_fold();
-        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
+        source(); negatives(); native_source(); tuple_source(); named_product_source(); enum_source(); result_source(); generic_functions(); interface_methods(); parameterized_interfaces(); function_contracts(); refinements(); checked_conversions(); checked_construction(); text_bytes(); characters_sequences(); arrays(); contextual_literals(); pattern_ergonomics(); sequence_coverage(); pipeline_ergonomics(); indexed_assignment(); dynamic_lists(); mean_contract(); for_loops(); iterator_protocol(); access_modes(); deferred_cleanup(); consuming_arguments(); shared_identity(); effects(); callback_fields(); callback_parameters(); callback_captures(); callable_values(); chained_lambda_inputs(); iterable_lambda_inputs(); passed_lambda_inputs(); nested_lambda_inputs(); lambda_call_inputs(); typed_lambdas(); inferred_thunks(); closures(); entrypoints(); console_source(); implicit_scripts(); formatted_text(); repl_input();
         std::cout<<"Frontend: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';
