@@ -884,6 +884,8 @@ if(UNIX AND Python3_Interpreter_FOUND)
     set_tests_properties(cli_base64 PROPERTIES TIMEOUT 120)
     add_test(NAME cli_digest COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_digest.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_blake3 COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_blake3.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_fieldgen COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_fieldgen.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_fieldgen PROPERTIES TIMEOUT 120)

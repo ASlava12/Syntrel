@@ -1,0 +1,89 @@
+module std.blake3
+
+type Word = Wrapping[UInt[32]]
+type Block = Array[Word, 16]
+type Chain = Array[Word, 8]
+const IV: Chain = Array(0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
+                        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19)
+const ORDER: Array[UInt[64], 16] = Array(2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8)
+const START: Word = 1
+const END: Word = 2
+const PARENT: Word = 4
+const ROOT: Word = 8
+
+function rotate(x: Word, n: UInt[8]) -> Word:
+    return (x >> n) | (x << (32 - n))
+
+function mix(inout v: Block, a: UInt[64], b: UInt[64], c: UInt[64], d: UInt[64], x: Word, y: Word):
+    v[a] = v[a] + v[b] + x
+    v[d] = rotate(v[d] ^ v[a], 16)
+    v[c] += v[d]
+    v[b] = rotate(v[b] ^ v[c], 12)
+    v[a] = v[a] + v[b] + y
+    v[d] = rotate(v[d] ^ v[a], 8)
+    v[c] += v[d]
+    v[b] = rotate(v[b] ^ v[c], 7)
+
+function compress(cv: Chain, block: Block, index: UInt[64], size: Word, flags: Word) -> Chain:
+    val low = (index & 0xffffffff) as Word
+    val high = ((index >> 32) & 0xffffffff) as Word
+    var v: Block = Array(cv[0], cv[1], cv[2], cv[3], cv[4], cv[5], cv[6], cv[7],
+                         IV[0], IV[1], IV[2], IV[3], low, high, size, flags)
+    var m = block
+    for step in range(0, 7):
+        mix(inout v, 0, 4, 8, 12, m[0], m[1])
+        mix(inout v, 1, 5, 9, 13, m[2], m[3])
+        mix(inout v, 2, 6, 10, 14, m[4], m[5])
+        mix(inout v, 3, 7, 11, 15, m[6], m[7])
+        mix(inout v, 0, 5, 10, 15, m[8], m[9])
+        mix(inout v, 1, 6, 11, 12, m[10], m[11])
+        mix(inout v, 2, 7, 8, 13, m[12], m[13])
+        mix(inout v, 3, 4, 9, 14, m[14], m[15])
+        if step < 6:
+            val previous = m
+            for i in range(0 as UInt[64], 16):
+                m[i] = previous[ORDER[i]]
+    var result = cv
+    for i in range(0 as UInt[64], 8):
+        result[i] = v[i] ^ v[i + 8]
+    return result
+
+# Split at the largest power of two in chunks strictly below the subtree size.
+function subtree(borrow data: Bytes, offset: UInt[64], length: UInt[64], root: Word) -> Chain:
+    if length > 1024:
+        var cut: UInt[64] = 1024
+        while cut <= (length - 1) // 2:
+            cut *= 2
+        val left = subtree(data, offset, cut, 0)
+        val right = subtree(data, offset + cut, length - cut, 0)
+        var pair = array.fill(0 as Word, 16)
+        for i in range(0 as UInt[64], 8):
+            pair[i] = left[i]
+            pair[i + 8] = right[i]
+        return compress(IV, pair, 0, 64, PARENT | root)
+
+    var cv = IV
+    var pos: UInt[64] = 0
+    var flags = START
+    while length - pos > 64:
+        var words = array.fill(0 as Word, 16)
+        for i in range(0 as UInt[64], 16):
+            words[i] = data.read_le_at::[Word](offset + pos + 4 * i).value_or(0)
+        cv = compress(cv, words, offset // 1024, 64, flags)
+        flags = 0
+        pos += 64
+    val size = length - pos
+    val zeros = array.fill(0 as UInt[8], 64).to_bytes()
+    val tail = data[offset + pos:offset + length] + zeros[:64 - size]
+    var last = array.fill(0 as Word, 16)
+    for i in range(0 as UInt[64], 16):
+        last[i] = tail.read_le_at::[Word](4 * i).value_or(0)
+    return compress(cv, last, offset // 1024, (size & 127) as Word, flags | END | root)
+
+## Return the standard unkeyed 32-byte BLAKE3 digest.
+public function hash(borrow data: Bytes) -> Bytes:
+    val words = subtree(data, 0, data.byte_length(), ROOT)
+    var result = b""
+    for i in range(0 as UInt[64], 8):
+        result = result + words[i].to_le_bytes()
+    return result
