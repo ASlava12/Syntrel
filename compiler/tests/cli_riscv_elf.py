@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as work:
     total = n * (n + 1) // 2
     squares = m * (m + 1) * (2 * m + 1) // 6
 
-    def boot(expected=None, status=0, markers=(b"SQ", b"QS"), records=(), solo=()):
+    def boot(expected=None, status=0, markers=(b"SQ", b"QS"), records=(), solo=(), slots=2):
         result = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", "1",
                                  "-icount", "shift=3", "-m", "128M", "-bios", "none", "-display",
                                  "none", "-monitor", "none", "-serial", "stdio", "-nic", "none",
@@ -47,10 +47,11 @@ with tempfile.TemporaryDirectory() as work:
             assert not result.stdout, result
             return
         summary, *rows = result.stdout.splitlines(keepends=True)
-        assert summary[:-68] in markers and summary.endswith(b"\n"), result
-        a, b, x, y = [int(value, 16) for value in summary[-68:].split()]
-        assert len(rows) == len(records), result
-        counts = [0, 0]
+        width = 34 * slots
+        assert summary[:-width] in markers and summary.endswith(b"\n"), result
+        words = [int(value, 16) for value in summary[-width:].split()]
+        assert len(words) == 2 * slots and len(rows) == len(records), result
+        counts = [0] * slots
         for pid, (row, record) in enumerate(zip(rows, records), 1):
             tag, ident, slot, kind, value, switches = row.split()
             assert tag == b"P" and int(ident, 16) == pid, row
@@ -62,10 +63,11 @@ with tempfile.TemporaryDirectory() as work:
                 assert switches >= 2, row
             counts[slot] += switches
         if records:
-            assert counts == [x, y], result
-        assert (a, b) == expected, result
+            assert counts == words[slots:], result
+        assert tuple(words[:slots]) == expected, result
         if not status and not solo:
-            assert min(x, y) >= 2, result
+            active = {r[0] for r in records} if records else range(slots)
+            assert all(words[slots + i] >= 2 for i in active), result
 
     def replace(a, b):
         first.write_bytes(a)
@@ -220,18 +222,17 @@ done:
     mv a0, s3
     sub a1, s8, s3
     call check_clean
-    la t0, free_bounds
-    ld t1, 0(t0)
-    ld t2, 8(t0)
-    bgtu t1, s3, fail
-    bltu t2, s8, fail
+    la a0, extents
+    slli t1, s0, 4
+    add a0, a0, t1
+    li a1, 16
+    call check_clean
     la t0, state
     ld t0, 8(t0)
     bnez t0, peer_live
-    la t0, program_pool
-    bne t1, t0, fail
-    la t0, program_limit
-    bne t2, t0, fail
+    la a0, extents
+    li a1, 128
+    call check_clean
 peer_live:
     la a0, task_bounds
     slli t1, s0, 4
@@ -391,13 +392,35 @@ _user:
     replace(oversize, two)
     boot(status=14)
 
-    def report_images(a, b, *images):
+    # Verify an interior physical allocation is actually reused with both
+    # neighbours still running. Also run the scrub audit on every exit.
+    interior = audit.replace("publish_image:", """publish_image:
+    li t0, 4
+    bne s6, t0, publish_checked
+    la t0, state
+    ld t0, 8(t0)
+    li t1, 5
+    bne t0, t1, fail
+    la t0, extents
+    ld t1, 8(t0)
+    bne t1, s3, fail
+    ld t1, 32(t0)
+    bgtu s8, t1, fail
+publish_checked:""")
+
+    def report_images(a, b, *images, slots=2):
         first.write_bytes(a)
         second.write_bytes(b)
         for i, image in enumerate(images):
             (out / f"queued_{i}.elf").write_bytes(image)
-        build_elf.queue_images(out, len(images), results=True)
-        build_elf.embed(out, results=True)
+        build_elf.queue_images(out, len(images), results=True, slots=slots)
+        if slots == 3:
+            subprocess.run(["llvm-mc", "-I", src, "-triple=riscv64-unknown-none-elf",
+                            "-mattr=+m,+a,+c,+zicsr,+zifencei", "-filetype=obj",
+                            "-o", "interior.o"], cwd=out, input=interior.encode(), check=True)
+            build_elf.link(out, "virt.ld", ["interior.o", *objects, "process_row.o"], "kernel.elf")
+        else:
+            build_elf.embed(out, results=True)
 
     # A full-pool image serializes the starting pair but preserves both IDs.
     report_images(full, two)
@@ -437,3 +460,21 @@ _user:
     boot((total, 6), 9, (b"SQSS",), records=[
         (0, b"E", total), (1, b"E", squares), (0, b"R", 13), (0, b"R", 14),
         (1, b"E", total), (1, b"E", 6), (0, b"E", total)], solo=(5,))
+
+    # The middle process finishes first. Its replacement runs between two
+    # surviving owners, retaining its PID and an independent timer count.
+    report_images(one, identity, two, identity, slots=3)
+    boot((total, 4, squares), slots=3, records=[
+        (0, b"E", total), (1, b"E", 2), (2, b"E", squares), (1, b"E", 4)])
+    report_images(one, crashed, two, identity, slots=3)
+    boot((total, 4, squares), 16, slots=3, records=[
+        (0, b"E", total), (1, b"F", 2), (2, b"E", squares), (1, b"E", 4)])
+    # A full 62-page owner leaves room for two more 22-page processes
+    # in the four-slot pool. PID 4 waits for the short third image to exit.
+    report_images(full, two, identity, identity, slots=4)
+    boot((total, squares, 4, 0), slots=4, records=[
+        (0, b"E", total), (1, b"E", squares), (2, b"E", 3), (2, b"E", 4)])
+    for slots in range(5, 9):
+        report_images(*([identity] * slots), slots=slots)
+        boot(tuple(range(1, slots + 1)), markers=(b"",), slots=slots,
+             records=[(i, b"E", i + 1) for i in range(slots)])

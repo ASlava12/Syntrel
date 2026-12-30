@@ -3,18 +3,21 @@ from std import frames
 from std import sv39
 
 # Return the validated ELF plan, first RW PTE and the exact physical extent.
-# A zero entry PC distinguishes invalid ELF (13), permanent exhaustion (14)
-# and temporary pressure from the other process (15).
-function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UInt[64], low: UInt[64], high: UInt[64], slot: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64]):
+# A zero entry PC distinguishes invalid ELF (13), permanent exhaustion (14),
+# temporary pressure from live processes (15), or corrupt extents (16).
+function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UInt[64], low: UInt[64], high: UInt[64], from_end: UInt[64], used: Array[UInt[64], 16]) -> (UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64], UInt[64]):
     val plan = elf64.rv64_image(header, rw, size, 0x80100000, 0x80110000, 0x80120000, 65536).value_or((0, 0, 0, 0, 0, 0, 0, 0))
     if plan[0] == 0:
         return (0, 13, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     val immutable = frames.page_count(plan[2]) + frames.page_count(plan[4])
     # Reserve one extent for the image, its stack and all three Sv39 levels.
     val pages = immutable + frames.page_count(plan[7]) + 16 + 3
-    if pages > 62:
+    val gap = frames.largest_gap(low, high, used).value_or((0, 0))
+    if gap[0] == 0:
+        return (0, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    if pages > ((high - low) >> 12):
         return (0, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0)
-    val base = frames.place(low, high, pages, slot == 1).value_or(0)
+    val base = frames.place(gap[0], gap[1], pages, from_end != 0).value_or(0)
     if base == 0:
         return (0, 15, 0, 0, 0, 0, 0, 0, 0, 0, 0)
     var page: UInt[64] = 0
@@ -24,33 +27,43 @@ function validate(header: Array[UInt[64], 22], rw: Array[UInt[64], 7], size: UIn
 
 # Return ready mask, last consumed PID, next slot and next PID (0 = stop).
 # Event 1 retires a process. Other events are load_image results.
-# Mask 4 signals inconsistent kernel state. PID 2 heads the FIFO if deferred.
-function dispatch(slot: UInt[64], ready: UInt[64], last: UInt[64], total: UInt[64], event: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64]):
+# Mask 256 signals inconsistent kernel state. PID 1 starts the FIFO.
+function dispatch(slot: UInt[64], ready: UInt[64], last: UInt[64], total: UInt[64], event: UInt[64], slots: UInt[64]) -> (UInt[64], UInt[64], UInt[64], UInt[64]):
     effects []
-    if slot > 1 or ready > 3 or total < 2 or last == 0 or last > total:
-        return (4, 0, 0, 0)
-    # Only PID 1 can retire before the deferred second image is loaded.
-    if last == 1 and (slot != 0 or ready > 1 or (event != 1 and event != 0)):
-        return (4, 0, 0, 0)
+    if slots < 2 or slots > 8 or slot >= slots or total < 2 or last > total:
+        return (256, 0, 0, 0)
+    val full = ((1 as UInt[64]) << slots) - 1
+    if ready > full:
+        return (256, 0, 0, 0)
+    if last == 0 and (slot != 0 or ready != 0 or event != 0):
+        return (256, 0, 0, 0)
+    if last == 1:
+        if ready > 1 or (event != 0 and event != 1 and event != 15):
+            return (256, 0, 0, 0)
+        if slot > 1 or (ready == 0 and slot != 0):
+            return (256, 0, 0, 0)
     val mask = (1 as UInt[64]) << slot
     var active = ready
     var cursor = last
     if event == 1:
         if (ready & mask) == 0:
-            return (4, 0, 0, 0)
+            return (256, 0, 0, 0)
         active = ready ^ mask
     else:
         if (ready & mask) != 0 or last == total:
-            return (4, 0, 0, 0)
+            return (256, 0, 0, 0)
         if event == 15 and ready != 0:
             return (ready, last, 0, 0)
         if event != 0 and event != 13 and event != 14:
-            return (4, 0, 0, 0)
+            return (256, 0, 0, 0)
         if event == 0:
             active = ready | mask
         cursor = last + 1
-    if active == 3 or cursor == total:
+    if active == full or cursor == total:
         return (active, cursor, 0, 0)
-    if (active & mask) != 0:
-        return (active, cursor, slot ^ 1, cursor + 1)
-    return (active, cursor, slot, cursor + 1)
+    var candidate = slot
+    while ((active >> candidate) & 1) != 0:
+        candidate += 1
+        if candidate == slots:
+            candidate = 0
+    return (active, cursor, candidate, cursor + 1)

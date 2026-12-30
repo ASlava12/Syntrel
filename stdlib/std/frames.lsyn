@@ -84,3 +84,40 @@ public function place(base: UInt[64], limit: UInt[64], pages: UInt[64], from_end
     if from_end:
         return Some(limit - (pages << 12))
     return Some(base)
+
+# Largest free page interval in a small unsorted table of eight [start, end)
+# pairs. Empty records are (0, 0). Ties prefer the lower address. A full
+# region returns (base, base), malformed or overlapping records return None.
+public function largest_gap(base: UInt[64], limit: UInt[64], used: Array[UInt[64], 16]) -> Option[(UInt[64], UInt[64])]:
+    effects []
+    if base >= limit or ((base | limit) & 4095) != 0:
+        return None
+    var best = base
+    var length: UInt[64] = 0
+    var cursor = base
+    var seen: UInt[64] = 0
+    while true:
+        var start = limit
+        var finish = limit
+        var next_bit: UInt[64] = 0
+        var i: UInt[64] = 0
+        while i < 16:
+            val low = used[i]
+            val high = used[i + 1]
+            val bit = (1 as UInt[64]) << i
+            if (seen & bit) == 0 and (low != 0 or high != 0):
+                if low < cursor or high > limit or low >= high or ((low | high) & 4095) != 0:
+                    return None
+                if low < start:
+                    start = low
+                    finish = high
+                    next_bit = bit
+            i += 2
+        if start - cursor > length:
+            best = cursor
+            length = start - cursor
+        if next_bit == 0:
+            break
+        seen = seen | next_bit
+        cursor = finish
+    return Some((best, best + length))

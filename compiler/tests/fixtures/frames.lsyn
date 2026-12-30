@@ -89,6 +89,7 @@ function allocation():
     assert high() == Some(true)
     assert splits() == Some(true)
     assert placement()
+    assert gaps()
 
 function splits() -> Option[Bool]:
     var pool = frames.pool(4096, 266240)?
@@ -135,4 +136,29 @@ function placement() -> Bool:
         assert frames.place(low, boundary, left + 1) == None
         assert frames.place(boundary, high, right + 1, true) == None
         left += 1
+    return true
+
+function gaps() -> Bool:
+    var used = array.fill(0 as UInt[64], 16)
+    assert frames.largest_gap(4096, 4096, used) == None
+    assert frames.largest_gap(1, 4096, used) == None
+    assert frames.largest_gap(0, 4097, used) == None
+    assert frames.largest_gap(0, 32768, used) == Some((0, 32768))
+    used[14] = 16384
+    used[15] = 24576
+    used[2] = 0
+    used[3] = 8192
+    assert frames.largest_gap(0, 32768, used) == Some((8192, 16384))
+    used[2] = 4096
+    used[3] = 16384
+    assert frames.largest_gap(0, 32768, used) == Some((24576, 32768))
+    assert frames.largest_gap(4096, 24576, used) == Some((4096, 4096))
+    assert frames.largest_gap(8192, 24576, used) == None
+    assert frames.largest_gap(4096, 20480, used) == None
+    used[3] = 24576
+    assert frames.largest_gap(4096, 24576, used) == None
+    used[3] = 4096
+    assert frames.largest_gap(4096, 24576, used) == None
+    used[3] = 8193
+    assert frames.largest_gap(4096, 24576, used) == None
     return true

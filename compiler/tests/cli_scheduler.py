@@ -23,18 +23,20 @@ with tempfile.TemporaryDirectory() as work:
         output = subprocess.check_output([sys.argv[1], "test", mode, src], timeout=40)
         assert b"64 passed, 0 failed" in output, output[-200:]
 
-# Compare the two-slot loader policy with an independent ready-set model.
+# Compare the configurable loader policy with an independent ready-set model.
 loader = Path(__file__).resolve().parents[2] / "examples/kernel/riscv64/loader.lsyn"
 cases = [loader.read_text()]
 maximum = (1 << 64) - 1
 
 
-def model(slot, mask, last, total, event):
-    invalid = (4, 0, 0, 0)
-    if slot not in (0, 1) or mask > 3 or total < 2 or not 1 <= last <= total:
+def model(slot, mask, last, total, event, slots):
+    invalid = (256, 0, 0, 0)
+    if not 2 <= slots <= 8 or slot >= slots or mask >= 2**slots or total < 2 or last > total:
         return invalid
-    running = {i for i in range(2) if mask & (1 << i)}
-    if last == 1 and (slot, mask, event) not in ((0, 1, 1), (0, 0, 0)):
+    running = {i for i in range(slots) if mask & (1 << i)}
+    if last == 0 and (slot, mask, event) != (0, 0, 0):
+        return invalid
+    if last == 1 and (slot, mask, event) not in ((0, 1, 1), (0, 0, 0), (1, 1, 0), (1, 1, 15)):
         return invalid
     pending = range(last + 1, total + 1)
     if event == 1:
@@ -52,7 +54,8 @@ def model(slot, mask, last, total, event):
             running.add(slot)
         last, pending = pending[0], pending[1:]
     ready = sum(1 << i for i in running)
-    free = [i for i in (slot, 1 - slot) if i not in running]
+    order = list(range(slot, slots)) + list(range(slot))
+    free = [i for i in order if i not in running]
     if free and pending:
         return (ready, last, free[0], pending[0])
     return (ready, last, 0, 0)
@@ -67,8 +70,17 @@ for slot in (0, 1, 2, maximum):
                   (maximum - 2, maximum), (maximum - 1, maximum), (maximum, maximum)]
         for cursor, end in bounds:
             for event in (0, 1, 13, 14, 15, maximum):
-                args = (slot, mask, cursor, end, event)
+                args = (slot, mask, cursor, end, event, 2)
                 cases.append(f"    assert dispatch{args} == {model(*args)}")
+for slots in range(1, 10):
+    cases.extend(["", "@test", f"function dispatch_{groups}():"])
+    groups += 1
+    for _ in range(32):
+        slot = rng.randrange(slots)
+        mask = rng.randrange(1 << slots)
+        event = 1 if mask & (1 << slot) else rng.choice([0, 0, 13, 14, 15])
+        args = (slot, mask, 10, 20, event, slots)
+        cases.append(f"    assert dispatch{args} == {model(*args)}")
 with tempfile.TemporaryDirectory() as work:
     src = Path(work) / "dispatch.lsyn"
     src.write_text("\n".join(cases) + "\n")

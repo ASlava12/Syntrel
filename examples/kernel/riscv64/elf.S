@@ -1,9 +1,8 @@
-# Two separately linked, static user programs supplied by the build directory.
+# Static user programs supplied by the build directory.
 .set ELF_TASKS, 1
 .equ CODE_VA, 0x80100000
 .equ DATA_VA, 0x80110000
 .equ RW_VA, 0x80120000
-.include "tasks.S"
 
 .section .rodata,"a"
 .balign 8
@@ -15,81 +14,62 @@ second_image:
     .incbin "second.elf"
 second_end:
 .include "queue.inc"
+.if SLOT_COUNT < 2 || SLOT_COUNT > 8
+.error "invalid process slot count"
+.endif
+.include "tasks.S"
 
 .section .bss
 .balign 16
 # One 64-byte record per slot: pc, RX/R/RW physical bounds and first RW PTE.
 programs:
-    .zero 128
-free_bounds:
-    .zero 16                    # free [low, high), page aligned
+    .zero SLOT_COUNT * 64
+extents:
+    .zero 8 * 16                # [start, end) by slot, empty pairs are zero
 last_pid:
     .zero 8
 active_processes:
-    .zero 32                    # PID and timer switches for each slot
+    .zero SLOT_COUNT * 16       # PID and timer switches for each slot
 process_records:
     .zero 32 * IMAGE_COUNT      # outcome, slot, value, switches by PID - 1
 
 .section .program_pool,"aw",@nobits
 .balign 4096
 program_pool:
-    .zero 62 * 4096
+    .zero (62 + (SLOT_COUNT - 2) * 22) * 4096
 program_limit:
 
 .section .text.start,"ax"
 .option push
 .option norelax
 load_programs:
-    addi sp, sp, -384
-    sd ra, 376(sp)
-    la t0, free_bounds
-    la t1, program_pool
-    sd t1, 0(t0)
-    la t1, program_limit
-    sd t1, 8(t0)
-    la s2, programs
-    li s0, 0
-    la s4, first_image
-    la s5, first_end
-    call load_image
-    bnez a0, boot_rejected
-    addi s2, s2, 64
-    li s0, 1
-    la s4, second_image
-    la s5, second_end
-    call load_image
-    li t0, 15
-    beq a0, t0, defer_second
-    bnez a0, boot_rejected
-    la t0, active_processes
-    li t1, 2
-    sd t1, 16(t0)
-    j first_ready
-defer_second:
-    li t1, 1
-first_ready:
-    la t0, last_pid
-    sd t1, 0(t0)
-    fence.i
-    la t0, active_processes
-    li t1, 1
-    sd t1, 0(t0)
-    ld ra, 376(sp)
-    addi sp, sp, 384
-    ret
+    li s6, 1
+    li s10, 0
+    j dispatch_next
 
 load_image:
-    sd ra, 368(sp)
+    sd ra, 496(sp)
     sub t0, s5, s4
     li t1, 176
     bltu t0, t1, rejected_image
     sd t0, 232(sp)
-    la t2, free_bounds
-    ld t3, 0(t2)
-    ld t4, 8(t2)
+    la t3, program_pool
+    la t4, program_limit
     sd t3, 240(sp)
     sd t4, 248(sp)
-    sd s0, 256(sp)
+    li t3, SLOT_COUNT - 1
+    sub t3, t3, s0
+    seqz t3, t3                 # keep the final slot against the high edge
+    sd t3, 256(sp)
+    la t2, extents
+    addi t3, sp, 264
+    addi t4, t2, 128
+copy_extents:
+    ld t5, 0(t2)
+    sd t5, 0(t3)
+    addi t2, t2, 8
+    addi t3, t3, 8
+    bltu t2, t4, copy_extents
     # Copy only complete headers. A missing third segment has a zero record.
     .irp offset,176,184,192,200,208,216,224
     sd zero, \offset(sp)
@@ -109,19 +89,19 @@ copy_header:
     addi t0, t0, 8
     bltu t0, t1, copy_header
     mv a0, sp
-    li a1, 264
-    addi a2, sp, 264
+    li a1, 392
+    addi a2, sp, 392
     li a3, 88
     li a4, 65536
     li a5, 16
-    addi a6, sp, 352
+    addi a6, sp, 480
     la a7, stack_bottom
     call syntrel_entry_stack_as_validate
     bnez a0, invalid_image
-    ld t0, 264(sp)
+    ld t0, 392(sp)
     beqz t0, plan_rejected
-    ld s3, 336(sp)
-    ld s8, 344(sp)
+    ld s3, 464(sp)
+    ld s8, 472(sp)
     ld t1, 240(sp)
     ld t2, 248(sp)
     or t3, s3, s8
@@ -131,11 +111,17 @@ copy_header:
     bltu s3, t1, allocation_failed
     bgtu s8, t2, allocation_failed
     bgeu s3, s8, allocation_failed
-    beqz s0, check_low
-    bne s8, t2, allocation_failed
-    j copy_image
-check_low:
-    bne s3, t1, allocation_failed
+    # Recheck the selected range against live owners before copying.
+    la t1, extents
+    addi t2, t1, SLOT_COUNT * 16
+check_owner:
+    ld t3, 0(t1)
+    ld t4, 8(t1)
+    bgeu s3, t4, next_owner
+    bltu t3, s8, allocation_failed
+next_owner:
+    addi t1, t1, 16
+    bltu t1, t2, check_owner
 copy_image:
     # s9 is the exclusive segment limit, s8 includes stack and page tables.
     li t1, 19 * 4096
@@ -144,28 +130,28 @@ copy_image:
     sd t0, 0(s2)
     sd s3, 8(s2)
     mv a0, s3
-    ld a1, 272(sp)
-    ld a2, 280(sp)
+    ld a1, 400(sp)
+    ld a2, 408(sp)
     mv a3, a2
     call copy_segment
     sd a0, 16(s2)
     sd a0, 24(s2)
-    ld a1, 288(sp)
-    ld a2, 296(sp)
+    ld a1, 416(sp)
+    ld a2, 424(sp)
     mv a3, a2
     call copy_segment
     sd a0, 32(s2)
     sd zero, 40(s2)
     sd zero, 48(s2)
     sd zero, 56(s2)
-    ld a3, 320(sp)
+    ld a3, 448(sp)
     beqz a3, loaded
-    ld t0, 328(sp)
+    ld t0, 456(sp)
     beqz t0, invalid_image
     sd t0, 56(s2)
     sd a0, 40(s2)
-    ld a1, 304(sp)
-    ld a2, 312(sp)
+    ld a1, 432(sp)
+    ld a2, 440(sp)
     call copy_segment
     sd a0, 48(s2)
 loaded:
@@ -179,24 +165,22 @@ loaded:
     li t1, 65536
     add t1, t1, s9
     sd t1, 8(t0)
-    la t0, free_bounds
-    bnez s0, commit_high
-    sd s8, 0(t0)
-    j committed
-commit_high:
-    sd s3, 8(t0)
-committed:
+    la t0, extents
+    slli t1, s0, 4
+    add t0, t0, t1
+    sd s3, 0(t0)
+    sd s8, 8(t0)
     li a0, 0
-    ld ra, 368(sp)
+    ld ra, 496(sp)
     ret
 
 plan_rejected:
-    ld a0, 272(sp)
-    ld ra, 368(sp)
+    ld a0, 400(sp)
+    ld ra, 496(sp)
     ret
 rejected_image:
     li a0, 13
-    ld ra, 368(sp)
+    ld ra, 496(sp)
     ret
 boot_rejected:
     li t0, 14
@@ -240,8 +224,8 @@ invalid_image:
 .section .text.start,"ax"
 .option push
 .option norelax
-# All entries are from a U trap with interrupts masked. The peer lives in
-# its own saved frame. Use the bootstrap stack for loading and leave that frame alone.
+# U traps arrive with interrupts masked. Load on the bootstrap stack and
+# leave the saved frames of all remaining processes alone.
 retire_program:
     la sp, stack_top
     la s7, active_processes
@@ -275,13 +259,16 @@ retire_program:
     la s2, programs
     slli t0, s0, 6
     add s2, s2, t0
-    # Reclaim only this image. Publish the free boundary after zeroing.
-    la t0, free_bounds
-    la s3, program_pool
-    ld s8, 0(t0)
-    beqz s0, check_extent
-    ld s3, 8(t0)
-    la s8, program_limit
+    # Reclaim only the retiring slot, including an interior allocation.
+    la t0, extents
+    slli t1, s0, 4
+    add t0, t0, t1
+    ld s3, 0(t0)
+    ld s8, 8(t0)
+    la t1, program_pool
+    bltu s3, t1, allocation_failed
+    la t1, program_limit
+    bgtu s8, t1, allocation_failed
 check_extent:
     ld t1, 8(s2)
     bne t1, s3, allocation_failed
@@ -310,13 +297,11 @@ check_end:
     mv a0, s2
     li a1, 64
     call scrub
-    la t0, free_bounds
-    bnez s0, release_high
-    sd s3, 0(t0)
-    j released
-release_high:
-    sd s8, 8(t0)
-released:
+    la t0, extents
+    slli t1, s0, 4
+    add t0, t0, t1
+    sd zero, 0(t0)
+    sd zero, 8(t0)
     la a0, trap_stack_top
     addi a0, a0, -FRAME_BYTES
     li a1, FRAME_BYTES
@@ -333,20 +318,25 @@ dispatch_next:
     la s2, programs
     slli t0, s0, 6
     add s2, s2, t0
-    addi t0, s6, -2
-    li t1, IMAGE_COUNT - 1
+    addi t0, s6, -1
+    li t1, IMAGE_COUNT
     bgeu t0, t1, timer_failed
     slli t0, t0, 4
     la t1, queue_entries
     add t0, t0, t1
     ld s4, 0(t0)
     ld s5, 8(t0)
-    addi sp, sp, -384
+    addi sp, sp, -512
     call load_image
-    addi sp, sp, 384
+    addi sp, sp, 512
     beqz a0, publish_image
+    li t0, 16
+    beq a0, t0, allocation_failed
+    li t0, 15
+    beq a0, t0, handle_load_status
     li t0, 2
-    beq s6, t0, boot_rejected
+    bleu s6, t0, boot_rejected
+handle_load_status:
     call dispatch_event
     li t0, 15
     beq a0, t0, dispatch_next
@@ -390,26 +380,28 @@ dispatch_event:
     li t1, IMAGE_COUNT
     sd t1, 24(sp)
     sd a0, 32(sp)
+    li t1, SLOT_COUNT
+    sd t1, 40(sp)
     mv a0, sp
-    li a1, 40
-    addi a2, sp, 40
+    li a1, 48
+    addi a2, sp, 48
     li a3, 32
     li a4, 4096
     li a5, 16
-    addi a6, sp, 72
+    addi a6, sp, 80
     la a7, stack_bottom
     call syntrel_entry_stack_as_dispatch
     bnez a0, error
     ld a0, 32(sp)
-    ld t0, 40(sp)
-    ld t1, 48(sp)
-    ld s10, 56(sp)
-    ld s6, 64(sp)
+    ld t0, 48(sp)
+    ld t1, 56(sp)
+    ld s10, 64(sp)
+    ld s6, 72(sp)
     ld ra, 88(sp)
     addi sp, sp, 96
-    li t2, 3
+    li t2, (1 << SLOT_COUNT) - 1
     bgtu t0, t2, timer_failed
-    li t2, 1
+    li t2, SLOT_COUNT - 1
     bgtu s10, t2, timer_failed
     la t2, state
     sd t0, 8(t2)
@@ -421,6 +413,8 @@ slot_idle:
     la t0, state
     ld t1, 8(t0)
     beqz t1, all_done
+    ld t2, 16(t0)
+    beqz t2, start_ready
     j select_after_exit
 
 # a0 is a trusted slot base, a1 a nonzero multiple of eight.

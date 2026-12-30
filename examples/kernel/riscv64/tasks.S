@@ -1,4 +1,7 @@
 # Alternative bootstrap sharing the fault vector, trap stack and mret with start.S.
+.ifndef ELF_TASKS
+.equ SLOT_COUNT, 2
+.endif
 .set MULTITASK, 1
 .include "start.S"
 
@@ -39,19 +42,26 @@ tables_end:
 .section .bss
 .balign 16
 roots:
-    .zero 16
+    .zero SLOT_COUNT * 8
 .balign 16
 task_bounds:
-    .zero 32
+    .zero SLOT_COUNT * 16
 contexts:
-    .zero 2 * FRAME_BYTES
+    .zero SLOT_COUNT * FRAME_BYTES
 contexts_end:
 state:
     .zero 24                    # current, ready mask, absolute deadline
 results:
-    .zero 16
+    .zero SLOT_COUNT * 8
 preemptions:
-    .zero 16
+    .zero SLOT_COUNT * 8
+    .ifdef ELF_TASKS
+    .if SLOT_COUNT < 8
+    .zero (8 - SLOT_COUNT) * 16
+    .endif
+summary_slots:
+    .zero 8
+    .endif
 failed_slots:
     .zero 8
 
@@ -60,7 +70,7 @@ failed_slots:
 .option norelax
 tasks_start:
     .ifdef ELF_TASKS
-    call load_programs
+    j load_programs
     .else
     # Run the allocator on the bootstrap stack before enabling interrupts.
     addi sp, sp, -32
@@ -111,17 +121,12 @@ clear_tables:
     sd zero, 0(t0)
     addi t0, t0, 8
     bltu t0, t1, clear_tables
-    .endif
     li s0, 0
     call build_root
-    .ifdef ELF_TASKS
-    la t0, active_processes
-    ld t0, 16(t0)
-    beqz t0, roots_ready
-    .endif
     li s0, 1
     call build_root
     j roots_ready
+    .endif
 
 # Build one slot on the bootstrap stack, leaving the other root intact.
 build_root:
@@ -216,24 +221,17 @@ map_stack:
     ld ra, 88(sp)
     addi sp, sp, 96
     ret
+    .ifndef ELF_TASKS
 roots_ready:
-
     li s0, 0
     call init_context
-    .ifdef ELF_TASKS
-    la t0, active_processes
-    ld t0, 16(t0)
-    beqz t0, start_ready
-    .endif
     li s0, 1
     call init_context
-start_ready:
     la t0, state
-    li t1, 1
-    beqz s0, boot_mask_ready
     li t1, 3
-boot_mask_ready:
     sd t1, 8(t0)
+    .endif
+start_ready:
     la a7, stack_bottom
     call choose_task
     li t0, 128
@@ -242,7 +240,7 @@ boot_mask_ready:
 
 # Return the address of a trusted slot in t0. Never use user x8 as an index.
 context_address:
-    li t0, 1
+    li t0, SLOT_COUNT - 1
     bgtu s0, t0, timer_failed
     li t0, FRAME_BYTES
     mul t0, t0, s0
@@ -623,14 +621,25 @@ all_done:
     addi sp, sp, -32
     la s1, trap_stack_bottom
     la a0, results
-    li a1, 32                    # two sums and two preemption counters
+    .ifdef ELF_TASKS
+    la t0, summary_slots
+    li t1, SLOT_COUNT
+    sd t1, 0(t0)
+    li a1, 136
+    .else
+    li a1, 32
+    .endif
     mv a2, sp
     li a3, 1
     li a4, 1048576
     li a5, 16
     addi a6, sp, 24
     mv a7, s1
+    .ifdef ELF_TASKS
+    call syntrel_entry_stack_as_report_slots
+    .else
     call syntrel_entry_stack_as_report
+    .endif
     li t0, 40
     beq a0, t0, stack_failed
     bnez a0, report_failed
@@ -643,9 +652,13 @@ all_done:
     ld t1, 0(t1)
     li t0, 0x5555
     beqz t1, finish
+    .if SLOT_COUNT > 2
+    li t0, 0x103333             # aggregate failure, see per-PID results
+    .else
     slli t1, t1, 16
     li t0, 0x83333              # exit status = 8 + fault mask
     add t0, t0, t1
+    .endif
     j finish
 
 # First call only arms the timer. Subsequent calls run under the trap vector.
@@ -671,7 +684,7 @@ choose_task:
     sd t2, 16(t0)
     ld t2, 0(t0)
 check_switch:
-    li t3, 1
+    li t3, SLOT_COUNT - 1
     bgtu t1, t3, timer_failed
     bgtu t2, t3, timer_failed
     ld t3, 8(t0)

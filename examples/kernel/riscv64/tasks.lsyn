@@ -97,3 +97,18 @@ function process_row(pid: UInt[64], outcome: UInt[64], slot: UInt[64], value: UI
     if not riscv_virt.put_hex(switches):
         return false
     return riscv_virt.put_byte(10)
+
+# ELF summary: one result per slot, followed by one switch count per slot.
+function report_slots(words: Array[UInt[64], 16], slots: UInt[64]) -> Bool:
+    effects [io]
+    riscv_virt.stop_timer()
+    if slots < 2 or slots > 8:
+        return false
+    var i: UInt[64] = 0
+    while i < slots * 2:
+        if i != 0 and not riscv_virt.put_byte(32):
+            return false
+        if not riscv_virt.put_hex(words[i]):
+            return false
+        i += 1
+    return riscv_virt.put_byte(10)
