@@ -79,6 +79,8 @@ with tempfile.TemporaryDirectory() as work:
                        ("действующую версию", "std.collections.Index.floor"),
                        ("next scheduled event", "std.collections.Index.ceiling"),
                        ("ordered index range", "std.collections.Index.range"),
+                       ("кольцевая очередь", "std.ring.queue"),
+                       ("bounded fifo", "std.ring.queue"),
                        ("бинарный поиск", "std.list.binary_search"),
                        ("resolve relative link", "std.uri.resolve")]:
         result = run("find", "--tsv", term).stdout

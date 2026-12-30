@@ -792,6 +792,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_array_lengths COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_array_lengths.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_array_lengths PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_ring COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_ring.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_ring PROPERTIES TIMEOUT 120)
     add_test(NAME cli_frames COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_frames.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_frames PROPERTIES TIMEOUT 150)

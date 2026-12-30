@@ -1149,3 +1149,20 @@ peer_read:
         invalid = subprocess.run([*command, "--stdin", *args], capture_output=True)
         assert invalid.returncode == 2 and b"--stdin" in invalid.stderr, invalid
         assert (kernel.read_bytes(), (out / "queue.inc").read_bytes()) == saved
+
+    # The reader is queued. A full ring must leave the fourth byte for
+    # the wraparound refill, even if an extra poll is explicitly requested.
+    buffered = out / "buffered.lsyn"
+    burst = (src / "buffered_input.lsyn").read_text()
+    pop = "        match buffer.pop():"
+    assert burst.count(pop) == 1
+    buffered.write_text(burst.replace(pop, """        if buffer.full() and riscv_virt.user_fill(inout buffer) != 0:
+            return 0
+        match buffer.pop():"""))
+    subprocess.run([sys.argv[1], "emit-object", buffered, "program", out / "burst.o",
+                    "riscv64-virt", "--stack-guard", "--export", "program"], check=True)
+    fifo = variant("burst", start, "burst.o")
+    smp_images(2, fifo, fifo, fifo, reader=3)
+    for payload in (b"", b"\x00", b"ABCD", b"\xff\x00\x80\x01", b"123456"):
+        expected = (len(payload[:4]) << 32) | int.from_bytes(payload[:4], "big")
+        smp_boot(2, [(0, b"E", 0), (1, b"E", 0), (None, b"E", expected)], serial=payload)

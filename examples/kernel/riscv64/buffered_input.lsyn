@@ -1,0 +1,25 @@
+from std import ring, riscv_virt
+
+# Collect up to four bytes using only three slots. Keep the byte count
+# above the payload so a leading NUL is distinguishable from no input.
+function program() -> UInt[64]:
+    effects [io]
+    var buffer = ring.queue(array.fill(0 as UInt[8], 3))
+    if riscv_virt.user_fill(inout buffer) == 0:
+        return 0
+    var polls: UInt[16] = 65535
+    var count: UInt[64] = 0
+    var result: UInt[64] = 0
+    while buffer.length() > 0:
+        # Fill three slots, then refill only the slot freed by the first pop.
+        if count < 2:
+            while polls > 0 and not buffer.full():
+                ignore riscv_virt.user_fill(inout buffer)
+                polls -= 1
+        match buffer.pop():
+            case Some(value):
+                result = (result << 8) | (value as UInt[64])
+                count += 1
+            case None:
+                break
+    return (count << 32) | result

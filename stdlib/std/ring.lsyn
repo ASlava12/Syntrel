@@ -1,0 +1,52 @@
+module std.ring
+
+## Fixed-capacity FIFO with inline array storage. Only queued items are readable.
+public struct Queue[T, Storage]:
+    module var slots: Storage
+    module var head: UInt[64]
+    module var count: UInt[64]
+
+## Create an empty FIFO. The array sets its element type and capacity.
+public function queue[T, comptime N](storage: Array[T, N]) -> Queue[T, Array[T, N]]:
+    return Queue::[T, Array[T, N]](storage, 0, 0)
+
+extend[T, Storage] Queue[T, Storage]:
+    function length(borrow self: Self) -> UInt[64]:
+        return self.count
+
+    function capacity(borrow self: Self) -> UInt[64]:
+        return self.slots.length()
+
+    function full(borrow self: Self) -> Bool:
+        return self.count == self.capacity()
+
+    ## Return false when full without overwriting unread items.
+    function push(inout self: Self, value: T) -> Bool:
+        if self.full():
+            return false
+        val room = self.capacity() - self.head
+        var tail = self.head
+        if self.count >= room:
+            tail = self.count - room
+        else:
+            tail += self.count
+        self.slots[tail] = value
+        self.count += 1
+        return true
+
+    ## Peek at the oldest item without removing it.
+    function front(borrow self: Self) -> Option[T]:
+        if self.count == 0:
+            return None
+        return Some(self.slots[self.head])
+
+    ## Remove the oldest item. Its slot is reused on a later push.
+    function pop(inout self: Self) -> Option[T]:
+        if self.count == 0:
+            return None
+        val value = self.slots[self.head]
+        self.count -= 1
+        self.head += 1
+        if self.head == self.capacity():
+            self.head = 0
+        return Some(value)

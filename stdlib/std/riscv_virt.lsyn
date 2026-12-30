@@ -1,4 +1,5 @@
 module std.riscv_virt
+from std import ring
 
 # Private access to the UART registers on QEMU virt.
 function line_status() -> UInt[8]:
@@ -119,3 +120,15 @@ public function signal_hart(hart: UInt[64]) -> Bool:
 public function clear_ipi() -> Unit:
     effects [io]
     return clear_msip()
+
+# U-mode. Stop before issuing a read when the queue has no room.
+public function user_fill[Storage](inout buffer: ring.Queue[UInt[8], Storage]) -> UInt[64]:
+    effects [io, mutate]
+    val before = buffer.length()
+    while not buffer.full():
+        match user_try_read_byte():
+            case Some(value):
+                ignore buffer.push(value)
+            case None:
+                break
+    return buffer.length() - before

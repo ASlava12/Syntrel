@@ -1,0 +1,15 @@
+# std.ring.queue
+# кольцевая очередь кольцевой буфер фиксированной ёмкости без кучи ring buffer bounded fifo fixed capacity queue
+
+from std.ring import queue
+
+var events = queue(array.fill(0 as UInt[8], 2))
+assert events.push(10)
+assert events.push(20)
+assert not events.push(30)
+assert events.pop() == Some(10)
+assert events.push(30)
+assert events.front() == Some(20)
+assert events.pop() == Some(20)
+assert events.pop() == Some(30)
+assert events.pop() == None
