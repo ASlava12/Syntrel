@@ -2560,6 +2560,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel emit-process [-O0|-O2] [--elide-proven] [limits] <file> <output> [target]\n"
              <<"  syntrel targets                    List packed object targets and LLVM triples\n"
              <<"  syntrel emit-entry <file> <output> [target] [--export label] [--stack-guard] [--report]\n"
+             <<"  syntrel step-bound [file|directory] [function]    Bound MIR steps and call depth\n"
              <<"  syntrel step-graph <file> <function>    Show MIR step costs and direct calls\n"
              <<"  syntrel emit-ir <file> <function>\n"
              <<"  syntrel emit-object <file> <function> <output> [target] [--export label] [--stack-guard] [--report]\n";
@@ -2713,7 +2714,7 @@ int main(int argc,char** argv) {
             }
             return run_repl(jit,root.value_or("."),execution);
         }
-        const bool optional_entry=driver=="check" || driver=="start" || driver=="start-jit";
+        const bool optional_entry=driver=="step-bound" || driver=="check" || driver=="start" || driver=="start-jit";
         const bool optional_input=optional_entry || driver=="test";
         if (argc<3 && !optional_input) { usage(); return 2; }
         std::string_view command=driver;
@@ -2934,13 +2935,13 @@ int main(int argc,char** argv) {
             || (command=="component-session" && argc<6)
             || (command=="check" && argc>3)
             || (command=="prove" && argc!=4)
-            || (command=="effects" && argc>4)
+            || ((command=="effects" || command=="step-bound") && argc>4)
             || ((command=="run" || command=="jit") && argc<4)
             || ((command=="emit-ir" || command=="step-graph") && argc!=4)
             || (command=="emit-object" && (argc<5 || argc>6))
             || ((emit_process || command=="emit-entry") && (argc<4 || argc>5))
             || (command=="build" && argc!=4)
-            || (!emit_process && !component && command!="check" && command!="prove" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="step-graph" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
+            || (!emit_process && !component && command!="check" && command!="prove" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="step-graph" && command!="step-bound" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
             usage(); return 2;
         }
         path=optional_entry || command=="build"
@@ -2998,6 +2999,12 @@ int main(int argc,char** argv) {
             auto status=entry_status(f.result,entry_projection(value));
             process_deadline.stop();
             return status;
+        }
+        if (command=="step-bound") {
+            const auto name=argc==4?project.name_for_command(argv[3]):module.entrypoint().name;
+            const auto bound=step_bound(module,name);
+            std::cout<<"steps\t"<<bound.steps<<"\ncall_depth\t"<<bound.call_depth<<'\n';
+            return 0;
         }
         const bool entry=emit_process || command=="emit-entry";
         auto name=entry?module.entrypoint().name:project.name_for_command(argv[3]);

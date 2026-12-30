@@ -57,6 +57,12 @@ struct NativeObject {
     std::uint64_t stack_frame_bytes{};
     std::size_t removed_indices{};
 };
+// Conservative per-invocation limits. Throws E_STEP_BOUND if unknown.
+struct StepBound {
+    std::uint64_t steps;
+    std::size_t call_depth;
+};
+StepBound step_bound(const VerifiedModule& module, std::string_view entry);
 // Per-block MIR charges and direct call edges before LLVM optimization.
 std::string step_graph(const VerifiedModule& module, std::string_view entry);
 NativeIR emit_llvm_ir(const VerifiedModule& module, std::string_view entry, NativeOptions options = {});

@@ -5123,6 +5123,118 @@ detail::PreparedNative detail::prepare_process(const VerifiedModule& input,const
     return prepare(native_graph(input,root),root,options,true,metadata);
 }
 
+StepBound step_bound(const VerifiedModule& module,std::string_view entry) {
+    // A function depends on its entry segment and every globally bounded
+    // loop segment. Blocks depend on direct callees and uncut successors.
+    // Only edges into globally bounded headers can be cut.
+    struct Dependency {
+        std::size_t target;
+        std::uint64_t times;
+        const Span* site;
+    };
+    struct Node {
+        const Function* function{};
+        const Block* block{}; // null for function roots
+        std::vector<Dependency> dependencies;
+        std::optional<std::uint64_t> per_entry;
+        StepBound cost{0,1};
+        enum { Unseen,Active,Done } state=Unseen;
+    };
+    const auto code=native_graph(module,module.function(entry));
+    std::unordered_map<std::string_view,std::size_t> ids;
+    std::vector<Node> nodes(code.discovered.size());
+    for (auto* f:code.discovered) ids.emplace(f->name,ids.size());
+    // Function references alone do not invoke their targets.
+    std::vector<std::size_t> pending{0};
+    std::vector<RelatedSpan> issues;
+    for (std::size_t q=0;q<pending.size();++q) {
+        const auto id=pending[q];
+        if (nodes[id].function) continue;
+        const auto& f=*code.discovered[id];
+        const auto& reached=code.blocks.at(f.name);
+        const auto visits=detail::loop_visits(f);
+        const auto base=nodes.size();
+        nodes.resize(base+f.blocks.size());
+        auto& root=nodes[id];
+        root.function=&f;
+        root.dependencies.push_back({base,1,&f.span});
+        for (std::size_t i=0;i<f.blocks.size();++i) if (reached[i]) {
+            const auto& block=f.blocks[i];
+            auto& node=nodes[base+i];
+            node.function=&f;
+            node.block=&block;
+            if (auto it=visits.total.find(i);it!=visits.total.end())
+                root.dependencies.push_back({base+i,it->second,&block.exit.span});
+            if (auto it=visits.per_entry.find(i);it!=visits.per_entry.end()) node.per_entry=it->second;
+            for (const auto& inst:block.instructions) {
+                if (inst.op==Op::CallIndirect || inst.op==Op::TaskGroup || !inst.task_callees.empty())
+                    issues.push_back({"step-bound requires direct synchronous calls in "+f.name,inst.span});
+                if (inst.op!=Op::Call) continue;
+                const auto callee=ids.at(inst.callee);
+                node.dependencies.push_back({callee,1,&inst.span});
+                if (!nodes[callee].function) pending.push_back(callee);
+            }
+            for (const auto& edge:block.exit.edges) if (!visits.total.contains(edge.target))
+                node.dependencies.push_back({base+edge.target,1,&block.exit.span});
+        }
+    }
+
+    // Iterative postorder keeps deep call chains off the host stack. A
+    // residual cycle has no proven total, even if a local bound exists.
+    std::vector<std::pair<std::size_t,std::size_t>> stack{{0,0}};
+    nodes[0].state=Node::Active;
+    while (!stack.empty()) {
+        auto& [id,next]=stack.back();
+        auto& node=nodes[id];
+        if (next<node.dependencies.size()) {
+            const auto& edge=node.dependencies[next++];
+            auto& target=nodes[edge.target];
+            if (target.state==Node::Unseen) {
+                target.state=Node::Active;
+                stack.emplace_back(edge.target,0);
+            } else if (target.state==Node::Active) {
+                const auto& name=target.function->name;
+                if (!target.block) issues.push_back({"recursive call to "+name,*edge.site});
+                else {
+                    auto reason=target.per_entry?
+                        "unknown number of loop entries ("+std::to_string(*target.per_entry)+" visits per entry)":
+                        std::string("unknown loop visit bound");
+                    issues.push_back({reason+" in "+name,target.block->exit.span});
+                }
+            }
+            continue;
+        }
+        if (issues.empty()) {
+            // Reserve UINT64_MAX, the runtime sentinel for unlimited steps.
+            auto add=[&](std::uint64_t steps,std::uint64_t times,const Span& span) {
+                if (times && steps>(UINT64_MAX-1-node.cost.steps)/times)
+                    throw Diagnostic("E_STEP_BOUND","step bound exceeds the largest finite budget in "+
+                                     node.function->name,span);
+                node.cost.steps+=times*steps;
+            };
+            std::uint64_t suffix=0;
+            for (const auto& edge:node.dependencies) {
+                const auto& target=nodes[edge.target];
+                if (node.block && target.block) suffix=std::max(suffix,target.cost.steps);
+                else add(target.cost.steps,edge.times,*edge.site);
+                node.cost.call_depth=std::max(node.cost.call_depth,target.cost.call_depth+(!target.block));
+            }
+            if (node.block) {
+                add(node.block->instructions.size()+1,1,node.block->exit.span);
+                add(suffix,1,node.block->exit.span);
+            }
+        }
+        node.state=Node::Done;
+        stack.pop_back();
+    }
+    if (!issues.empty()) {
+        auto first=std::move(issues.front());
+        issues.erase(issues.begin());
+        throw Diagnostic("E_STEP_BOUND",std::move(first.label),std::move(first.span),std::move(issues));
+    }
+    return nodes.front().cost;
+}
+
 std::string step_graph(const VerifiedModule& module,std::string_view entry) {
     const auto code=native_graph(module,module.function(entry));
     std::unordered_map<std::string_view,std::size_t> ids;

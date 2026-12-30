@@ -42,9 +42,30 @@ function recurse(x: Int) -> Int:
     def graph(name):
         return read_graph(subprocess.check_output([cli, "step-graph", path, name], text=True, timeout=10))
 
+    def automatic(name, functions):
+        totals, depths = costs(functions, {})
+        output = subprocess.check_output([cli, "step-bound", path, name], text=True, timeout=10)
+        assert output == f"steps\t{totals[0]}\ncall_depth\t{depths[0]}\n", output
+        return totals[0]
+
+    def unsupported(name, *messages, source=path):
+        p = subprocess.run([cli, "step-bound", source, name], capture_output=True, timeout=10)
+        assert p.returncode and not p.stdout and b"error[E_STEP_BOUND]" in p.stderr, p
+        for message in messages:
+            assert message in p.stderr, p
+
+    unsupported("loop", b"unknown loop visit bound", b"while i < x")
+    unsupported("recurse", b"recursive call to recurse")
+    unsupported("wrapper", b"direct synchronous calls", b"return fn(x)")
+    unsupported("trial", b"direct synchronous calls",
+                source=Path(__file__).parent / "fixtures/task_scalar_join.lsyn")
+    unsupported("validate", b"unknown number of loop entries", b"6 visits per entry",
+                b"while i < end", b"while depth < N", b"std::frames::plan_runs",
+                source=Path(__file__).resolve().parents[2] / "examples/kernel/riscv64/loader.lsyn")
+
     totals, depths = costs(graph("branch"), {})
-    bound = totals[0]
-    assert depths[0] == 2, depths
+    bound = automatic("branch", graph("branch"))
+    assert bound == 9 and depths[0] == 2, depths
     for mode in ("run", "jit"):
         for n in (bound, bound - 1):
             p = subprocess.run([cli, mode, "--steps", str(n), path, "branch", "0"],
@@ -236,7 +257,7 @@ function sequential() -> Int:
     ]:
         functions = graph(name)
         assert sorted(functions[0][2].values()) == expected, functions
-        bound = costs(functions, {})[0][0]
+        bound = automatic(name, functions)
         if name == "crossing":  # Checked overflow terminates before the last guard.
             continue
         for args in (["true"], ["false"]) if name in ("split", "uneven") else ([],):
@@ -269,6 +290,8 @@ function sequential() -> Int:
         total = n * (n + 1) // 2
         expected = [n + 1] + ([total] if total < 2**64 else [])
         assert list(graph("large")[0][2].values()) == expected
+        if total < 2**64:
+            unsupported("large", b"exceeds the largest finite budget", b"while j < i")
 
     def verify_batch(definitions, calls, expected):
         path.write_text("\n".join(definitions + ["function all_cases():"] + calls) + "\n")
@@ -276,7 +299,7 @@ function sequential() -> Int:
         actual = {name: list(bounds.values()) for name, _, bounds, _ in functions.values()
                   if name != "all_cases"}
         assert actual == expected, (actual, expected)
-        bound = costs(functions, {})[0][0]
+        bound = automatic("all_cases", functions)
         for mode in ("run", "jit"):
             subprocess.run([cli, mode, "--steps", str(bound), path, "all_cases"],
                            check=True, stdout=subprocess.PIPE, timeout=15)
@@ -697,5 +720,41 @@ function check(back: Bool) -> UInt[64]:
             output = subprocess.check_output([cli, mode, "--steps", str(budget), path,
                                               name, *args], timeout=10)
             assert int(output) == value, output
+
+    path.write_text("""function inc(x: Int) -> Int:
+    return x + 1
+
+function side(x: Int) -> Int:
+    return inc(inc(x))
+
+function top(x: Int) -> Int:
+    if x == 0:
+        return side(x)
+    return inc(x)
+
+function mutual(x: Int) -> Int:
+    if x == 0:
+        return x
+    return other(x - 1)
+
+function other(x: Int) -> Int:
+    return mutual(x)
+
+@entry
+function main():
+    assert top(0) == 2
+""")
+    unsupported("mutual", b"recursive call to mutual", b"return mutual(x)")
+    assert automatic("top", graph("top")) == 11
+    automatic("main", graph("main"))
+    entry = subprocess.check_output([cli, "step-bound", path, "main"], timeout=10)
+    assert b"call_depth\t4\n" in entry
+    main = Path(work) / "main.lsyn"
+    path.rename(main)
+    for args in ([], [main], [work], [work, "main"]):
+        assert subprocess.check_output([cli, "step-bound", *args], cwd=work, timeout=10) == entry
+    main.write_text("assert 2 == 2\n")
+    output = subprocess.check_output([cli, "step-bound", main], timeout=10)
+    assert b"call_depth\t1\n" in output
 
 check(cli)
