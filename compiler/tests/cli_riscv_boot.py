@@ -40,7 +40,8 @@ with tempfile.TemporaryDirectory() as work:
         if recursive:
             assert b"stack_reserve_bytes" not in rows
         else:
-            assert int(rows[b"stack_reserve_bytes"]) >= 3 * frame
+            depth = int(rows[b"stack_machine_depth"])
+            assert depth >= 1 and int(rows[b"stack_reserve_bytes"]) >= (depth + 2) * frame
         return frame, int(rows.get(b"stack_reserve_bytes", 0))
 
     def link(script=src / "virt.ld"):

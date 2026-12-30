@@ -142,7 +142,9 @@ KERNEL_STACK_BYTES = 16 * 1024 - 4096
 def verify_stack(fn, report):
     rows = dict(line.split("\t", 1) for line in report.splitlines())
     reserve = int(rows.get("stack_reserve_bytes", 0))
-    if reserve <= 0:
+    frame = int(rows.get("stack_frame_bytes", 0))
+    depth = int(rows.get("stack_machine_depth", 0))
+    if frame <= 0 or frame % 16 or depth <= 0 or reserve < (depth + 2) * frame:
         raise ValueError(f"{fn}: unknown stack reserve")
     if reserve > KERNEL_STACK_BYTES:
         raise ValueError(f"{fn}: stack reserve {reserve} exceeds {KERNEL_STACK_BYTES} bytes")

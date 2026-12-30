@@ -1871,8 +1871,12 @@ constants = dict(re.findall(r"\.equ\s+(\w+),\s*(\d+)\b", asm))
 frames = re.findall(r"addi\s+sp,\s*sp,\s*-(\w+)", asm)
 limit = build_elf.KERNEL_STACK_BYTES
 assert 32 + sum(int(constants.get(x, x)) for x in frames) <= 16384 - limit
-assert build_elf.verify_stack("boot", f"stack_reserve_bytes\t{limit}") == limit
-for report in ["stack_frame_bytes\t64", "stack_reserve_bytes\t0", f"stack_reserve_bytes\t{limit + 16}"]:
+frame_report = "stack_frame_bytes\t1024\n"
+stack_report = frame_report + "stack_machine_depth\t10\n"
+assert build_elf.verify_stack("boot", stack_report + f"stack_reserve_bytes\t{limit}") == limit
+for report in [frame_report, frame_report + f"stack_reserve_bytes\t{limit}", stack_report,
+               stack_report + "stack_reserve_bytes\t0", stack_report + f"stack_reserve_bytes\t{limit - 16}",
+               stack_report + f"stack_reserve_bytes\t{limit + 16}"]:
     try:
         build_elf.verify_stack("boot", report)
     except ValueError as exc:

@@ -1,4 +1,5 @@
 #include "lang/native.hpp"
+#include "../src/rv64_stack.hpp"
 #include "lang/component.hpp"
 #include "lang/jit.hpp"
 #include "lang/interpreter.hpp"
@@ -41,6 +42,39 @@ std::size_t jit_checks{},jit_programs{};
 void check(bool ok,std::string_view reason) {
     ++checks;
     if (!ok) throw std::runtime_error(std::string(reason));
+}
+void rv64_stack_calls() {
+    // Halfwords from llvm-mc -triple=riscv64 -mattr=+c. Include unaligned
+    // 32-bit instructions and both signs of the split PC-relative offsets.
+    auto scan=[](std::initializer_list<uint16_t> words,bool ok,std::vector<uint64_t> expected={}) {
+        std::string bytes;
+        for (auto half:words) {
+            bytes.push_back(char(half));
+            bytes.push_back(char(half>>8));
+        }
+        std::vector<uint64_t> edges;
+        check(lang::detail::rv64::calls(bytes,8192,edges)==ok && edges==expected,"RV64 machine edges");
+    };
+    scan({0x8082,0x8067,0},true); // C.RET, RET
+    scan({0x0001,0xf0ef,0xff9f,0x006f,0x0010},true,{8186,10246}); // JAL -8, J +2048
+    scan({0xbfed},true,{8186}); // C.J -6
+    scan({1,1,1,0xbfed,0xfc6d},true); // local C.J, C.BNEZ
+    scan({0xfc6d},false);
+    scan({0xf097,0xffff,0x80e7,0xff80},true,{4088}); // AUIPC -4096, JALR -8
+    scan({0x0097,0,1,0x80e7,0xff80},false); // non-adjacent
+    scan({0x0117,0,0x80e7,0xff80},false); // different base
+    scan({0x8282},false);
+    scan({0x9082},false);
+    scan({0x006f},false);
+    scan({0x001f,0},false);
+    std::vector<std::vector<int>> graph{{1,2,1},{3},{1},{}};
+    auto depth=[&] { return lang::detail::stack_depth(0,[&](int i,auto& out) {
+        out=graph.at(i);
+        return true;
+    }); };
+    check(depth()==4,"RV64 shared callee");
+    graph[3]={2};
+    check(depth()==0,"RV64 recursive call graph");
 }
 void reject(std::string_view code,const std::function<void()>& test) {
     ++checks;
@@ -5013,6 +5047,7 @@ int main(int argc,char** argv) {
             std::cout<<"Console parity: "<<checks<<" checks, 0 failures\n";return 0;
         }
         if (argc!=1) throw std::runtime_error("unknown native test arguments");
+        rv64_stack_calls();
         for (auto optimization : {NativeOptimization::O0,NativeOptimization::O2}) {
             small_arithmetic(optimization);
             all_policies(optimization);

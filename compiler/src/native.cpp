@@ -9,6 +9,7 @@
 #include "native_internal.hpp"
 #include "array_bounds.hpp"
 #include "loop_visits.hpp"
+#include "rv64_stack.hpp"
 #include "native_call.hpp"
 #include "object_targets.hpp"
 #include "component_internal.hpp"
@@ -5049,10 +5050,11 @@ struct FrameSizes final : llvm::DiagnosticHandler {
         return false;
     }
 };
-void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size) {
+void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size,uint64_t* machine_depth) {
     auto image=llvm::object::ObjectFile::createObjectFile(
         llvm::MemoryBufferRef({bytes.data(),bytes.size()},"syntrel"));
     if (!image) codegen_error(llvm::toString(image.takeError()));
+    if (machine_depth) *machine_depth=detail::rv64::machine_depth(**image);
     for (auto section:(*image)->sections()) {
         auto name=section.getName();
         if (!name) codegen_error(llvm::toString(name.takeError()));
@@ -5071,7 +5073,8 @@ void fill_stack_window(llvm::SmallVectorImpl<char>& bytes,uint64_t size) {
     codegen_error("missing stack window section");
 }
 std::vector<uint8_t> object_bytes(detail::PreparedNative& generated,uint64_t* unit_size=nullptr,
-                                  uint64_t other_frames=0,bool bare_stack=false) {
+                                  uint64_t other_frames=0,uint64_t* machine_depth=nullptr) {
+    const bool bare_stack=machine_depth!=nullptr;
     auto* window=generated.module->getNamedGlobal("lang.stack.window");
     bool projection=window && window->hasInitializer();
     FrameSizes* frames=nullptr;
@@ -5092,7 +5095,7 @@ std::vector<uint8_t> object_bytes(detail::PreparedNative& generated,uint64_t* un
         // Both the host query and the out-of-line RV64 root need a non-leaf wrapper.
         if (!frames->largest) codegen_error("target did not report native stack frame sizes");
         if (bare_stack && frames->largest%16) codegen_error("unaligned RV64 frame bound");
-        fill_stack_window(bytes,std::max(other_frames,frames->largest));
+        fill_stack_window(bytes,std::max(other_frames,frames->largest),machine_depth);
     }
     return {bytes.begin(),bytes.end()};
 }
@@ -5378,47 +5381,20 @@ static void bare_stack_entry(llvm::Module& module,const std::string& symbol) {
     .option pop
 )" + ".size "+symbol+", .-"+symbol+"\n");
 }
-// Count live frames after inlining, starting at the packed wrapper. Count
-// tail calls as ordinary calls. An unfinished ancestor means recursion.
+// Count live frames after inlining, starting at the packed wrapper.
 static uint64_t guarded_stack_depth(const llvm::Module& module) {
-    struct Path {
-        std::vector<const llvm::Function*> pending;
-        uint64_t depth=1;
-    };
-    std::unordered_map<const llvm::Function*,Path> paths;
-    std::vector<const llvm::Function*> work{module.getFunction("lang.stack.body")};
-    while (!work.empty()) {
-        auto* fn=work.back();
-        auto [it,fresh]=paths.try_emplace(fn);
-        auto& path=it->second;
-        if (fresh) {
+    return detail::stack_depth<const llvm::Function*>(module.getFunction("lang.stack.body"),
+        [](const llvm::Function* fn,auto& out) {
             for (const auto& block:*fn) for (const auto& inst:block) {
                 const auto* call=llvm::dyn_cast<llvm::CallBase>(&inst);
-                // Compiler-generated inline instructions use no stack. Any
-                // imported helper introduced by lowering fails object validation.
                 if (!call || call->isInlineAsm()) continue;
                 auto* target=call->getCalledFunction();
                 if (target && target->isIntrinsic()) continue;
-                if (!target || target->isDeclaration()) return 0;
-                path.pending.push_back(target);
+                if (!target || target->isDeclaration()) return false;
+                out.push_back(target);
             }
-        }
-        if (path.pending.empty()) {
-            if (work.size()==1) return path.depth;
-            work.pop_back();
-            continue;
-        }
-        auto* child=path.pending.back();
-        auto found=paths.find(child);
-        if (found==paths.end()) {
-            work.push_back(child);
-            continue;
-        }
-        if (!found->second.pending.empty()) return 0;
-        path.depth=std::max(path.depth,found->second.depth+1);
-        path.pending.pop_back();
-    }
-    return 0;
+            return true;
+        });
 }
 static NativeObject packed_object(const VerifiedModule& module,std::string_view entry,const NativeOptions& options,
                                   detail::ResultBuffer mode,std::string_view label={}) {
@@ -5442,10 +5418,12 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
         if (wrapper->getName()!=symbol) codegen_error("packed export symbol was changed");
     }
     uint64_t frame=0;
-    const auto depth=bare_stack?guarded_stack_depth(*generated.module):0;
-    auto bytes=object_bytes(generated,bare_stack?&frame:nullptr,0,bare_stack);
+    const auto ir_depth=bare_stack?guarded_stack_depth(*generated.module):0;
+    uint64_t machine_depth=0;
+    auto bytes=object_bytes(generated,bare_stack?&frame:nullptr,0,bare_stack?&machine_depth:nullptr);
     NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes),
-                        std::move(symbol),frame,generated.removed_indices};
+                        std::move(symbol),frame,generated.removed_indices,0,machine_depth};
+    const auto depth=ir_depth && machine_depth?std::max(ir_depth,machine_depth):0;
     // Keep two full frames free even for checks left behind by inlining.
     if (depth && depth<=UINT64_MAX-2 && frame<=UINT64_MAX/(depth+2))
         object.stack_reserve_bytes=(depth+2)*frame;
