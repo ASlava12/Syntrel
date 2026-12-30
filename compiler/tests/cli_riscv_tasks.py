@@ -144,7 +144,9 @@ verify_gap:
 
     boot(template.replace("csrw pmpaddr7, a5", "csrw pmpaddr7, a4"), 12)
     boot(template.replace("csrw satp, a0", "csrw satp, zero"), 12)
-    boot(template.replace("sd t1, 0(t0)\n    # VA", "sd zero, 0(t0)\n    # VA"), 12)
+    root_load = "ld t1, 32(sp)\n    sd t1, 0(t0)"
+    assert template.count(root_load) == 1
+    boot(template.replace(root_load, "sd zero, 0(t0)"), 12)
 
     # Deliver a fault in one U slot after real timer switches. The peer must
     # finish and report the exact checksum. Both slots run the same RX code.

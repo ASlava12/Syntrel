@@ -6,8 +6,35 @@
 .balign 4096
 user_stacks: .zero HARTS * STACK_SIZE
 user_stacks_end:
+.equ TABLE_BYTES, 3 * 4096
+hart_tables: .zero HARTS * TABLE_BYTES
+hart_tables_end:
+.equ USER_TOP, 0x801f0000
+.equ USER_BOTTOM, USER_TOP - STACK_SIZE
+
+.macro hart_root dst, tmp
+    li \tmp, TABLE_BYTES
+    mul \tmp, \tmp, s0
+    la \dst, hart_tables
+    add \dst, \dst, \tmp
+.endm
+
+# All harts finish scrubbing before the coordinator publishes the next job.
+# Rotate backing stacks, keeping the same virtual addresses on every hart.
+.macro private_stack dst, tmp, count
+    li \count, HARTS
+    addi \tmp, s4, -1
+    remu \tmp, \tmp, \count
+    add \tmp, \tmp, s0
+    remu \tmp, \tmp, \count
+    slli \tmp, \tmp, STACK_SHIFT
+    la \dst, user_stacks
+    add \dst, \dst, \tmp
+.endm
 
 .section .text.start,"ax"
+.include "sv39.inc"
+
 run_isolated:
     # Save the M-mode continuation on the trusted worker stack. The trap
     # handler locates it by mhartid, never by a user register.
@@ -26,11 +53,42 @@ run_isolated:
     csrw pmpcfg2, zero
     csrr t0, pmpcfg2
     bnez t0, protection_failed
+    sfence.vma
+    hart_root s9, t0
+    private_stack s10, t0, t1
+    addi sp, sp, -96
+    mv s1, s9
+    sd s1, 0(sp)
+    la t0, user_begin
+    sd t0, 8(sp)
+    la t0, user_data_begin
+    sd t0, 16(sp)
+    sd s10, 24(sp)
+    addi a7, s2, 16
+    prepare_descriptors
+    la a0, user_begin
+    la a1, user_end
+    ld a2, 56(sp)
+    call map_pages
+    la a0, user_data_begin
+    la a1, user_data_end
+    ld a2, 64(sp)
+    call map_pages
+    li a0, USER_BOTTOM
+    li a1, USER_TOP
+    ld a2, 72(sp)
+    call map_pages
+    ld s11, 32(sp)
+    addi sp, sp, 96
+    ld s1, 32(sp)
+    srli t0, s9, 12
+    li t1, 8 << 60
+    or t0, t0, t1
+    bne t0, s11, protection_failed
+
     la t0, user_begin
     la t1, user_end
-    la t2, user_stacks
-    slli t3, s0, STACK_SHIFT
-    add t2, t2, t3
+    mv t2, s10
     li t3, STACK_SIZE
     add t3, t3, t2
     la t4, user_data_begin
@@ -44,7 +102,13 @@ run_isolated:
     csrw pmpaddr\n, t\n
     .endr
     # TOR pairs: immutable RX code, private RW stack, shared R constants.
-    li t6, 0x09000b000d00
+    # Only the walker can reach this hart's tables. A/D are preset.
+    srli a4, s9, 2
+    li a5, TABLE_BYTES / 4
+    add a5, a5, a4
+    csrw pmpaddr6, a4
+    csrw pmpaddr7, a5
+    li t6, 0x090009000b000d00
     csrw pmpcfg0, t6
     csrr a0, pmpcfg0
     bne a0, t6, protection_failed
@@ -52,6 +116,13 @@ run_isolated:
     csrr a0, pmpaddr\n
     bne a0, t\n, protection_failed
     .endr
+    csrr a0, pmpaddr6
+    bne a0, a4, protection_failed
+    csrr a0, pmpaddr7
+    bne a0, a5, protection_failed
+    csrw satp, s11
+    csrr t0, satp
+    bne t0, s11, protection_failed
     sfence.vma
     call arm_local_timer
     la t0, user_entry
@@ -67,10 +138,7 @@ run_isolated:
     ld a1, 136(sp)
     ld a2, 144(sp)
     ld a3, 152(sp)
-    la sp, user_stacks
-    addi t0, s0, 1
-    slli t0, t0, STACK_SHIFT
-    add sp, sp, t0
+    li sp, USER_TOP
     .irp n,1,3,4,5,6,7,8,9,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31
     li x\n, 0
     .endr
@@ -107,6 +175,9 @@ user_exit:
     # local_irq already checked MPP=U and saved all registers. Disable
     # interrupts and revoke permissions before trusting any result.
     csrw mie, zero
+    csrw satp, zero
+    csrr t1, satp
+    bnez t1, protection_failed
     csrw pmpcfg0, zero
     csrr t1, pmpcfg0
     bnez t1, protection_failed
@@ -160,16 +231,23 @@ store_slot:
     sd s4, 0(t4)
     sd t3, 8(t4)
     sd t0, 16(t4)
-    addi sp, t2, 128
-    la t0, user_stacks
-    slli t1, s0, STACK_SHIFT
-    add t0, t0, t1
+    mv sp, t2
+    private_stack t0, t1, t3
     li t1, STACK_SIZE
-    add t1, t1, t0
+    call scrub
+    hart_root t0, t3
+    li t1, TABLE_BYTES
+    call scrub
+    sfence.vma
+    ld ra, 0(sp)
+    addi sp, sp, 128
+    ret
 scrub:
+    add t1, t1, t0
+scrub_word:
     sd zero, 0(t0)
     addi t0, t0, 8
-    bltu t0, t1, scrub
+    bltu t0, t1, scrub_word
     ret
 protection_failed:
     li t0, 0xc3333

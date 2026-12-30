@@ -68,6 +68,10 @@ with tempfile.TemporaryDirectory() as work:
             assert s["irq_stacks_end"] <= s["user_stacks"] < s["user_stacks_end"] <= s["bss_end"]
             assert s["user_stacks_end"] - s["user_stacks"] == workers * 16384
 
+            assert s["user_stacks_end"] == s["hart_tables"] and s["hart_tables"] % 4096 == 0
+            assert s["hart_tables_end"] - s["hart_tables"] == workers * 12288
+            assert s["hart_tables_end"] <= s["bss_end"] < s["USER_BOTTOM"]
+
     def boot(harts, status=0, expected=b"", counted_time=False):
         clock = ["-icount", "shift=0"] if counted_time else []
         p = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", str(harts), *clock,
@@ -131,12 +135,40 @@ with tempfile.TemporaryDirectory() as work:
     user_objects = [
         emit("parallel", "partial", "work", "work"),
         emit("parallel", "isolated_report", "report", "isolated_report"),
+        emit("memory", "descriptors", "descriptors", "descriptors"),
         emit("timer", "watchdog", "tick", "watchdog"),
     ]
     user = (src / "parallel_user.S").read_text()
     for workers in range(1, 9):
         build(workers, 0, user, batch=True, isolated=True)
         boot(workers, expected=rows(workers))
+
+    # Tag the same VA on every hart. Check the physical destination in
+    # M-mode after revocation, including faults and watchdog termination.
+    checked = user.replace("    private_stack t0, t1, t3", """    csrr t0, satp
+    bnez t0, corrupt
+    csrr t0, pmpcfg0
+    bnez t0, corrupt
+    add t0, s4, s0
+    addi t0, t0, -1
+    li t1, HARTS
+    remu t0, t0, t1
+    slli t0, t0, STACK_SHIFT
+    la t1, user_stacks
+    add t0, t0, t1
+    ld t1, 0(t0)
+    bne t1, s4, corrupt
+    ld t1, 8(t0)
+    bne t1, s0, corrupt
+    private_stack t0, t1, t3""").replace("    ld ra, 0(sp)", """    hart_root t0, t1
+    li t1, TABLE_BYTES
+    add t1, t1, t0
+check_clear:
+    ld t3, 0(t0)
+    bnez t3, corrupt
+    addi t0, t0, 8
+    bltu t0, t1, check_clear
+    ld ra, 0(sp)""")
 
     def failed_rows(faults):
         first = line(4, counts[0], 1).split()
@@ -153,6 +185,13 @@ with tempfile.TemporaryDirectory() as work:
     # must continue coordinating jobs even if its own U computation failed.
     def fault_case(cases):
         code = """user_entry:
+    li t0, USER_TOP
+    bne sp, t0, dirty_stack
+    li t0, USER_BOTTOM
+    ld t1, 0(t0)
+    bnez t1, dirty_stack
+    sd a3, 0(t0)
+    sd a2, 8(t0)
     ld t0, -128(sp)
     bnez t0, dirty_stack
     sd a3, -128(sp)
@@ -170,19 +209,35 @@ with tempfile.TemporaryDirectory() as work:
 dirty_stack:
     unimp
 normal_entry:"""
-        build(4, 0, user.replace("user_entry:", code), batch=True, isolated=True)
+        build(4, 0, checked.replace("user_entry:", code), batch=True, isolated=True)
         boot(4, expected=failed_rows({w: cause for w, (_, cause) in cases.items()}))
 
-    fault_case({0: ("la t0, results\n    sd zero, 0(t0)", 7),
-                1: ("la t0, user_stacks\n    ld t1, 0(t0)", 5),
-                2: ("la t0, user_entry\n    sw zero, 0(t0)", 7)})
-    fault_case({1: ("la t0, irq_stacks\n    ld t1, 0(t0)", 5),
-                2: ("addi t0, sp, -64\n    jr t0", 1),
-                3: ("la t0, user_data_begin\n    sd zero, 0(t0)", 7)})
-    fault_case({0: ("li sp, 0\n    ld t0, 0(sp)", 5),
+    fault_case({0: ("la t0, results\n    sd zero, 0(t0)", 15),
+                1: ("la t0, user_stacks\n    ld t1, 0(t0)", 13),
+                2: ("la t0, user_entry\n    sw zero, 0(t0)", 15)})
+    fault_case({1: ("la t0, irq_stacks\n    ld t1, 0(t0)", 13),
+                2: ("addi t0, sp, -64\n    jr t0", 12),
+                3: ("la t0, user_data_begin\n    sd zero, 0(t0)", 15)})
+    fault_case({0: ("li sp, 0\n    ld t0, 0(sp)", 13),
                 1: ("li a7, 99\n    ecall", 256),
                 2: ("csrr t0, mhartid", 2)})
+    fault_case({0: ("li t0, USER_BOTTOM - 8\n    ld t1, 0(t0)", 13),
+                1: ("sd zero, 0(sp)", 15),
+                2: ("la t0, hart_tables\n    ld t1, 0(t0)", 13),
+                3: ("la t0, user_stacks\n    sd zero, 0(t0)", 15)})
     fault_case({2: ("j .", 258)})
+
+    # A valid leaf pointing to the next physical stack must still fail
+    # under PMP (store access fault on the first frame write).
+    wrong = user.replace("    ld a2, 72(sp)", """    ld a2, 72(sp)
+    bnez s0, 1f
+    li t0, 1
+    bne s4, t0, 1f
+    li t0, STACK_SIZE / 4
+    add a2, a2, t0
+1:""")
+    build(4, 0, wrong, batch=True, isolated=True)
+    boot(4, expected=failed_rows({0: 7}))
 
     # A bad tag and a valid tag with an incorrect sum are both local errors.
     for register, cause in (("a1", 256), ("a2", 256), ("a3", 257)):
@@ -196,6 +251,9 @@ normal_entry:"""
         boot(4, expected=failed_rows({0: cause}))
     denied = user.replace("    csrw pmpcfg0, t6", "    csrw pmpcfg0, zero")
     build(2, 0, denied, isolated=True)
+    boot(2, 12)
+
+    build(2, 0, user.replace("csrw satp, s11", "csrw satp, zero"), isolated=True)
     boot(2, 12)
 
     # Two local machine timer deadlines on every worker, including empty
@@ -262,7 +320,7 @@ irq_checked:
     # handler rejects traps with MPP != U before reaching this point.
     user_probe = probe.replace("syntrel_entry_stack_as_partial", "work_begin").replace(
         "syntrel_entry_stack_as_report", "work_end").replace(
-        "la t1, worker_stacks", "la t1, user_stacks").replace("STACK_SIZE - 48", "STACK_SIZE - 64")
+        "la t1, worker_stacks", "li t1, 0x801ec000\n    li t0, 0").replace("STACK_SIZE - 48", "STACK_SIZE - 64")
     cross = user.replace('.include "parallel_timer.S"', user_probe).replace(
         "    ld t4, 0(t2)", "    ld t4, 24(t2)\n    beqz t4, corrupt\n    ld t4, 0(t2)")
     build(8, 1000000, cross, isolated=True)
