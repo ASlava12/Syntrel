@@ -647,11 +647,11 @@ first_root:""")
 
     # Use the same binaries and FIFO in the parallel loader. Records are
     # ordered by PID even when console bytes arrive in a different order.
-    def smp_boot(harts, records, markers=b"", status=0):
+    def smp_boot(harts, records, markers=b"", status=0, serial=None):
         result = subprocess.run(["qemu-system-riscv64", "-machine", "virt", "-smp", str(harts),
                                  "-m", "128M", "-bios", "none", "-display", "none",
                                  "-monitor", "none", "-serial", "stdio", "-nic", "none",
-                                 "-kernel", kernel], capture_output=True, timeout=12)
+                                 "-kernel", kernel], input=serial, capture_output=True, timeout=12)
         assert result.returncode == status, result
         console, *rows = result.stdout.splitlines()
         assert sorted(console) == sorted(markers) and len(rows) == len(records), result
@@ -1072,3 +1072,52 @@ function publish_job(hart: UInt[64], online: UInt[64], pid: UInt[64], total: UIn
     assert len(ranges) == 7 and all(address % 64 == 0 for address, _ in ranges)
     assert all(a + size <= b for (a, size), (b, _) in zip(ranges, ranges[1:]))
     smp_boot(8, [(i if i < 8 else None, b"E", i + 1) for i in range(25)])
+
+    # Feed the actual serial port. A new task on a recycled slot must
+    # never acquire the previous PID's right to consume console input.
+    reader = src / "input.lsyn"
+    for parallel in (False, True):
+        build_elf.build(out, reader, reader, sys.argv[1], [reader], results=True, smp=parallel)
+        for data, expected in ((b"", 256), (b"\x00", 0), (b"\xff", 255), (b"AZ", 65)):
+            result = subprocess.run(["qemu-system-riscv64", "-machine", "virt",
+                                     "-smp", "2" if parallel else "1", "-m", "128M",
+                                     "-bios", "none", "-display", "none", "-monitor", "none",
+                                     "-serial", "stdio", "-nic", "none", "-kernel", kernel],
+                                    input=data, capture_output=True, timeout=10)
+            assert result.returncode == 0, result
+            _, *rows = result.stdout.splitlines()
+            assert len(rows) == 3, result
+            for pid, row in enumerate(rows, 1):
+                tag, ident, slot, kind, value, _ = row.split()
+                assert tag == b"P" and int(ident, 16) == pid and kind == b"E", result
+                assert int(value, 16) == (expected if pid == 1 else 256), result
+
+    # PID 2 passes a forged PID in a0 before PID 1 gets to the UART.
+    # It must see 256 and leave the pending byte for the legitimate owner.
+    spoof = variant("spoof", start.replace("_user:", """_user:
+    li a0, 1
+    li a7, 4
+    ecall
+    mv a1, a0
+    li a0, 0
+    li a7, 1
+    ecall
+    unimp"""))
+    smp_images(2, first.read_bytes(), spoof)
+    gate = (src / "smp.S").read_text()
+    assert gate.count("    call user_read") == 1
+    link_probe(gate.replace("    call user_read", """    li t1, 1
+    bne t0, t1, peer_read
+    la t1, peer_done
+wait_read:
+    ld t2, 0(t1)
+    beqz t2, wait_read
+    fence r, rw
+    call user_read
+    j resume_irq
+peer_read:
+    call user_read
+    la t1, peer_done
+    li t2, 1
+    amoswap.d.rl zero, t2, (t1)""") + "\n.section .bss\n.balign 8\npeer_done: .zero 8\n")
+    smp_boot(2, [(0, b"E", 65), (1, b"E", 256)], serial=b"A")

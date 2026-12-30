@@ -3488,10 +3488,10 @@ class Generator {
                         value=b_.CreateAtomicRMW(op,addr,args.at(1),align,order);
                     }
                 }
-                else if (inst.op==Op::VirtProcessId) {
-                    auto* pid=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),{i64()},false),
+                else if (inst.op==Op::VirtProcessId || inst.op==Op::VirtUserRead) {
+                    auto* syscall=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),{i64()},false),
                         "ecall","={x10},{x17},~{memory}",true);
-                    value=b_.CreateCall(pid,{b_.getInt64(3)});
+                    value=b_.CreateCall(syscall,{b_.getInt64(inst.op==Op::VirtProcessId?3:4)});
                 }
                 else if (inst.op==Op::VirtUserWrite) {
                     // Materialize the user's array in this guarded stack frame.

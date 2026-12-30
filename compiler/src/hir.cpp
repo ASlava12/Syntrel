@@ -9213,7 +9213,7 @@ private:
             out.type=*op==Op::AtomicStore?Type::unit():Type::natural(64);
             return out;
         }
-        if (input.kind==ExprKind::VirtProcessId) {
+        if (input.kind==ExprKind::VirtProcessId || input.kind==ExprKind::VirtUserRead) {
             arity(0);
             out.type=Type::natural(64);
             return out;

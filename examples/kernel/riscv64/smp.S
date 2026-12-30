@@ -170,14 +170,22 @@ elf_syscall:
     call user_write
     j resume_irq
 check_pid:
+    li t1, 4
+    beq a7, t1, task_identity
     li t1, 3
     bne a7, t1, user_exit
+task_identity:
     csrr t0, mhartid
     slli t0, t0, 4
     la t1, active_processes
     add t0, t0, t1
     ld t0, 0(t0)
     beqz t0, corrupt
+    li t1, 4
+    bne a7, t1, return_pid
+    call user_read
+    j resume_irq
+return_pid:
     call syscall_return
     j resume_irq
 

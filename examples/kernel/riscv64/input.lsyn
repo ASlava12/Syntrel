@@ -1,0 +1,10 @@
+from std import riscv_virt
+
+# Poll once. Return every byte unchanged, including NUL, or 256 if unavailable.
+function program() -> UInt[64]:
+    effects [io]
+    match riscv_virt.user_try_read_byte():
+        case Some(value):
+            return value as UInt[64]
+        case None:
+            return 256

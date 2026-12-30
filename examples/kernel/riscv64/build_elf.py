@@ -18,7 +18,7 @@ def link(out, script, objects, dest):
 
 
 KERNEL = {
-    "tasks": ("schedule", "report_slots", "completion", "console"),
+    "tasks": ("schedule", "report_slots", "completion", "console", "console_input"),
     "memory": ("descriptors", "write_source"),
     "loader": ("validate", "dispatch"),
     "trap": ("fault",),
@@ -28,7 +28,7 @@ KERNEL = {
 SMP_KERNEL = {
     "tickets": ("take_ticket", "wait_turn", "pass_turn"),
     "ipi": ("publish_job", "receive_job"),
-    "tasks": ("parallel_console", "completion"),
+    "tasks": ("parallel_console", "completion", "console_input"),
     "memory": KERNEL["memory"],
     "loader": KERNEL["loader"],
 }

@@ -76,6 +76,18 @@ function console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
         sent += 1
     return sent
 
+# Only the first submitted program owns console input. The scheduler
+# never reuses a PID, even when the same hart or slot runs another image.
+function console_input(pid: UInt[64]) -> UInt[64]:
+    effects [io]
+    if pid != 1:
+        return 256
+    match riscv_virt.try_read_byte():
+        case Some(value):
+            return value as UInt[64]
+        case None:
+            return 256
+
 enum Uart:
     Device
 

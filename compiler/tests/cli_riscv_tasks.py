@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     image = root / "tasks.elf"
     objects = []
-    for name in ("work", "schedule", "report", "completion", "descriptors", "write_source", "console", "fault", "stacks"):
+    for name in ("work", "schedule", "report", "completion", "descriptors", "write_source", "console", "console_input", "fault", "stacks"):
         source = src / {"fault": "trap.lsyn", "stacks": "stacks.lsyn"}.get(name, "tasks.lsyn")
         if name in ("write_source", "descriptors"):
             source = src / "memory.lsyn"
@@ -197,6 +197,7 @@ all_done:
         (0, "la t0, task_start; sw zero, 0(t0)", 15),
         (0, "la t0, user_data_begin; sd zero, 0(t0)", 15),
         (0, "li t0, 0x10000000; sb zero, 0(t0)", 15),
+        (0, "li t0, 0x10000000; lbu t1, 0(t0)", 13),
         (0, "jr sp", 12),
         (0, "la t0, choose_task; jr t0", 12),
         (0, "la t0, tables_base; ld t1, 0(t0)", 13),

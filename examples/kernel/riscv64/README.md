@@ -647,6 +647,51 @@ RV64 без ОС компилятор выделяет блокировке 8 б
 девять процессов дважды получают ноль, затем успешно запрашивают свой PID.
 После завершения очереди ядро проверяет, что блокировка осталась занята.
 
+## Чтение UART (ADR 1108)
+
+[Программа ввода](input.lsyn) один раз опрашивает консоль из U-mode.
+Обе функции чтения требуют эффекта `io` и цели `riscv64-virt`.
+
+```syntrel
+from std import riscv_virt
+
+function program() -> UInt[64]:
+    effects [io]
+    match riscv_virt.user_try_read_byte():
+        case Some(value):
+            return value as UInt[64]
+        case None:
+            return 256
+```
+
+Запустите один образ три раза на двух аппаратных потоках.
+
+```sh
+src=examples/kernel/riscv64
+out=$(mktemp -d)
+python3 "$src/build_elf.py" "$out" --smp --first "$src/input.lsyn" \
+    --second "$src/input.lsyn" --next "$src/input.lsyn"
+printf A | qemu-system-riscv64 -machine virt -smp 2 -m 128M -bios none \
+    -display none -monitor none -serial stdio -nic none -kernel "$out/kernel.elf"
+```
+
+В пятом поле строки PID 1 ожидается `0000000000000041`. Для PID 2 и 3
+ожидается `0000000000000100`. Пустой ввод даёт `None`, а нулевой байт
+даёт `Some(0)`. Значение 256 служит кодом отсутствия байта в ABI
+и возвращаемым значением этой демонстрационной программы.
+
+Системный вызов 4 принимает только номер вызова в `a7`. Ядро берёт PID
+из состояния планировщика и возвращает результат в `a0`. В этом примере
+ввод принадлежит только PID 1. После его выхода или отклонения образа
+право чтения остаётся невостребованным до перезагрузки. Другой процесс
+получает `None` без опроса устройства, даже если занял тот же слот.
+
+В M-mode `riscv_virt.try_read_byte()` проверяет бит готовности в
+`0x10000005` и только при наличии данных читает один байт из `0x10000000`.
+Драйвер рассчитан на одного читателя и исходную настройку UART.
+Ввод опрашивается без очереди ядра, прерываний и диагностики ошибок линии.
+Прямое чтение регистра из U-mode вызывает исключение доступа к странице.
+
 ## Повторный запуск программ (ADR 1079)
 
 Без дополнительных параметров по-прежнему запускаются две программы.
@@ -1182,7 +1227,7 @@ function check_region(base: UInt[64], limit: UInt[64]) -> Option[Bool]:
 ```sh
 src=examples/kernel/riscv64
 out=$(mktemp -d)
-for fn in work schedule report completion console; do
+for fn in work schedule report completion console console_input; do
     syntrel emit-object "$src/tasks.lsyn" "$fn" "$out/$fn.o" riscv64-virt --stack-guard --export "$fn"
 done
 for fn in descriptors write_source; do
@@ -1193,7 +1238,7 @@ syntrel emit-object "$src/trap.lsyn" fault "$out/trap.o" riscv64-virt --stack-gu
 llvm-mc -I "$src" -triple=riscv64-unknown-none-elf -mattr=+m,+a,+c,+zicsr,+zifencei \
     -filetype=obj "$src/tasks.S" -o "$out/tasks.o"
 ld.lld -m elf64lriscv --no-relax --no-undefined -static -T "$src/virt.ld" \
-    "$out/tasks.o" "$out/stacks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/completion.o" "$out/descriptors.o" "$out/write_source.o" "$out/console.o" "$out/trap.o" -o "$out/tasks.elf"
+    "$out/tasks.o" "$out/stacks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/completion.o" "$out/descriptors.o" "$out/write_source.o" "$out/console.o" "$out/console_input.o" "$out/trap.o" -o "$out/tasks.elf"
 llvm-nm -u "$out/tasks.elf"
 qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
     -icount shift=3 -monitor none -serial stdio -nic none -kernel "$out/tasks.elf"

@@ -331,7 +331,7 @@ enum class Op {
     NotEqual, LessEqual, Greater, GreaterEqual, ConvertExact, Tuple, Project, Product, ReplaceField,
     MakeVariant, IsVariant, VariantProject, Require, Ensure, Assert, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, CheckIndex, ReplaceIndex, List, ListLength, ListAppend, TextNext, RangeAdvance, SharedCreate, SharedGet, FunctionRef, CallIndirect, FunctionWiden, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesReadAt, FilesWriteText, FilesWriteBytes, FilesAppendBytes, FilesReplaceBytes, ProcessCapture, ProcessPipeline, ReadGroup, TaskGroup, ViewIndex, ListAppendCow, ListInsert, ListRemove, CountByte, StreamBegin, StreamNext, StreamEnd, StdinBegin,
     ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, StreamLineNext, FindAnyByte, StreamBind, ReaderNext, StreamEndParent, FloatPower, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, VariantText, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice, PreviousField, TcpClient, VirtUartStatus, VirtUartWrite, VirtTime, VirtCompare, VirtUserWrite, VirtProcessId, VirtSignal, VirtClearIpi,
-    AtomicLoad, AtomicStore, AtomicAdd, AtomicSwap, AtomicCas
+    AtomicLoad, AtomicStore, AtomicAdd, AtomicSwap, AtomicCas, VirtUartRead, VirtUserRead
 };
 inline bool atomic_lock_cell(const Type& type) {
     return type.kind==TypeKind::Struct && type.nominal=="std::atomic::LockCell";
@@ -371,6 +371,7 @@ struct VirtRegister {
 };
 inline constexpr VirtRegister virt_registers[] = {
     {Op::VirtUartStatus,0x10000005,8,true},
+    {Op::VirtUartRead,  0x10000000,8,true},
     {Op::VirtUartWrite, 0x10000000,8,false},
     {Op::VirtTime,      0x0200bff8,64,true},
     {Op::VirtCompare,   0x02004000,64,false},
@@ -382,7 +383,7 @@ constexpr const VirtRegister* virt_register(Op op) {
     return nullptr;
 }
 constexpr bool is_virt_io(Op op) {
-    return op==Op::VirtUserWrite || op==Op::VirtProcessId || virt_register(op);
+    return op==Op::VirtUserRead || op==Op::VirtUserWrite || op==Op::VirtProcessId || virt_register(op);
 }
 constexpr bool writes_stderr(Op op) {
     return op==Op::StderrWrite || op==Op::StderrWriteLine || op==Op::StderrWriteBytes;

@@ -1448,7 +1448,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         for (std::size_t n=1;n<args.size();++n) expect(args[n],Type::natural(64),s);
         expect(inst.result.type,inst.op==Op::AtomicStore?Type::unit():Type::natural(64),s);
         break;
-    case Op::VirtProcessId:
+    case Op::VirtProcessId: case Op::VirtUserRead:
         arity(0);
         expect(inst.result.type,Type::natural(64),s);
         break;
@@ -1458,7 +1458,7 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(args[1],Type::natural(64),s);
         expect(inst.result.type,Type::natural(64),s);
         break;
-    case Op::VirtUartStatus: case Op::VirtUartWrite: case Op::VirtTime: case Op::VirtCompare:
+    case Op::VirtUartRead: case Op::VirtUartStatus: case Op::VirtUartWrite: case Op::VirtTime: case Op::VirtCompare:
     case Op::VirtSignal: case Op::VirtClearIpi: {
         const auto& reg=*virt_register(inst.op);
         arity(reg.argument_bits()?1:0);

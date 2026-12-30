@@ -5,6 +5,17 @@ function line_status() -> UInt[8]:
     effects [io]
     return uart_status()
 
+function receive() -> UInt[8]:
+    effects [io]
+    return uart_read()
+
+# M-mode, single reader. Check data ready once, never wait for input.
+public function try_read_byte() -> Option[UInt[8]]:
+    effects [io]
+    if (line_status() & 1) == 0:
+        return None
+    return Some(receive())
+
 function transmit(value: UInt[8]) -> Unit:
     effects [io]
     return uart_write(value)
@@ -73,6 +84,19 @@ public function user_write(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64
 public function user_put_byte(value: UInt[8]) -> Bool:
     effects [io]
     return user_write(array.fill(value, 64), 1) == 1
+
+function read_console() -> UInt[64]:
+    effects [io]
+    return read_ecall()
+
+# U-mode. Empty or unavailable input is distinct from every byte.
+public function user_try_read_byte() -> Option[UInt[8]]:
+    effects [io]
+    match read_console().try_as::[UInt[8]]():
+        case Ok(value):
+            return Some(value)
+        case Err(_):
+            return None
 
 # U-mode only. Stable for this launch even when the kernel reuses a slot.
 public function process_id() -> UInt[64]:
