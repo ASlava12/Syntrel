@@ -1,0 +1,26 @@
+function endpoints(x: UInt[8]) -> UInt[8]:
+    var data = array.fill(x, 8)
+    data[0] = 9
+    data[7] ^= data[0]
+    return data[7]
+
+function optional(x: UInt[8]) -> UInt[8]:
+    val data = array.fill(x, 8)
+    return data.get(18446744073709551615).value_or(data.get(7).value_or(0))
+
+function wider(x: UInt[8]) -> UInt[8]:
+    val data = array.fill(x, 8)
+    return data.get(18446744073709551616).value_or(42)
+
+function dynamic(x: UInt[8], i: Int) -> UInt[8]:
+    val data = array.fill(x, 8)
+    return data.get(i).value_or(42)
+
+@test
+function indices():
+    assert endpoints(3) == 10
+    assert optional(7) == 7
+    assert wider(5) == 42
+    assert dynamic(5, -1) == 42
+    assert dynamic(5, 7) == 5
+    assert dynamic(5, 8) == 42

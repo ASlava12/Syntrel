@@ -28,12 +28,17 @@ function schedule(current: UInt[64], ready: UInt[64], deadline: UInt[64]) -> (UI
 
 # The two instances never yield, read the clock or share mutable data.
 function work(seed: UInt[64], rounds: UInt[64]) -> UInt[64]:
-    effects []
+    effects [io]
     var i: UInt[64] = 0
     var total: UInt[64] = 0
     while i < rounds:
         total += i ^ seed
         i += 1
+    var marker: UInt[8] = 65
+    if seed != 17:
+        marker = 66
+    if not riscv_virt.user_put_byte(marker):
+        return 0
     return total
 
 function report(first: UInt[64], second: UInt[64], preempted_first: UInt[64], preempted_second: UInt[64]) -> Bool:
@@ -49,10 +54,31 @@ function report(first: UInt[64], second: UInt[64], preempted_first: UInt[64], pr
         return false
     return riscv_virt.put_byte(10)
 
-# A user trap terminates this slot. Only exit(value) with successful ABI status
+# An unhandled user trap terminates this slot. Only exit(value) with successful ABI status
 # counts as a normal completion. Fault results carry mcause for diagnostics.
 function completion(cause: UInt[64], syscall: UInt[64], status: UInt[64], value: UInt[64]) -> (UInt[64], UInt[64]):
     effects []
     if cause == 8 and syscall == 1 and status == 0:
         return (value, 0)
     return (cause, 1)
+
+# Check the complete range before the first M-mode load, without ptr + count.
+function write_size(bottom: UInt[64], top: UInt[64], address: UInt[64], count: UInt[64]) -> UInt[64]:
+    effects []
+    if address < bottom or address >= top or count > 64:
+        return 0
+    if count > top - address:
+        return 0
+    return count
+
+# The kernel supplies a private, zero-padded copy of the validated bytes.
+function console(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
+    effects [io]
+    if count > 64:
+        return 0
+    var sent: UInt[64] = 0
+    while sent < count:
+        if not riscv_virt.put_byte(data[sent]):
+            break
+        sent += 1
+    return sent

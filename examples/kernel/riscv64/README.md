@@ -40,6 +40,49 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
 | `address >> 4` | Пусто | 1 | Номер не помещается в байт |
 | `address << 63` | Пусто | 2 | Переполнение при сдвиге |
 
+## Вывод из U-mode (ADR 1075)
+
+В профиле `riscv64-virt` пользовательская задача может писать в UART через
+[ядро примера](tasks.S). Для одного символа достаточно `user_put_byte`.
+Для группы байтов передайте массив и длину его заполненной части.
+
+```syntrel
+from std import riscv_virt
+
+function hello() -> Bool:
+    effects [io]
+    var data = array.fill(0 as UInt[8], 64)
+    data[0] = 79
+    data[1] = 75
+    if riscv_virt.user_write(data, 2) != 2:
+        return false
+    return riscv_virt.user_put_byte(10)
+```
+
+`user_write` возвращает число принятых байтов. Возможна частичная запись,
+если UART не готов. Длина больше 64 даёт ноль без вывода. Компилятор
+размещает массив на стеке задачи и передаёт его адрес в `a0`, длину в
+`a1` и номер вызова 2 в `a7`. Прямые обращения к регистрам UART через
+`put_byte` по-прежнему предназначены для M-mode.
+
+Перед чтением первого байта [write_size](tasks.lsyn) проверяет адрес
+по границам стека текущей задачи, затем сравнивает длину с остатком до
+верхней границы. Недопустимый диапазон даёт ноль без частичной записи.
+Обработчик копирует данные на стек ядра, вызывает `console` и сдвигает
+сохранённый `mepc` на четыре байта. Задача продолжает работу с результатом
+в `a0`. Остальные целочисленные регистры сохраняются.
+
+Этот вызов рассчитан на одно ядро без виртуальной памяти и без смены
+владельца стека во время копирования. Проверка физического диапазона
+не подходит для произвольных виртуальных адресов. Оба метода требуют
+эффекта `io` и обработчика этого ABI. В интерпретаторе и на других
+платформах попытка вызова даёт `E_TARGET`.
+
+При чтении и изменении `Array` по неотрицательному целому литералу,
+который помещается в `UInt[64]`, компилятор использует фиксированный
+индекс. Проверки границ сохраняются. Значения за пределами этого диапазона
+не усекаются.
+
 ## Изоляция задач (ADR 1074)
 
 Команды для запуска приведены [ниже](#вытеснение-двух-задач-adr-1072).
@@ -62,7 +105,7 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
 только для пользовательского объекта. [Скрипт линковки](virt.ld) выбирает
 его по точному имени файла. Этот пример рассчитан на фиксированный состав образа.
 
-Единственный системный вызов — выход без возврата. Перед `ecall` задача
+Системный вызов 1 завершает задачу без возврата. Перед `ecall` задача
 передаёт номер 1 в `a7`, статус ABI в `a0` и результат в `a1`.
 Обработчик работает на стеке ядра. [Функция completion](tasks.lsyn)
 принимает результат только при нулевом статусе и правильном номере вызова.
@@ -137,7 +180,7 @@ function check_region(base: UInt[64], limit: UInt[64]) -> Option[Bool]:
 ```sh
 src=examples/kernel/riscv64
 out=$(mktemp -d)
-for fn in work schedule report completion; do
+for fn in work schedule report completion write_size console; do
     syntrel emit-object "$src/tasks.lsyn" "$fn" "$out/$fn.o" riscv64-virt --stack-guard --export "$fn"
 done
 syntrel emit-object "$src/stacks.lsyn" stacks "$out/stacks.o" riscv64-virt --stack-guard --export stacks
@@ -145,13 +188,14 @@ syntrel emit-object "$src/trap.lsyn" fault "$out/trap.o" riscv64-virt --stack-gu
 llvm-mc -I "$src" -triple=riscv64-unknown-none-elf -mattr=+m,+a,+c,+zicsr,+zifencei \
     -filetype=obj "$src/tasks.S" -o "$out/tasks.o"
 ld.lld -m elf64lriscv --no-relax --no-undefined -static -T "$src/virt.ld" \
-    "$out/tasks.o" "$out/stacks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/completion.o" "$out/trap.o" -o "$out/tasks.elf"
+    "$out/tasks.o" "$out/stacks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/completion.o" "$out/write_size.o" "$out/console.o" "$out/trap.o" -o "$out/tasks.elf"
 llvm-nm -u "$out/tasks.elf"
 qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
     -icount shift=3 -monitor none -serial stdio -nic none -kernel "$out/tasks.elf"
 ```
 
-В строке UART четыре шестнадцатеричных числа. Первые два — суммы
+Строка UART начинается с `AB` или `BA` в порядке завершения вычислений.
+Сразу за ними идут четыре шестнадцатеричных числа. Первые два — суммы
 `000001d1a9966b74` и `00000417be1062e2`. Последние два — счётчики
 переключений с адресом прерванной инструкции внутри `work.o` для каждой
 задачи. Числа зависят от скорости таймера и генерации кода. Параметр

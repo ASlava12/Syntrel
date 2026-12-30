@@ -22,7 +22,7 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     image = root / "tasks.elf"
     objects = []
-    for name in ("work", "schedule", "report", "completion", "fault", "stacks"):
+    for name in ("work", "schedule", "report", "completion", "write_size", "console", "fault", "stacks"):
         source = src / {"fault": "trap.lsyn", "stacks": "stacks.lsyn"}.get(name, "tasks.lsyn")
         obj = root / (name + ".o")
         report = run(cli, "emit-object", source, name, obj, "riscv64-virt",
@@ -39,7 +39,7 @@ with tempfile.TemporaryDirectory() as work:
     objects.append(decoy)
     template = (src / "tasks.S").read_text()
 
-    def boot(text, expected_status=0):
+    def boot(text, expected_status=0, prefix=b"", markers=(b"AB", b"BA")):
         asm = root / "tasks.S"
         asm.write_text(text)
         start = root / "tasks.o"
@@ -67,10 +67,10 @@ with tempfile.TemporaryDirectory() as work:
                             "-kernel", image], capture_output=True, timeout=10)
         assert p.returncode == expected_status, p
         if expected_status not in (0, 9, 10, 11):
-            assert p.stdout == b"", p
+            assert p.stdout == prefix, p
             return
-        assert len(p.stdout) == 68 and p.stdout.endswith(b"\n"), p
-        return [int(field, 16) for field in p.stdout.split()]
+        assert p.stdout[:-68] in [prefix + m for m in markers] and p.stdout.endswith(b"\n"), p
+        return [int(field, 16) for field in p.stdout[-68:].split()]
 
     # Reverse the relative durations so each task must finish last once.
     for a, b in [(2000003, 3000007), (1500007, 500003)]:
@@ -118,7 +118,7 @@ verify_gap:
     marked = template.replace("    # Construct the suspended", marker + "    # Construct the suspended")
     marked = marked.replace("all_done:\n", "all_done:\n" + verify)
     assert boot(marked)[2] >= 2
-    boot(marked.replace("verify_gap:\n", "    sd zero, 0(t2)\nverify_gap:\n"), 1)
+    boot(marked.replace("verify_gap:\n", "    sd zero, 0(t2)\nverify_gap:\n"), 1, prefix=b"AB")
     # Too few pages, a misaligned input and a corrupt overlapping allocation.
     boot(template.replace(".zero 33 * 4096", ".zero 32 * 4096"), 8)
     boot(template.replace("    la t0, pool_base", "    la t0, pool_base\n    addi t0, t0, 1"), 8)
@@ -169,3 +169,70 @@ checked_peer:""".replace("SLOT", str(slot)))
         assert result[slot] == cause and result[1 - slot] == totals[1 - slot], (instruction, result)
         assert min(result[2:]) >= 2, result
     assert boot(short.replace("    ecall", "    unimp"), 11)[:2] == [2, 2]
+
+    # Raw requests exercise the kernel independently of the typed U wrapper.
+    # Preserve the input registers other than a0 and resume after each ecall.
+    def request(address, length, accepted):
+        return f"""
+    {address}
+    li a1, {length}
+    li a7, 2
+    li t5, 12345
+    ecall
+    li t0, {accepted}
+    bne a0, t0, bad_write
+    li t0, {length}
+    bne a1, t0, bad_write
+    li t0, 12345
+    bne t5, t0, bad_write
+    li t0, 2
+    bne a7, t0, bad_write
+"""
+
+    requests = """
+    bnez s0, normal_work
+    li t0, 90
+    sb t0, 0(s1)
+    sb t0, -1(sp)
+    li t0, 4064
+    add t0, s1, t0
+    li t1, 64
+fill_payload:
+    sb t1, 0(t0)
+    addi t0, t0, 1
+    addi t1, t1, -1
+    bnez t1, fill_payload
+"""
+    for address, count in [
+        ("mv a0, s1", 0), ("mv a0, s1", 65), ("mv a0, s1", -1),
+        ("addi a0, s1, -1", 2), ("mv a0, sp", 1), ("addi a0, sp, -1", 2),
+        ("li a0, -8", 16), ("la a0, state", 8), ("li a0, 0x10000000", 1),
+        ("la a0, pool_limit; addi a0, a0, -8", 8),
+    ]:
+        requests += request(address, count, 0)
+    requests += request("mv a0, s1", 1, 1)
+    requests += request("addi a0, sp, -1", 1, 1)
+    requests += request("li a0, 4064; add a0, s1, a0", 64, 64)
+    requests += """
+    j normal_work
+bad_write:
+    unimp
+normal_work:
+"""
+    checked = short.replace("    addi sp, sp, -32\n    li t0, 17", requests + "    addi sp, sp, -32\n    li t0, 17")
+    assert boot(checked, prefix=b"ZZ" + bytes(range(64, 0, -1)))[:2] == [sum(i ^ 17 for i in range(30007)), totals[1]]
+
+    # Check the compiled array layout and a dynamic count at the U/M boundary.
+    client = root / "client.lsyn"
+    client.write_text((src / "tasks.lsyn").read_text().replace(
+        "    if not riscv_virt.user_put_byte(marker):", """
+    var data = array.fill(marker, 64)
+    data[0] = 60
+    data[63] = 62
+    if riscv_virt.user_write(data, seed + 64) != 0:
+        return 0
+    if riscv_virt.user_write(data, 64) != 64:"""))
+    run(cli, "emit-object", client, "work", root / "work.o", "riscv64-virt",
+        "--stack-guard", "--export", "work")
+    a, b = [b"<" + c * 62 + b">" for c in (b"A", b"B")]
+    assert boot(short, markers=(a + b, b + a))[:2] == [sum(i ^ 17 for i in range(30007)), totals[1]]

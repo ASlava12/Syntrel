@@ -1252,7 +1252,7 @@ class Generator {
             for (const auto& inst : f.blocks[n].instructions) {
                 check_width(inst.result.type,inst.span);
                 if (inst.literal && inst.literal->type.is_big_integer()) entry_.bigint_runtime=true;
-                if (virt_register(inst.op) && module_.getTargetTriple().str()!=objects::virt_riscv)
+                if (is_virt_io(inst.op) && module_.getTargetTriple().str()!=objects::virt_riscv)
                     throw Diagnostic("E_TARGET","device access requires riscv64-virt",inst.span);
                 if (inst.op==Op::TaskGroup) entry_.task_runtime=true;
                 if (inst.op==Op::StdinBegin && process_) entry_.blob_runtime=true;
@@ -3316,6 +3316,17 @@ class Generator {
                 llvm::Value* value=nullptr;
                 if (inst.op==Op::Constant)
                     value=literal(*inst.literal,error_site,location,f.result);
+                else if (inst.op==Op::VirtUserWrite) {
+                    // Materialize the user's array in this guarded stack frame.
+                    // The example kernel restores every GPR except a0.
+                    auto* buffer=entry_alloca(args[0]->getType(),"user.write");
+                    b_.CreateStore(args[0],buffer);
+                    auto* count=b_.CreateSelect(b_.CreateICmpULE(args[1],b_.getInt64(64)),
+                                               args[1],b_.getInt64(0));
+                    auto* write=llvm::InlineAsm::get(llvm::FunctionType::get(i64(),{ptr(),i64(),i64()},false),
+                        "ecall","={x10},{x10},{x11},{x17},~{memory}",true);
+                    value=b_.CreateCall(write,{buffer,count,b_.getInt64(2)});
+                }
                 else if (const auto* reg=virt_register(inst.op)) {
                     auto* address=llvm::ConstantExpr::getIntToPtr(b_.getInt64(reg->address),ptr());
                     const llvm::Align alignment(reg->bits/8);

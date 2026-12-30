@@ -262,6 +262,7 @@ hir::Program SourceProject::assemble(const std::string& path,frontend::Limits li
             static constexpr Bridge bridges[]={
                 {"line_status","uart_status",hir::ExprKind::VirtUartStatus},
                 {"transmit","uart_write",hir::ExprKind::VirtUartWrite},
+                {"user_write","console_ecall",hir::ExprKind::VirtUserWrite},
                 {"ticks","read_mtime",hir::ExprKind::VirtTime},
                 {"set_timer","write_mtimecmp",hir::ExprKind::VirtCompare},
             };

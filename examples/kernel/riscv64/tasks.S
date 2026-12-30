@@ -182,6 +182,12 @@ protection_failed:
 
 user_trap:
     csrr t0, mcause
+    li t1, 8
+    bne t0, t1, check_timer
+    li t1, 2
+    beq a7, t1, user_write
+    j complete_task
+check_timer:
     li t1, 0x8000000000000007
     bne t0, t1, complete_task
     # Reject an invalid outgoing stack before it can poison the ready queue.
@@ -200,6 +206,71 @@ user_trap:
     bgtu t2, t4, complete_task
     la a7, trap_stack_bottom
     j choose_task
+
+# ecall 2: write(a0=buffer, a1=count) -> a0=bytes written.
+# Stacked register offsets below include the 96-byte private kernel frame.
+user_write:
+    addi sp, sp, -96
+    sd ra, 88(sp)
+    la t1, state
+    ld t1, 0(t1)
+    slli t1, t1, 4
+    la t2, task_bounds
+    add t2, t2, t1
+    ld t3, 0(t2)
+    ld t4, 8(t2)
+    sd t3, 0(sp)
+    sd t4, 8(sp)
+    sd a0, 16(sp)
+    sd a1, 24(sp)
+    mv a0, sp
+    li a1, 32
+    addi a2, sp, 64
+    li a3, 8
+    li a4, 4096
+    li a5, 16
+    addi a6, sp, 80
+    la a7, trap_stack_bottom
+    call syntrel_entry_stack_as_write_size
+    bnez a0, error
+    ld t0, 64(sp)
+    beqz t0, write_return
+    li t1, 64
+    bgtu t0, t1, error
+    ld t1, 176(sp)               # saved a0
+    mv t2, sp
+    addi t3, sp, 64
+zero_buffer:
+    sd zero, 0(t2)
+    addi t2, t2, 8
+    bltu t2, t3, zero_buffer
+    mv t2, sp
+    add t3, t2, t0
+copy_buffer:
+    lbu t4, 0(t1)
+    sb t4, 0(t2)
+    addi t1, t1, 1
+    addi t2, t2, 1
+    bltu t2, t3, copy_buffer
+    mv a0, sp
+    li a1, 72
+    addi a2, sp, 72
+    li a3, 8
+    li a4, 1048576
+    li a5, 16
+    addi a6, sp, 80
+    la a7, trap_stack_bottom
+    call syntrel_entry_stack_as_console
+    bnez a0, error
+    ld t0, 72(sp)
+write_return:
+    ld ra, 88(sp)
+    addi sp, sp, 96
+    sd t0, 80(sp)
+    ld t1, 256(sp)
+    addi t1, t1, 4               # ecall always occupies four bytes
+    sd t1, 256(sp)
+    ret
 
 complete_task:
     addi sp, sp, -64

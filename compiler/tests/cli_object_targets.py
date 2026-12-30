@@ -179,6 +179,20 @@ with tempfile.TemporaryDirectory() as d:
     for mode in ("--both", "--aot"):
         assert "1 passed" in run("test", mode, shifts)
 
+    indices = shifts.with_name("fixed_indices.lsyn")
+    for name in sorted(targets):
+        for function in ("endpoints", "optional"):
+            rows = run("emit-object", indices, function, obj, name, "--report").splitlines()
+            assert "entry\tsyntrel_entry" in rows, (name, function, rows)
+            # Hosted targets can reference platform stack probes or GOT symbols.
+            assert not any(row.startswith("runtime\t") or "syntrel_big_" in row for row in rows), rows
+            if name in ("riscv64-none", "riscv64-virt"):
+                assert not any(row.startswith("undefined\t") for row in rows), rows
+    for function in ("dynamic", "wider"):
+        assert "runtime\tbigint" in run("emit-object", indices, function, obj, "linux-x64", "--report")
+    for mode in ("--both", "--aot"):
+        assert "1 passed" in run("test", mode, indices)
+
     if bare:
         name = "riscv64-none"
         assert targets[name] == "riscv64-unknown-none-elf"
@@ -249,17 +263,23 @@ function size(data: Bytes) -> UInt[64]:
             check_header(virt, data)
             # fence iorw, iorw (0x0ff0000f) on each side of both MMIO operations.
             assert data.count(struct.pack("<I", 0x0ff0000f)) >= 4
+        user = board.with_name("tasks.lsyn")
+        run("emit-object", user, "work", obj, virt, "--stack-guard")
+        assert struct.pack("<I", 0x73) in obj.read_bytes()  # ecall
         timer = board.with_name("timer.lsyn")
         rows = run("emit-object", timer, "tick", obj, virt, "--report").splitlines()
         assert "entry\tsyntrel_entry" in rows
         assert not any(row.startswith(("runtime\t", "undefined\t")) for row in rows)
         original = obj.read_bytes()
         for target in (name, targets[name], "linux-riscv64", "linux-x64"):
+            error = run("emit-object", user, "work", obj, target, fail=True)
+            assert "requires riscv64-virt" in error and obj.read_bytes() == original
             error = run("emit-object", timer, "tick", obj, target, fail=True)
             assert "requires riscv64-virt" in error and obj.read_bytes() == original
             error = run("emit-object", board, "boot", obj, target, fail=True)
             assert "requires riscv64-virt" in error and obj.read_bytes() == original
         for mode in ("jit", "run"):
+            assert "requires riscv64-virt" in run(mode, user, "work", "17", "5", fail=True)
             assert "requires riscv64-virt" in run(mode, timer, "tick", "0", "0", fail=True)
             assert "requires riscv64-virt" in run(mode, board, "boot", "339968", fail=True)
         for fn in ("page", "real", "size"):
@@ -268,6 +288,10 @@ function size(data: Bytes) -> UInt[64]:
         # The pure calculation remains portable even with the driver in the file.
         run("emit-object", board, "frame", obj, name)
         for text, code in [
+            ("from std import riscv_virt\nfunction f() -> Bool:\n"
+             "    effects []\n    return riscv_virt.user_put_byte(65)\n", b"E_EFFECT"),
+            ("from std import riscv_virt\nfunction f() -> Bool:\n"
+             "    requires riscv_virt.user_put_byte(65)\n    return true\n", b"E_EFFECT"),
             (board.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
             (timer.read_text().replace("effects [io]", "effects []"), b"E_EFFECT"),
             ("from std import riscv_virt\nfunction f() -> UInt[64]:\n"

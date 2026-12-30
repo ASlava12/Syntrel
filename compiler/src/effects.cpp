@@ -104,7 +104,7 @@ void verify_effects(Module& module,std::size_t work_limit) {
                     add(i,effect_io,{&inst.span,{},false});
                     add(i,effect_suspend,{&inst.span,{},false});
                 }
-                if (virt_register(inst.op) || inst.op==Op::Tcp || inst.op==Op::TcpClient || is_console_write(inst.op) || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op) || inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline) add(i,effect_io,{&inst.span,{},false});
+                if (is_virt_io(inst.op) || inst.op==Op::Tcp || inst.op==Op::TcpClient || is_console_write(inst.op) || is_stream(inst.op) || is_file_read(inst.op) || is_file_write(inst.op) || inst.op==Op::ProcessCapture || inst.op==Op::ProcessPipeline) add(i,effect_io,{&inst.span,{},false});
                 if (inst.op==Op::SharedCreate) add(i,effect_identity,{&inst.span,{},false});
                 if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) references.push_back({find(inst.callee,inst.span),&inst});
                 if (inst.op==Op::CallIndirect) {

@@ -63,3 +63,13 @@ public function set_timer(deadline: UInt[64]) -> Unit:
 public function stop_timer() -> Unit:
     effects [io]
     set_timer(18446744073709551615)
+
+# U-mode only, with the example kernel's console ABI. Returns bytes accepted.
+# Counts above the buffer size write nothing.
+public function user_write(data: Array[UInt[8], 64], count: UInt[64]) -> UInt[64]:
+    effects [io]
+    return console_ecall(data, count)
+
+public function user_put_byte(value: UInt[8]) -> Bool:
+    effects [io]
+    return user_write(array.fill(value, 64), 1) == 1

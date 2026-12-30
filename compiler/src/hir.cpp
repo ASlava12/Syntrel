@@ -9152,6 +9152,15 @@ private:
             return chain(input,nesting,expected,origin);
         }
         if (!input.steps.empty()) fail("E_HIR","unexpected operator sequence",s);
+        if (input.kind==ExprKind::VirtUserWrite) {
+            arity(2);
+            for (auto type:{Type::array(Type::natural(8),64),Type::natural(64)}) {
+                out.args.push_back(expr(input.args[out.args.size()],nesting+1,&type));
+                expect(out.args.back().type,type,out.args.back().span);
+            }
+            out.type=Type::natural(64);
+            return out;
+        }
         if (const auto* reg=virt_register(input.kind)) {
             arity(reg->read?0:1);
             const auto type=Type::natural(reg->bits);

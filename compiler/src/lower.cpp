@@ -224,7 +224,7 @@ public:
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform console I/O",expression.span);
             if (expression.kind==ExprKind::TaskScope)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot suspend for tasks",expression.span);
-            if (virt_register(expression.kind))
+            if (virt_register(expression.kind) || expression.kind==ExprKind::VirtUserWrite)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform device I/O",expression.span);
             if (expression.kind==ExprKind::Tcp || expression.kind==ExprKind::TcpClient)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform network I/O",expression.span);
@@ -432,6 +432,7 @@ private:
         case ExprKind::TryConvert: return Op::TryConvert;
         case ExprKind::TryConstruct: return Op::TryConstruct;
         case ExprKind::FindBytes: return Op::FindBytes;
+        case ExprKind::VirtUserWrite: return Op::VirtUserWrite;
         case ExprKind::VirtUartStatus: case ExprKind::VirtUartWrite:
         case ExprKind::VirtTime: case ExprKind::VirtCompare:
             return virt_register(kind)->op;
@@ -791,17 +792,19 @@ private:
         output_.blocks.at(state_.block).instructions.back().literal=rhs.literal;
         return result;
     }
-    Slot binary_rhs(ExprKind kind,const Type& left,const Expression& rhs) {
-        // Shift counts are independent of the shifted type. After inference,
-        // lower an exact nonnegative Int literal directly in the same UInt64
-        // representation used by the native count conversion. Never mask it
-        // to the operand width or bypass evaluation of a dynamic count.
-        if ((kind==ExprKind::Shl || kind==ExprKind::Shr) && left.is_fixed_integer() &&
-            rhs.kind==ExprKind::Literal && rhs.type.is_big_integer()) {
+    // Lower an exact nonnegative Int literal to the UInt64 representation
+    // of a count or index. Keep negative, oversized and dynamic values intact.
+    Slot unsigned_operand(const Expression& rhs) {
+        if (rhs.kind==ExprKind::Literal && rhs.type.is_big_integer()) {
             const auto& bits=rhs.literal->bits;
             if (!bits.isNegative() && bits.isIntN(64))
                 return literal(Value::integer(Type::natural(64),bits.zextOrTrunc(64)),rhs.span);
         }
+        return expr(rhs);
+    }
+    Slot binary_rhs(ExprKind kind,const Type& left,const Expression& rhs) {
+        if ((kind==ExprKind::Shl || kind==ExprKind::Shr) && left.is_fixed_integer())
+            return unsigned_operand(rhs);
         return expr(rhs);
     }
     Slot compound_value(ExprKind kind,const Type& type,Slot lhs,Slot rhs,const Span& at) {
@@ -1140,7 +1143,12 @@ private:
             if ((large_array || large_list) && e.order.empty() && !e.type.contains_reader() &&
                 !e.type.contains_shared() && !e.type.contains_callable()) return large_sequence(e);
             std::vector<Slot> args;
-            for (const auto& arg:e.args) args.push_back(argument_value(arg,args));
+            const bool array_index=(op==Op::Index || op==Op::GetIndex) && e.args[0].type.is_array();
+            for (const auto& arg:e.args) {
+                if (array_index && args.size()==1 && arg.kind==ExprKind::Literal)
+                    args.push_back(unsigned_operand(arg));
+                else args.push_back(argument_value(arg,args));
+            }
             if (is_ordering(op) && e.args[0].type.is_tuple())
                 return tuple_order(op,e.args[0].type,args[0],args[1],e.span);
             if ((e.kind==ExprKind::ParseFloat || e.kind==ExprKind::ParseInt) && args.size()==2) {
@@ -1770,7 +1778,7 @@ private:
             const auto& step=place.path[i];
             const bool project=i+1<place.path.size() || read;
             if (step.index) {
-                auto supplied=expr(*step.index);
+                auto supplied=type.is_array()?unsigned_operand(*step.index):expr(*step.index);
                 auto checked=operation(Op::CheckIndex,Type::natural(64),{temporary(state_.values.at(current)),supplied},step.span);
                 prepared.path.push_back({{},checked,literal_index(*step.index),step.span});
                 Type child=type.sequence_element();
