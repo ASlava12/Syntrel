@@ -4767,20 +4767,31 @@ class Generator {
         check(b_.CreateICmpULE(at,args_size),status(SYNTREL_BAD_ARGUMENT));
         check(b_.CreateICmpUGE(b_.CreateSub(args_size,at),b_.getInt64(byte_count(t))),status(SYNTREL_BAD_ARGUMENT));
         auto* input=b_.CreateGEP(b_.getInt8Ty(),args,at);
-        // Use one bounded loop instead of an unrolled chain of byte loads.
-        // A volatile destination keeps LLVM from introducing libc memcpy.
+        // A preceding field may shift this array even when args is aligned.
+        // Test the first word once. All subsequent words have the same residue.
         auto* before=b_.GetInsertBlock();
-        auto* loop=llvm::BasicBlock::Create(context_,"array.unpack",wrapper);
+        auto* aligned=llvm::BasicBlock::Create(context_,"array.aligned",wrapper);
+        auto* bytes=llvm::BasicBlock::Create(context_,"array.bytes",wrapper);
         auto* done=llvm::BasicBlock::Create(context_,"array.ready",wrapper);
-        b_.CreateBr(loop);
-        b_.SetInsertPoint(loop);
-        auto* index=b_.CreatePHI(i64(),2);
-        index->addIncoming(b_.getInt64(0),before);
-        auto* word=b_.CreateAlignedLoad(i64(),b_.CreateGEP(i64(),input,index),llvm::Align(1));
-        b_.CreateStore(word,b_.CreateGEP(i64(),slot,index),true);
-        auto* next=b_.CreateAdd(index,b_.getInt64(1));
-        index->addIncoming(next,loop);
-        b_.CreateCondBr(b_.CreateICmpULT(next,b_.getInt64(t.extent)),loop,done);
+        auto* low=b_.CreateAnd(b_.CreatePtrToInt(input,i64()),b_.getInt64(7));
+        b_.CreateCondBr(b_.CreateIsNull(low),aligned,bytes);
+        for (auto* loop:{aligned,bytes}) {
+            b_.SetInsertPoint(loop);
+            auto* index=b_.CreatePHI(i64(),2);
+            index->addIncoming(b_.getInt64(0),before);
+            auto* address=b_.CreateGEP(i64(),input,index);
+            auto* word=b_.CreateAlignedLoad(i64(),address,llvm::Align(loop==aligned?8:1),loop==aligned);
+            // Keep the copy freestanding even when LLVM recognizes memcpy.
+            b_.CreateStore(word,b_.CreateGEP(i64(),slot,index),true);
+            auto* next=b_.CreateAdd(index,b_.getInt64(1));
+            index->addIncoming(next,loop);
+            auto* back=b_.CreateCondBr(b_.CreateICmpULT(next,b_.getInt64(t.extent)),loop,done);
+            // Keep both copies bounded in code size, even for known extents.
+            auto* keep_loop=llvm::MDNode::get(context_,llvm::MDString::get(context_,"llvm.loop.unroll.disable"));
+            auto* id=llvm::MDNode::getDistinct(context_,{nullptr,keep_loop});
+            id->replaceOperandWith(0,id);
+            back->setMetadata(llvm::LLVMContext::MD_loop,id);
+        }
         b_.SetInsertPoint(done);
         b_.CreateAlignedStore(b_.CreateAdd(at,b_.getInt64(byte_count(t))),offset,llvm::Align(8));
         return slot;
@@ -4830,12 +4841,31 @@ class Generator {
             params.insert(params.end(),words.begin(),words.end());
         } else {
             auto* offset=bare_stack_?entry_alloca(i64(),"args.offset"):b_.CreateAlloca(i64(),nullptr,"args.offset");
-            b_.CreateAlignedStore(b_.getInt64(0),offset,llvm::Align(8));
-            for (const auto& t:entry_.parameters) {
-                if (input_words(t)) params.push_back(unpack_words(t,args,args_size,offset,check,wrapper));
-                else params.push_back(decode(t,args,args_size,offset,check));
+            auto read=[&](const Type& t) {
+                return input_words(t)?unpack_words(t,args,args_size,offset,check,wrapper):
+                    decode(t,args,args_size,offset,check);
+            };
+            if (borrow_words_ && !dynamic_args) {
+                // valid_args checked the fixed layout. Finish the array loops
+                // first so individual scalar bytes need not spill across them.
+                const auto first=params.size();
+                params.resize(first+entry_.parameters.size());
+                for (bool arrays:{true,false}) {
+                    std::uint64_t at=0;
+                    for (std::size_t i=0;i<entry_.parameters.size();++i) {
+                        const auto& t=entry_.parameters[i];
+                        if (input_words(t)==arrays) {
+                            b_.CreateAlignedStore(b_.getInt64(at),offset,llvm::Align(8));
+                            params[first+i]=read(t);
+                        }
+                        at+=byte_count(t);
+                    }
+                }
+            } else {
+                b_.CreateAlignedStore(b_.getInt64(0),offset,llvm::Align(8));
+                for (const auto& t:entry_.parameters) params.push_back(read(t));
+                check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(SYNTREL_BAD_ARGUMENT));
             }
-            check(b_.CreateICmpEQ(b_.CreateAlignedLoad(i64(),offset,llvm::Align(8)),args_size),status(SYNTREL_BAD_ARGUMENT));
         }
         wrapper_guard(b_.CreateICmpNE(depth,b_.getInt64(0)),SYNTREL_DEPTH_LIMIT);
         // A packed caller may supply an unaligned diagnostic address. Use one

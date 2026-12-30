@@ -187,7 +187,7 @@ function boot(data: Array[UInt[64], 80], i: UInt[64]) -> UInt[64]:
     frame = emit(unpack, "boot", page)
     assert frame <= 1024, frame
 
-    def packed(index, size, status, depth=16, site=0):
+    def packed(index, size, status, depth=16, site=0, prefix="", shift=1):
         body = template.replace("    mv a0, sp\n    li a1, 8\n",
                                 f"    la a0, words\n    li a1, {size}\n")
         body = body.replace("    li a5, 16", f"    li a5, {depth}")
@@ -207,8 +207,9 @@ function boot(data: Array[UInt[64], 80], i: UInt[64]) -> UInt[64]:
         injected.write_text(body + f"""
 .section .rodata
 .balign 8
-    .byte 0
+    .zero {shift}
 words:
+    {prefix}
     .quad 0x100000002
     .zero 8 * 38
     .quad 80
@@ -225,6 +226,30 @@ words:
     packed(39, 649, 4)
     packed(80, 648, 22, site=1)
     packed(39, 648, 3, depth=1, site=9)
+
+    # The array address depends on the active variant, even with the
+    # same pointer to the packed input. Check both possible alignments.
+    unpack.write_text(reader.replace("boot(data:", "boot(tag: Option[UInt[24]], data:")
+                      .replace("    return read(data, i)", """    if tag.value_or(7) != 7:
+        return 0
+    return read(data, i)"""))
+    emit(unpack, "boot", page)
+    for shift in (0, 1, 4):
+        packed(39, 652, 0, prefix=".long 0", shift=shift)
+        packed(39, 655, 0, prefix=".long 1\n    .byte 7, 0, 0", shift=shift)
+    packed(39, 652, 4, prefix=".long 2")
+    packed(39, 654, 4, prefix=".long 1\n    .byte 7, 0, 0")
+
+    # Fixed layouts may decode arrays first, but the original offsets
+    # and validation of preceding sub-byte integers must still hold.
+    unpack.write_text(reader.replace("boot(data:", "boot(tag: UInt[7], data:")
+                      .replace("    return read(data, i)", """    if tag != 7:
+        return 0
+    return read(data, i)"""))
+    emit(unpack, "boot", page)
+    packed(39, 649, 0, prefix=".byte 7", shift=7)
+    packed(39, 649, 0, prefix=".byte 7", shift=0)
+    packed(39, 649, 4, prefix=".byte 135", shift=7)
 
     # Split the same bytes across two inputs, starting at the threshold.
     # The second array must neither alias the first nor include the index.

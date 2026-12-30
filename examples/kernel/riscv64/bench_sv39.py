@@ -1,4 +1,4 @@
-"""Count guest instructions inside write_source on QEMU TCG, including the ABI."""
+"""Count guest instructions inside write_source or loader.validate on QEMU TCG, including the ABI."""
 import argparse
 from pathlib import Path
 import re
@@ -10,51 +10,90 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("cli", nargs="?", default="syntrel")
 parser.add_argument("--input-offset", type=int, choices=range(8), default=0)
 parser.add_argument("--output-offset", type=int, choices=range(8), default=0)
+parser.add_argument("--loader", action="store_true", help="measure ELF validation and frame placement")
 options = parser.parse_args()
 cli = options.cli
-# Each row has ten packed arguments followed by the two expected words.
-valid = [0, 4096, 0, 1, 1239, 1239, 0x100000, 0x8000000000000100, 0x40401, 0x40801]
-cases = {
-    "one_page": valid + [1, 4096],
-    "two_pages": [0, 4096, 4095, 2, 1239, 2263] + valid[6:] + [1, 8191],
-    "wrong_satp": valid[:7] + [0] + valid[8:] + [0, 0],
-    "wrong_parent": valid[:8] + [0x40801, 0x40401, 0, 0],
-    "wrong_first": valid[:4] + [0] + valid[5:] + [1, 0],
-    "wrong_last": valid[:5] + [0] + valid[6:] + [1, 0],
-}
+# Rows contain packed input words followed by the expected output words.
+if options.loader:
+    source, function = "loader.lsyn", "validate"
+    input_bytes, output_bytes = 113 * 8, 14 * 8
+    # Two PT_LOAD segments, as in compiler/tests/fixtures/elf64.lsyn.
+    header = [
+        0x10102464c457f, 0, 0x100f30002, 0x80100000, 64, 0, 0x38004000000001, 2,
+        0x500000001, 4096, 0x80100000, 0x80100000, 4096, 4096, 4096,
+        0x400000001, 8192, 0x80110000, 0x80110000, 8, 8, 4096,
+    ]
+    low = 0x81000000
+    inputs = header + [0] * 7 + [8200, low, low + 0x20000, 0]
+    plan = [0x80100000, 4096, 4096, 8192, 8, 0, 0, 0, 0]
+
+    def placed(base):
+        return plan + [base, base + 4096, 0, base + 8192, base + 18 * 4096]
+
+    # Read a nonzero third header and place 24 pages from the high end.
+    rw = [0x600000001, 12288, 0x80120000, 0x80120000, 8, 8209, 4096]
+    writable = header[:7] + [3] + header[8:] + rw + [12296, low, low + 0x20000, 1]
+    base = low + 8 * 4096
+    rw_plan = plan[:5] + [12288, 8, 8209, ((base + 8192) >> 2) | 0xd7,
+                          base, base + 4096, base + 8192, base + 5 * 4096, base + 21 * 4096]
+    cases = {
+        "free_pool": inputs + [0] * 80 + placed(low),
+        "last_extent": inputs + [0] * 78 + [low, low + 4096] + placed(low + 4096),
+        "writable": writable + [0] * 80 + rw_plan,
+        "bad_header": [0] + inputs[1:] + [0] * 80 + [0, 13] + [0] * 12,
+        "bad_extent": inputs + [0] * 78 + [low + 1, low + 4096] + [0, 16] + [0] * 12,
+    }
+else:
+    source, function = "memory.lsyn", "write_source"
+    input_bytes, output_bytes = 80, 16
+    valid = [0, 4096, 0, 1, 1239, 1239, 0x100000, 0x8000000000000100, 0x40401, 0x40801]
+    cases = {
+        "one_page": valid + [1, 4096],
+        "two_pages": [0, 4096, 4095, 2, 1239, 2263] + valid[6:] + [1, 8191],
+        "wrong_satp": valid[:7] + [0] + valid[8:] + [0, 0],
+        "wrong_parent": valid[:8] + [0x40801, 0x40401, 0, 0],
+        "wrong_first": valid[:4] + [0] + valid[5:] + [1, 0],
+        "wrong_last": valid[:5] + [0] + valid[6:] + [1, 0],
+    }
+
+stride = input_bytes + output_bytes
+if any(len(row) * 8 != stride for row in cases.values()):
+    raise ValueError("Invalid benchmark row size")
+site = output_bytes + 16
+frame = (site + 4 + 15) & ~15
 start = f"""
 .section .text.start,"ax"
 .globl _start
 _start:
     la sp, stack_top
-    addi sp, sp, -48
+    addi sp, sp, -{frame}
     la s0, inputs
     la s1, inputs_end
 next_case:
     mv a0, s0
-    li a1, 80
+    li a1, {input_bytes}
     addi s2, sp, {8 + options.output_offset}
     li t0, -1
     sb t0, -1(s2)
-    sb t0, 16(s2)
+    sb t0, {output_bytes}(s2)
     mv a2, s2
-    li a3, 16
+    li a3, {output_bytes}
     li a4, 65536
     li a5, 16
-    addi a6, sp, 32
+    addi a6, sp, {site}
     la a7, stack_bottom
     call syntrel_entry_stack
 returned:
     bnez a0, fail
-    lw t0, 32(sp)
+    lw t0, {site}(sp)
     bnez t0, fail
     li t1, -1
     lb t0, -1(s2)
     bne t0, t1, fail
-    lb t0, 16(s2)
+    lb t0, {output_bytes}(s2)
     bne t0, t1, fail
-    addi t2, s0, 80
-    addi t3, s0, 96
+    addi t2, s0, {input_bytes}
+    addi t3, s0, {stride}
 compare_bytes:
     lbu t0, 0(s2)
     lbu t1, 0(t2)
@@ -62,7 +101,7 @@ compare_bytes:
     addi s2, s2, 1
     addi t2, t2, 1
     bne t2, t3, compare_bytes
-    addi s0, s0, 96
+    addi s0, s0, {stride}
     bne s0, s1, next_case
     li t0, 0x5555
     j finish
@@ -89,7 +128,7 @@ with tempfile.TemporaryDirectory() as work:
     asm, obj, code, image, log = (root / f for f in ("start.S", "start.o", "code.o", "bench.elf", "trace"))
     asm.write_text(start + "".join(".quad " + ", ".join(map(hex, row)) + "\n"
                                   for row in cases.values()) + "inputs_end:\n")
-    run(cli, "emit-object", src / "memory.lsyn", "write_source", code, "riscv64-virt", "--stack-guard")
+    run(cli, "emit-object", src / source, function, code, "riscv64-virt", "--stack-guard")
     run("llvm-mc", "-triple=riscv64-unknown-none-elf", "-mattr=+m,+a,+c", "-filetype=obj", asm, "-o", obj)
     run("ld.lld", "-m", "elf64lriscv", "--no-relax", "--no-undefined", "-static",
         "-T", src / "virt.ld", obj, code, "-o", image)
@@ -111,7 +150,7 @@ with tempfile.TemporaryDirectory() as work:
         pc = int(match[1], 16)
         if pc == symbols["syntrel_entry_stack"]:
             if count is not None:
-                raise RuntimeError("Missing return from write_source")
+                raise RuntimeError(f"Missing return from {function}")
             count = 0
         if count is not None:
             if pc == symbols["returned"]:
