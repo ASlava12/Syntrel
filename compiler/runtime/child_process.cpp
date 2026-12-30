@@ -4,6 +4,9 @@
 #include "blob_storage.hpp"
 #include <map>
 #include <cstring>
+#ifdef _WIN32
+#include "child_windows.hpp"
+#endif
 
 #if defined(LANG_LINUX_STANDALONE_CAPTURE)
 #include <dirent.h>
@@ -490,7 +493,17 @@ struct Reader::State {};
 Capture Reader::open(const Command&,std::string,std::optional<uint32_t>,uint64_t) {return {};}
 bool Reader::fed() const {return true;}
 Read Reader::next(std::optional<uint32_t>,uint64_t) {return {Read::Kind::Failed,{},{},SYNTREL_CHILD_UNAVAILABLE};}
+#ifdef _WIN32
+static Capture run_pipeline(std::span<const Command> commands,std::optional<uint32_t> timeout,uint64_t limit,
+                            uint64_t headroom,std::string_view input,const OutputSink* sink) {
+    try {return win::capture(commands,timeout,limit,headroom,input,sink);}
+    catch (const std::bad_alloc&) {return {SYNTREL_CHILD_MEMORY};}
+    catch (const std::length_error&) {return {SYNTREL_CHILD_MEMORY};}
+    catch (const std::system_error&) {return {SYNTREL_CHILD_IO_FAILURE};}
+}
+#else
 static Capture run_pipeline(std::span<const Command>,std::optional<uint32_t>,uint64_t,uint64_t,std::string_view,const OutputSink*) {return {};}
+#endif
 #endif
 
 struct Registry {

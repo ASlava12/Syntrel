@@ -255,8 +255,8 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed,
     default: throw Diagnostic("E_TARGET","unsupported Linux architecture: "+artifact.target);
     }
     const bool linux_capture=artifact.capture_runtime && target.isOSLinux() && !android;
-    if (!macos && artifact.capture_runtime && !linux_capture)
-        throw Diagnostic("E_TARGET","process capture cross-build requires Linux or macOS");
+    if (!macos && !windows && artifact.capture_runtime && !linux_capture)
+        throw Diagnostic("E_TARGET","process capture cross-build requires Linux, macOS or Windows");
     std::vector<std::string> args;
     if (macos) {
 #ifdef __APPLE__

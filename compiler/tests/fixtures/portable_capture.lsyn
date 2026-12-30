@@ -2,7 +2,7 @@
 function main(args: List[Text]) -> Result[ExitStatus, ProcessError]:
     val helper = args[0]
     val path = args[1]
-    val child = process.capture(helper, [path, "echo", args[2], "two words", "", "$literal"], 5000, stdin = b"a\0b")?
+    val child = process.capture(helper, [path, "echo", args[2], "two words", "", "$literal", "a\"b", "trail\\", "сова"], 5000, stdin = b"a\0b")?
     assert child.stdout == b"a\0b"
     assert child.stderr == b"diagnostic"
     assert child.status == ProcessStatus.Exited(127)
@@ -30,7 +30,12 @@ function main(args: List[Text]) -> Result[ExitStatus, ProcessError]:
             pass
         case _:
             assert false
-    match process.capture(helper, [path, "wait"], 150):
+    var large = b"x"
+    for i in range(0, 13):
+        large = large + large
+    val duplex = process.capture(helper, [path, "duplex"], 5000, stdin = large)?
+    assert duplex.stdout == large and duplex.stderr == large
+    match process.capture(helper, [path, "wait"], 150, stdin = large):
         case Err(ProcessError.TimedOut):
             pass
         case _:
