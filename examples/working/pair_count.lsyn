@@ -1,0 +1,7 @@
+# Каждый из десяти участников играет с каждым другим один раз.
+function count_pairs() -> Int:
+    var games = 0
+    for player in range(10):
+        for opponent in range(player):
+            games += 1
+    return games

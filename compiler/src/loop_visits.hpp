@@ -12,6 +12,47 @@ namespace lang::detail {
 struct LoopVisits {
     std::unordered_map<BlockId,std::uint64_t> total,per_entry;
 };
+// Sum ceil(distance / stride) for strictly positive distances in the
+// progression. Reverse a decreasing progression and skip its empty prefix.
+// The caller reserves space for products of two 64-bit counts and a stride.
+inline llvm::APInt range_bodies(llvm::APInt distance,llvm::APInt delta,
+                                llvm::APInt stride,std::uint64_t count) {
+    const unsigned width=distance.getBitWidth();
+    llvm::APInt n(width,count),sum(width,0);
+    if (!count) return sum;
+    if (delta.isNegative()) {
+        distance+=delta*(n-1);
+        delta=-delta;
+    }
+    if (!distance.isStrictlyPositive()) {
+        if (delta.isZero()) return sum;
+        auto skip=(-distance).udiv(delta)+1;
+        if (skip.uge(n)) return sum;
+        n-=skip;
+        distance+=skip*delta;
+    }
+    // n + sum floor((delta*i + offset)/stride), 0 <= i < n.
+    // After extracting whole multiples, transpose the remaining lattice
+    // points. The next divisor is the previous remainder (Euclid).
+    sum=n;
+    auto offset=distance-1;
+    for (;;) {
+        if (delta.uge(stride)) {
+            sum+=(n*(n-1)).lshr(1)*delta.udiv(stride);
+            delta=delta.urem(stride);
+        }
+        if (offset.uge(stride)) {
+            sum+=n*offset.udiv(stride);
+            offset=offset.urem(stride);
+        }
+        const auto top=delta*n+offset;
+        if (top.ult(stride)) return sum;
+        n=top.udiv(stride);
+        offset=top.urem(stride);
+        std::swap(delta,stride);
+    }
+}
+
 // Upper bounds including the final guard test.
 // Analyze only single-entry cyclic components. An inner loop can restart
 // on every outer iteration, so a local trip count is not a visit bound.
@@ -67,12 +108,14 @@ inline LoopVisits loop_visits(const Function& f,
         }
         return {};
     };
+    struct Progression { llvm::APInt start,step; };
     struct Loop {
         Reg counter;
         U start,step,last; // last is an inclusive bound in the direction of travel
-        U trips;           // body executions per loop entry
+        U trips;           // per-entry trip count for uniform progressions
         U starts,bodies;   // loop entries and body executions per function call
         bool up,uniform,arithmetic;
+        std::optional<Progression> range{};
     };
     // A block argument may carry the outer counter through a diamond or
     // around the inner loop. Stop at the enclosing header, never follow
@@ -164,10 +207,20 @@ inline LoopVisits loop_visits(const Function& f,
     };
     // Range.next clamps its successor to stop. Use the mathematical
     // distance even when the endpoints are wider than the step budget.
-    auto range_count=[&](const Instruction& factory)->std::optional<U> {
+    auto range_count=[&](BlockId h,const Loop* outer,const Instruction& factory,
+                         std::optional<Reg> item)->std::optional<Loop> {
         std::vector<llvm::APInt> values;
         unsigned width=1;
+        int coefficient=0;
+        bool dependent=false;
         for (auto r:factory.operands) {
+            if (values.size()<2 && outer && outer->range && forwarded(r,*parent[h])) {
+                dependent=true;
+                coefficient+=values.empty()?-1:1;
+                values.push_back(outer->range->start);
+                width=std::max({width,values.back().getBitWidth(),outer->range->step.getBitWidth()});
+                continue;
+            }
             if (!defs.contains(r)) return {};
             auto inst=defs.at(r);
             const bool neg=inst->op==Op::Neg && inst->result.type.is_big_integer();
@@ -180,17 +233,39 @@ inline LoopVisits loop_visits(const Function& f,
             const auto n=v.bits.getBitWidth()+1;
             auto value=v.type.is_signed()?v.bits.sext(n):v.bits.zext(n);
             values.push_back(neg?-value:value);
-            width=std::max(width,n+1);
+            width=std::max(width,n);
         }
-        for (auto& value:values) value=value.sext(width);
-        auto& step=values[2];
-        if (step.isZero()) return {};
-        auto distance=values[1]-values[0];
-        if (step.isNegative()) { step=-step; distance=-distance; }
-        if (!distance.isStrictlyPositive()) return 0;
-        const auto extra=(distance-1).udiv(step);
-        if (extra.getLimitedValue()>UINT64_MAX-2) return {};
-        return extra.getZExtValue()+1;
+        if (values[2].isZero()) return {};
+        const U starts=outer?outer->bodies:1;
+        Loop loop{item.value_or(0),0,0,0,0,starts,0,false,false,false};
+        if (!dependent && item) loop.range=Progression{values[0],values[2]};
+        // A signed difference needs one more bit. The sum also forms
+        // products of two 64-bit counts with a stride, before division.
+        width+=dependent?2*64+4:1;
+        auto step=values[2].sext(width);
+        auto distance=values[1].sext(width)-values[0].sext(width);
+        if (step.isNegative()) { step=-step; distance=-distance; coefficient=-coefficient; }
+        if (dependent) {
+            auto delta=outer->range->step.sext(width);
+            if (!coefficient) delta.clearAllBits();
+            else if (coefficient<0) delta=-delta;
+            const auto total=range_bodies(distance,delta,step,outer->trips);
+            // The sum covers one complete outer range. Skipping individual
+            // items or exiting early can only remove nonnegative terms.
+            if (outer->starts) {
+                if (total.ugt((UINT64_MAX-starts)/outer->starts)) return {};
+                loop.bodies=total.getZExtValue()*outer->starts;
+            }
+            return loop;
+        }
+        if (distance.isStrictlyPositive()) {
+            const auto extra=(distance-1).udiv(step);
+            if (extra.getLimitedValue()>UINT64_MAX-2) return {};
+            loop.trips=extra.getZExtValue()+1;
+        }
+        if (starts && loop.trips>(UINT64_MAX-starts)/starts) return {};
+        loop.bodies=starts*loop.trips;
+        return loop;
     };
     auto range_loop=[&](BlockId h,const Loop* outer,const Instruction& test)->std::optional<Loop> {
         if (test.op!=Op::IsVariant || test.index!=1) return {};
@@ -209,28 +284,31 @@ inline LoopVisits loop_visits(const Function& f,
         const auto& body=f.blocks[edge.target];
         // The Some payload on this edge contains (item, successor).
         // Accept only the successor of this exact call on every backedge.
+        std::optional<Reg> item;
         std::unordered_set<Reg> payloads,successors;
         for (std::size_t j=0;j<body.parameters.size();++j)
             if (edge.arguments[j]==next->result.id) payloads.insert(body.parameters[j].id);
         for (const auto& inst:body.instructions) {
-            if (inst.op!=Op::Project || inst.index!=1 || !defs.contains(inst.operands[0])) continue;
+            if (inst.op!=Op::Project || !defs.contains(inst.operands[0])) continue;
             const auto& pair=*defs.at(inst.operands[0]);
             if (pair.op!=Op::VariantProject || pair.variant!=1 || pair.index!=0) continue;
-            if (payloads.contains(pair.operands[0])) successors.insert(inst.result.id);
+            if (!payloads.contains(pair.operands[0])) continue;
+            if (inst.index==0) item=inst.result.id;
+            if (inst.index==1) successors.insert(inst.result.id);
         }
-        std::optional<U> trips;
+        std::optional<Loop> loop;
         std::vector<Reg> work;
         for (auto [from,value]:inputs.at(cursor)) {
             if (owner[from]==h) work.push_back(value);
             else {
                 auto factory=core(value);
-                if (trips || !factory || factory->result.type.nominal!="Range" ||
+                if (loop || !factory || factory->result.type.nominal!="Range" ||
                     factory->operands.size()!=3) return {};
-                trips=range_count(*factory);
-                if (!trips) return {};
+                loop=range_count(h,outer,*factory,item);
+                if (!loop) return {};
             }
         }
-        if (!trips) return {};
+        if (!loop) return {};
         std::unordered_set<Reg> visited;
         bool found=false;
         while (!work.empty()) {
@@ -244,9 +322,8 @@ inline LoopVisits loop_visits(const Function& f,
                 work.push_back(value);
             }
         }
-        const U starts=outer?outer->bodies:1;
-        if (!found || (starts && *trips>(UINT64_MAX-starts)/starts)) return {};
-        return Loop{cursor,0,0,0,*trips,starts,starts * *trips,false,false,false};
+        if (!found) return {};
+        return loop;
     };
     auto analyze=[&](BlockId h,const Loop* outer,const Instruction& test,
                      const Origins& origins,bool shifting)->std::optional<Loop> {

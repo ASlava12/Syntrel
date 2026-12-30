@@ -399,6 +399,102 @@ function excessive() -> Int:
                 args.append(name)
             assert subprocess.check_output(args, timeout=10).strip() == output
 
+    # Sum exclusive inner lengths independently, including empty portions
+    # of a progression and opposite directions of the two loops.
+    for left in (False, True):
+        definitions, calls, expected = [], [], {}
+        for (start, stop, delta), fixed, step in product(
+                ((-9, 12, 2), (13, -17, -3), (0, 0, 1), (-19, 34, 7),
+                 (2, 6, 9), (big, big+30, 7), (-big, -big-27, -4)),
+                (-2, 4), (-7, -3, -1, 1, 4, 9)):
+            if abs(start) >= big:
+                fixed += start
+            outer = range(start, stop, delta)
+            body = sum(len(range(i, fixed, step) if left else range(fixed, i, step)) for i in outer)
+            args = f"i, {fixed}" if left else f"{fixed}, i"
+            name = f"dependent{len(expected)}"
+            expected[name] = [len(outer)+1, len(outer)+body]
+            definitions.append(f"""function {name}() -> Int:
+    var count = 0
+    for i in range({start}, {stop}, {delta}):
+        for j in range({args}, {step}):
+            count += 1
+    return count
+""")
+            calls.append(f"    assert {name}() == {body}")
+        verify_batch(definitions, calls, expected)
+
+    path.write_text("""function skipped() -> Int:
+    var count = 0
+    for i in range(10):
+        if i == 2:
+            continue
+        for j in range(i):
+            count += 1
+    return count
+
+function repeated() -> Int:
+    var count = 0
+    for k in range(3):
+        for i in range(5):
+            for j in range(i):
+                for t in range(2):
+                    count += 1
+    return count
+
+function fixed() -> Int:
+    var count = 0
+    for i in range(250 as UInt[8], 255 as UInt[8], 2):
+        for j in range(i, 249 as UInt[8], -2):
+            count += 1
+    return count
+
+function equal() -> Int:
+    var count = 0
+    for i in range(3):
+        for j in range(i, i):
+            count += 1
+    return count
+
+function changed(flag: Bool) -> Int:
+    var count = 0
+    for i in range(5):
+        var stop = i
+        if flag:
+            stop = 200
+        for j in range(stop):
+            count += 1
+    return count
+""")
+    with path.open("a") as source:
+        source.write("\n" + (examples / "pair_count.lsyn").read_text())
+    for name, visits, count in (
+        ("skipped", [11, 55], 43), ("repeated", [4, 18, 45, 90], 60),
+        ("fixed", [4, 9], 6), ("equal", [4, 3], 0), ("count_pairs", [11, 55], 45),
+    ):
+        functions = graph(name)
+        assert list(functions[0][2].values()) == visits, functions
+        budget = automatic(name, functions)
+        for mode in ("run", "jit"):
+            assert int(subprocess.check_output([cli, mode, "--steps", str(budget), path, name],
+                                               timeout=10)) == count
+    unsupported("changed", b"unknown loop visit bound", b"for j in range(stop)")
+
+    # These must be evaluated without enumerating the outer range.
+    for n in (6074000999, 6074001000):
+        path.write_text(f"""function huge() -> Int:
+    var count = 0
+    for i in range({n}):
+        for j in range(i):
+            count += 1
+    return count
+""")
+        total = n*(n+1)//2
+        expected = [n+1, total] if total < 2**64 else [n+1]
+        assert list(graph("huge")[0][2].values()) == expected
+        unsupported("huge", b"exceeds the largest finite budget" if total < 2**64
+                    else b"unknown loop visit bound")
+
     # Count both headers independently for each orientation of the triangle.
     for sign in (-1, 1):
         definitions, calls, expected = [], [], {}
