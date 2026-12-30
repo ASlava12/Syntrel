@@ -2975,3 +2975,33 @@ syntrel emit-object "$src" boot table.o riscv64-virt --stack-guard --report
 в `boot` и 31 шаг в `poll`. Глубина вызовов в обоих случаях равна 2.
 В этой сборке для каждой точки входа RV64 хватает 896 байт стека
 с учётом защитных кадров.
+
+### Выбор обработчика по индексу (ADR 1160)
+
+В [masked_table.lsyn](masked_table.lsyn) таблица из восьми ячеек
+содержит три функции. Обработчик `audit` хранится только в ячейке 2.
+Его локальный массив занимает 1024 байта. В `boot` маска `5` оставляет
+индексы 0, 1, 4 и 5, поэтому вызов `audit` исключён. В `full` маска `7`
+разрешает все восемь индексов.
+
+```sh
+src=examples/kernel/riscv64/masked_table.lsyn
+for entry in boot full; do
+    syntrel step-graph "$src" "$entry"
+    syntrel step-bound "$src" "$entry"
+    syntrel emit-object "$src" "$entry" "$entry.o" riscv64-virt --stack-guard --report
+done
+syntrel run --steps 36 "$src" boot 339970
+syntrel jit --steps 38 "$src" full 335874
+```
+
+Оба запуска возвращают 83. В этой сборке получены следующие границы.
+
+| Вход | Цели вызова | Шаги | Стек пути | Запас с защитой |
+|---|---|---:|---:|---:|
+| `boot` | `dec`, `inc` | 36 | 576 Б | 2656 Б |
+| `full` | `dec`, `inc`, `audit` | 38 | 1392 Б | 3472 Б |
+
+В обоих объектах размер защитного кадра равен 1040 байтам.
+Функция `audit` остаётся в таблице и влияет на размер защитных
+кадров, даже когда путь через неё исключён.

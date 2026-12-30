@@ -453,6 +453,18 @@ function boot(x: UInt[64]) -> UInt[64]:
             link()
             execute(status, b"")
 
+    # Sparse mask 5 cannot reach the large frame at slot 2. Mask 7 can.
+    reserves = []
+    for entry, args in [("boot", (0x53000, 0x51001, 0x53002, 0x53004, 0x51005)),
+                        ("full", (0x52002, 0x51005))]:
+        _, reserve = emit(src / "masked_table.lsyn", entry, page)
+        reserves.append(reserve)
+        for arg in args:
+            assemble_at_reserve(reserve, template.replace("li t0, 0x53000", f"li t0, {arg}"))
+            link()
+            execute(0, b"")
+    assert reserves[0] < reserves[1], reserves
+
     # The indirect forwarder's parameter is opaque. A dynamic read
     # must keep the indirect call even when the other slot is known.
     callback.write_text(choice[:choice.index("function boot")] + """function forwarder(f: (UInt[64]) -> UInt[64] effects []) -> (UInt[64]) -> UInt[64] effects []:

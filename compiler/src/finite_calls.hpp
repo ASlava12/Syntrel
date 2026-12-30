@@ -1,5 +1,5 @@
 #pragma once
-#include "lang/mir.hpp"
+#include "array_bounds.hpp"
 #include <llvm/IR/Instructions.h>
 #include <llvm/Transforms/Utils/CallPromotionUtils.h>
 #include <map>
@@ -78,25 +78,22 @@ inline FiniteCalls finite_calls(const auto& code) {
         const auto& reached=code.blocks.at(f->name);
         std::unordered_map<Reg,const Type*> arrays;
         auto remember=[&](const Binding& p) {
-            if (p.type.is_array()) arrays.emplace(p.id,&p.type);
+            if (p.type.is_array() && p.type.contains_callable()) arrays.emplace(p.id,&p.type);
         };
         for (const auto& p:f->parameters) remember(p);
         for (const auto& b:f->blocks) {
             for (const auto& p:b.parameters) remember(p);
             for (const auto& inst:b.instructions) remember(inst.result);
         }
+        IndexDomains indices;
+        if (!arrays.empty()) proven_array_indices(*f,nullptr,&indices);
+        auto index_of=[&](const Instruction& inst) {
+            auto it=indices.find(inst.operands[1]);
+            return it==indices.end()?IndexDomain{}:it->second;
+        };
         for (std::size_t i=0;i<f->blocks.size();++i) if (reached[i]) {
             const auto& block=f->blocks[i];
-            std::unordered_map<Reg,uint64_t> indices;
             for (const auto& inst:block.instructions) {
-                if (inst.op==Op::Constant && inst.result.type.is_integer()) {
-                    const auto& bits=inst.literal->bits;
-                    if ((!inst.result.type.is_signed() || !bits.isNegative()) && bits.getActiveBits()<=64)
-                        indices.emplace(inst.result.id,bits.getZExtValue());
-                } else if (inst.op==Op::CheckIndex) {
-                    auto index=indices.find(inst.operands[1]);
-                    if (index!=indices.end()) indices.emplace(inst.result.id,index->second);
-                }
                 for (const auto& task:inst.task_callees) external(*code.definitions.at(task));
                 if (inst.op==Op::Call) {
                     const auto* target=code.definitions.at(inst.callee);
@@ -138,28 +135,30 @@ inline FiniteCalls finite_calls(const auto& code) {
                         flow[{f->name,inst.operands[0],Path(path.begin()+1,path.end())}].users.push_back(dest);
                     } else if (inst.op==Op::ReplaceIndex && inst.result.type.is_array()) {
                         const auto& array=inst.result.type;
-                        auto index=indices.find(inst.operands[1]);
+                        const auto index=index_of(inst);
                         const auto count=buckets(array);
                         const auto slot=path.front();
-                        const bool dynamic=index==indices.end();
-                        const bool matches=dynamic || std::min<uint64_t>(index->second,count-1)==slot;
+                        const bool grouped=slot==count-1 && count<array.extent;
+                        const bool matches=index.includes(slot,grouped);
                         // Kill the previous value only for a definite write
                         // to a bucket representing exactly one element.
-                        if (dynamic || !matches || (slot==count-1 && count<array.extent))
+                        if (!index.exact() || !matches || grouped)
                             flow[{f->name,inst.operands[0],path}].users.push_back(dest);
                         if (matches)
                             flow[{f->name,inst.operands[2],Path(path.begin()+1,path.end())}].users.push_back(dest);
                     } else if ((inst.op==Op::Index || inst.op==Op::GetIndex) && arrays.contains(inst.operands[0])) {
-                        const auto count=buckets(*arrays.at(inst.operands[0]));
+                        const auto& array=*arrays.at(inst.operands[0]);
+                        const auto count=buckets(array);
                         if (!count) return; // trapping access or None
                         // GetIndex wraps the element in Some(value).
                         Path source{0};
                         source.insert(source.end(),path.begin()+(inst.op==Op::GetIndex?2:0),path.end());
-                        auto index=indices.find(inst.operands[1]);
-                        const auto first=index==indices.end()?0:std::min<uint64_t>(index->second,count-1);
-                        const auto end=index==indices.end()?count:first+1;
-                        for (source.front()=first;source.front()<end;++source.front())
+                        const auto index=index_of(inst);
+                        for (std::size_t slot=0;slot<count;++slot) {
+                            if (!index.includes(slot,slot==count-1 && count<array.extent)) continue;
+                            source.front()=slot;
                             flow[{f->name,inst.operands[0],source}].users.push_back(dest);
+                        }
                     } else if (inst.op==Op::Project || inst.op==Op::VariantProject) {
                         Path source;
                         if (inst.op==Op::VariantProject) source.push_back(*inst.variant);

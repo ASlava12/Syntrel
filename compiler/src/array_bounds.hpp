@@ -99,11 +99,32 @@ struct IndexFlow {
     }
 };
 
+// Optional facts for selecting callback slots. A set bit in required
+// is always one, a clear bit in allowed is always zero.
+struct IndexDomain {
+    using U=std::uint64_t;
+    U high{UINT64_MAX};
+    array_bounds::Congruence stride{};
+    U required{},allowed{UINT64_MAX};
+
+    bool includes(U slot,bool grouped) const {
+        if (slot>high || slot>allowed) return false;
+        // A grouped slot stands for every index from slot to the end.
+        // Its first index alone cannot disprove membership.
+        if (grouped) return true;
+        if ((slot&required)!=required || (slot&allowed)!=slot) return false;
+        return stride.modulus?slot%stride.modulus==stride.residue:slot==stride.residue;
+    }
+    bool exact() const { return !stride.modulus || required==allowed || required==high; }
+};
+using IndexDomains=std::unordered_map<Reg,IndexDomain>;
+
 // Join inclusive upper bounds at block parameters. An unchanged value
 // forwarded around a nested loop keeps the bound from its outer guard.
 // All edges participate, including parallel edges and loop backedges.
 inline std::unordered_set<Reg> proven_array_indices(
-        const Function& f,IndexFlow* flow=nullptr) {
+        const Function& f,IndexFlow* flow=nullptr,IndexDomains* domains=nullptr) {
+    if (domains) domains->clear();
     if (flow) {
         flow->upper.clear();
         flow->edges.assign(f.blocks.size(),0);
@@ -129,6 +150,17 @@ inline std::unordered_set<Reg> proven_array_indices(
         return stride==strides.end()?hi:stride->second.tighten(hi);
     };
 
+    auto domain=[&](Reg r) {
+        IndexDomain value;
+        value.high=bound(r);
+        if (auto it=strides.find(r);it!=strides.end()) value.stride=it->second;
+        return value;
+    };
+    auto lookup=[&](Reg r) {
+        auto it=domains->find(r);
+        return it==domains->end()?IndexDomain{}:it->second;
+    };
+
     std::deque<BlockId> pending{0};
     incoming[0].queued=true;
     while (!pending.empty()) {
@@ -149,6 +181,7 @@ inline std::unordered_set<Reg> proven_array_indices(
                 upper.emplace(p.id,in.upper[i]);
                 // Replace provisional bounds on every revisit, including widening.
                 if (flow) flow->upper[p.id]=bound(p.id);
+                if (domains) (*domains)[p.id]=domain(p.id);
             }
         }
         const Instruction* test=nullptr;
@@ -170,7 +203,16 @@ inline std::unordered_set<Reg> proven_array_indices(
                         upper.emplace(id,std::min<U>(hi,a.extent-1));
                 }
             }
-            if (!u64(inst.result.type)) continue;
+            if (!u64(inst.result.type)) {
+                if (domains && inst.op==Op::Constant && inst.result.type.is_integer()) {
+                    const auto& bits=inst.literal->bits;
+                    if ((!inst.result.type.is_signed() || !bits.isNegative()) && bits.getActiveBits()<=64) {
+                        const U v=bits.getZExtValue();
+                        (*domains)[id]={v,{v,0},v,v};
+                    }
+                }
+                continue;
+            }
             if (inst.op==Op::Constant || inst.op==Op::ArrayLength) {
                 const U value=inst.op==Op::Constant?inst.literal->bits.getZExtValue():types.at(args[0])->extent;
                 constants.emplace(id,value);
@@ -183,6 +225,30 @@ inline std::unordered_set<Reg> proven_array_indices(
                     upper.emplace(id,x-delta);
                     if (constants.contains(args[1])) constants.emplace(id,x-delta);
                 }
+            }
+            if (domains) {
+                auto value=domain(id);
+                if (inst.op==Op::CheckIndex) {
+                    const auto input=lookup(args[1]);
+                    value=input;
+                    value.high=std::min(input.high,bound(id));
+                } else if (inst.op==Op::BitAnd || inst.op==Op::BitOr) {
+                    const auto x=lookup(args[0]),y=lookup(args[1]);
+                    if (inst.op==Op::BitAnd) {
+                        value.required=x.required&y.required;
+                        value.allowed=x.allowed&y.allowed;
+                        value.high=std::min({x.high,y.high,value.allowed});
+                    } else {
+                        value.required=x.required|y.required;
+                        value.allowed=x.allowed|y.allowed;
+                        value.high=value.allowed;
+                    }
+                    // Carry the cap through subsequent arithmetic and SSA
+                    // joins. Do not retain local bit masks at a join.
+                    upper[id]=value.high;
+                } else if (auto c=constants.find(id);c!=constants.end())
+                    value.required=value.allowed=c->second;
+                (*domains)[id]=value;
             }
         }
         for (std::size_t k=0;k<b.exit.edges.size();++k) {

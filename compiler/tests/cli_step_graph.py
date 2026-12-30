@@ -457,6 +457,66 @@ function boot(x: UInt[64]) -> UInt[64]:
     restored = mixed_table.replace("    return table", "    table[1] = inc\n    return table")
     assert table_targets(restored)[0] == {"inc", "dec"}
 
+    # Upper bounds alone cannot rule out slot 2 under a sparse mask.
+    masked = (build_elf.SRC / "masked_table.lsyn").read_text()
+    limited, small = table_targets(masked)
+    complete, wide = table_targets(masked, "full")
+    assert limited == {"dec", "inc"} and complete == limited | {"audit"} and small < wide
+    for entry, arg, budget in [("boot", 0x53002, small), ("full", 0x52002, wide)]:
+        for mode in ("run", "jit"):
+            out = subprocess.check_output([cli, mode, "--steps", str(budget), path, entry, str(arg)], timeout=10)
+            assert int(out) == 83
+            proc = subprocess.run([cli, mode, "--steps", str(budget-1), path, entry, str(arg)],
+                                  capture_output=True, timeout=10)
+            assert proc.returncode and b"execution step budget exhausted" in proc.stderr, proc
+    # Give every slot a distinct target, then compare the compiler's
+    # prediction to independent exhaustive evaluation of all three bits.
+    slots = "".join(f"function h{i}(x: UInt[64]) -> UInt[64]:\n    return {i}\n\n" for i in range(8))
+    slots += """function boot(x: UInt[64]) -> UInt[64]:
+    val first: (UInt[64]) -> UInt[64] effects [] = h0
+    var items = array.fill(first, 8)
+"""
+    slots += "".join(f"    items[{i}] = h{i}\n" for i in range(1, 8))
+    for mask in range(8):
+        for force in range(8):
+            path.write_text(slots + f"    val fn = items[(x & {mask}) | {force}]\n    return fn(x)\n")
+            functions = graph("boot")
+            actual = {functions[i][0] for _, _, _, sites in functions[0][1].values()
+                      for site in sites for i in site}
+            expected = {f"h{(x & mask) | force}" for x in range(8)}
+            assert actual == expected, (mask, force, actual, expected)
+    assert table_targets(table.replace("get(x & 3)", "get(x & 2)"), "poll")[0] == {"dec"}
+    assert table_targets(mixed_table.replace("x & 3]", "x & 2]"))[0] == {"dec"}
+    # A merged tail bucket still includes index 32 even though 31 is impossible.
+    assert table_targets(large.replace("table[99998]", "table[x & 32]"))[0] == {"dec", "inc"}
+    assert table_targets(large.replace("table[99998]", "table[x & 15]"))[0] == {"dec"}
+    write = masked.replace("    val f = table[x & 5]", """    var items = table
+    items[x & 5] = dec
+    val f = items[2]""")
+    assert table_targets(write)[0] == {"audit"}
+    assert table_targets(write.replace("items[2]", "items[1]"))[0] == {"dec", "inc"}
+    assert table_targets(write.replace("x & 5", "x & 0").replace("items[2]", "items[0]").replace(
+        "items[x & 0] = dec", "items[x & 0] = inc"))[0] == {"inc"}
+    guarded = masked.replace("    val f = table[x & 5]", """    if x >= 2:
+        return 0
+    val f = table[x]""")
+    assert table_targets(guarded)[0] == limited
+    joined = masked.replace("    val f = table[x & 5]", """    var i: UInt[64] = 0
+    if x > 0:
+        i = 4
+    val f = table[i]""")
+    assert table_targets(joined)[0] == {"dec"}
+    assert table_targets(joined.replace("i = 4", "i = 2"))[0] == {"dec", "audit"}
+    loop_table = masked.replace("    val f = table[x & 5]\n    return f(x >> 12) + 1", """    var i: UInt[64] = 1
+    var n = x
+    while i < 6:
+        val f = table[i]
+        n = f(n)
+        i += 2
+    return n""")
+    assert table_targets(loop_table)[0] == limited
+    assert table_targets(loop_table.replace("i += 2", "i += 1"))[0] == complete
+
     # The most expensive callback is shallower. Charge the maximum once
     # per invocation, preserving repeated calls and loop-carried choices.
     path.write_text("""function inc(x: Int) -> Int:
