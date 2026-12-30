@@ -34,8 +34,14 @@ with tempfile.TemporaryDirectory() as work:
             cells = ["Ok(_)"] * explicit
             cells.insert(split, "*_")
             arm = "[" + ", ".join(cells) + "]"
-            check(f"List[{result_type}]", [arm], "E_MUST_USE")
-            check(f"Array[{result_type}, {explicit + 1}]", [arm], "E_MUST_USE")
+            msg = check(f"List[{result_type}]", [arm], "E_MUST_USE")
+            assert f"starting at index {split} if the range is nonempty" in msg, msg
+            assert "through" not in msg, msg
+            for width in (1, 3):
+                msg = check(f"Array[{result_type}, {explicit + width}]", [arm], "E_MUST_USE")
+                where = f"index {split}." if width == 1 else f"indices {split} through {split + width - 1}."
+                assert "elements at " + where in msg, msg
+                assert f"main.lsyn:3:{14 + arm.index('*_')}" in msg, msg
             if explicit:
                 check(f"Array[{result_type}, {explicit}]", [arm, "pending"])
             else:

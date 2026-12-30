@@ -1036,8 +1036,18 @@ function unrelated() -> Int:
     };
     auto exact=session.compile(array_match(1));
     check(session.compile(array_match(1)).report.misses==0,"warm empty gap");
-    rejects("E_MUST_USE",[&]{session.compile(array_match(2));});
-    rejects("E_MUST_USE",[&]{hir::compile(array_match(2));});
+    auto invalid=array_match(2);
+    auto& marker=invalid.functions.front().body.front().cases.front().pattern.rest_span;
+    check(marker && marker->end-marker->begin==2,"parsed rest marker");
+    for (bool warm:{true,false}) {
+        try {
+            if (warm) session.compile(invalid);
+            else hir::compile(invalid);
+            check(false,"nonempty gap must reject");
+        } catch (const Diagnostic& d) {
+            check(d.code=="E_MUST_USE" && d.span==*marker,"warm and cold point at gap");
+        }
+    }
     check(session.compile(array_match(1)).module.get()==exact.module.get(),"restore empty gap");
 }
 

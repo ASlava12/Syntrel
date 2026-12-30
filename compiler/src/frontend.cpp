@@ -1294,6 +1294,7 @@ class Parser {
             out.kind=K::Sequence;
             while (!at("]")) {
                 if (take("*")) {
+                    const auto star=tokens_[pos_-1];
                     if (out.gap) fail("E_PATTERN","only one rest is allowed per sequence pattern",peek());
                     if (!take("_")) {
                         (void)take("val");
@@ -1301,6 +1302,7 @@ class Parser {
                         out.name=std::string(rest.text);
                     }
                     out.gap=out.children.size();
+                    out.rest_span=Span{file_,star.begin,tokens_[pos_-1].end};
                 } else out.children.push_back(pattern());
                 if (!take(",")) break;
             }
@@ -1326,7 +1328,8 @@ class Parser {
             do {
                 auto label=peek();
                 if (take("*")) {
-                    require("_"); out.rest=true;
+                    out.rest_span=Span{file_,label.begin,require("_").end};
+                    out.rest=true;
                     (void)take(",");
                     break;
                 }

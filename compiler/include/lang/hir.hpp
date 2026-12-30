@@ -151,6 +151,7 @@ struct MatchPattern {
     bool has_payload{};
     Span span;
     std::optional<std::size_t> gap{}; // number of elements before *_
+    std::optional<Span> rest_span{}; // *_ or a named sequence rest
     friend bool operator==(const MatchPattern&,const MatchPattern&)=default;
 };
 enum class MatchMode { Statement, Return, Val, Var, Assign, Ignore, Assert };

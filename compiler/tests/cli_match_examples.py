@@ -179,6 +179,55 @@ public struct Envelope:
     msg = check("from pending import Envelope\n" + program("Option[Envelope]", ["_"]), "E_MUST_USE")
     assert "hidden_status" not in msg and "Possible input pattern" not in msg, msg
 
+    # Rest diagnostics must underline the actual marker, even inside a
+    # nested pattern with a different rest at the same source line.
+    for subject, arm, field in [
+        ("record(done: Bool, status: Result[Int, Bool])", "record(done = _, *_)", "status"),
+        ("Option[record(done: Bool, status: Result[Int, Bool])]", "Some(record(*_))", "status"),
+    ]:
+        code = program(subject, [arm])
+        msg = check(code, "E_MUST_USE")
+        assert f"field '{field}'" in msg, msg
+        verify_mark(code, msg, "*_")
+
+    event = """enum Job:
+    Ready(status: Result[Int, Bool], count: Int)
+    Waiting
+
+"""
+    code = event + program("Job", ["Job.Ready(count = _, *_)"])
+    msg = check(code, "E_MUST_USE")
+    assert "field 'status'" in msg, msg
+    verify_mark(code, msg, "*_")
+
+    for token in ("*_", "*tail", "*val tail"):
+        code = program("Array[Result[Int, Bool], 5]", [f"[Ok(_), {token}, Err(_)]"])
+        msg = check(code, "E_MUST_USE")
+        assert "indices 1 through 3" in msg, msg
+        verify_mark(code, msg, token)
+
+    code = program("(List[Int], Array[Result[Int, Bool], 4])", ["([*_], [Ok(_), *_])"])
+    msg = check(code, "E_MUST_USE")
+    assert "indices 1 through 3" in msg, msg
+    verify_mark(code, msg, "*_", occurrence=1)
+
+    for private in (True, False):
+        modifier = "module " if private else ""
+        (src.parent / "pending.lsyn").write_text(f"""module pending
+public struct Envelope:
+    count: Int
+    {modifier}hidden_status: Option[Result[Int, Bool]]
+""")
+        for body in (program("Envelope", ["Envelope(count = _, *_)"]),
+                     "function read(take item: Envelope):\n    val Envelope(count = _, *_) = take item\n"):
+            code = "from pending import Envelope\n" + body
+            msg = check(code, "E_MUST_USE")
+            verify_mark(code, msg, "*_")
+            if private:
+                assert "hidden_status" not in msg and "index" not in msg and "defining module" in msg, msg
+            else:
+                assert "field 'hidden_status'" in msg, msg
+
     # Width is not nesting. Test real coverage decisions on both sides
     # of the former column limit, including a branch after a long prefix.
     def wide(prefix, last, width=4096):

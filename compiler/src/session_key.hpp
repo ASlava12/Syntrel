@@ -186,8 +186,8 @@ class QueryKeyWriter {
         fields(name,elements,site,constructor,labels,sites,rest);
     }
     void write(const hir::MatchPattern& pattern) {
-        const auto& [kind,name,literal,children,labels,sites,rest,payload,site,gap]=pattern;
-        fields(kind,name,literal,children,labels,sites,rest,payload,site,gap);
+        const auto& [kind,name,literal,children,labels,sites,rest,payload,site,gap,rest_span]=pattern;
+        fields(kind,name,literal,children,labels,sites,rest,payload,site,gap,rest_span);
     }
     void write(const hir::TargetAccess& item) {
         const auto& [field,index,site]=item;

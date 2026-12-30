@@ -8063,6 +8063,19 @@ private:
         }
         return static_cast<std::size_t>(found-names.begin());
     }
+    [[noreturn]] void skipped_result_field(const Type& owner,const std::vector<std::string>* names,
+                                           std::size_t index,const Span& at) {
+        std::string message="'*_' cannot skip a Result-bearing field";
+        if (names && index<names->size() && !(*names)[index].empty()) {
+            const auto& name=(*names)[index];
+            // Neither a private name nor its declaration position is public.
+            if (field_restriction(owner,name,at))
+                fail("E_MUST_USE",message+". Handle the value through the defining module",at);
+            message+=" '"+name+"'";
+        } else message+=" at index "+std::to_string(index);
+        fail("E_MUST_USE",message+". Bind it and handle or explicitly ignore it",at);
+    }
+
     ResolvedPattern bind_pattern(const BindingPattern& pattern,const Type& type,bool mut,std::size_t nesting) {
         depth(nesting,pattern.span);
         ResolvedPattern out{type,{}, {},pattern.span};
@@ -8118,7 +8131,11 @@ private:
                     // the same Result and resource checks as an explicit discard.
                     BindingPattern discard{"_",{},*pattern.rest};
                     for (std::size_t i=0;i<used.size();++i)
-                        if (!used[i]) out.elements[i]=bind_pattern(discard,type.elements[i],mut,nesting+1);
+                        if (!used[i]) {
+                            if (type.elements[i].contains_result())
+                                skipped_result_field(type,&type.fields,i,*pattern.rest);
+                            out.elements[i]=bind_pattern(discard,type.elements[i],mut,nesting+1);
+                        }
                 }
                 return out;
             } else if (!type.is_tuple() || type.elements.size()!=pattern.elements.size())
@@ -9601,9 +9618,19 @@ private:
             // array. A List has no static bound on the number of skipped items.
             if (out.gap && expected.contains_result() && (expected.is_list() ||
                 std::any_of(extents.begin(),extents.end(),[](auto n){return n!=0;}))) {
+                const auto at=input.rest_span.value_or(s);
+                const auto first=*out.gap;
+                std::string where;
+                if (!extents.empty() && std::all_of(extents.begin(),extents.end(),
+                        [&](auto n){return n==extents.front();})) {
+                    where=extents.front()==1?" at index "+std::to_string(first):
+                        " at indices "+std::to_string(first)+" through "+std::to_string(first+extents.front()-1);
+                } else where=" starting at index "+std::to_string(first)+" if the range is nonempty";
                 if (input.name.empty())
-                    fail("E_MUST_USE","'*_' may skip Result elements. Match the exact length or handle each element in a loop",s);
-                fail("E_MUST_USE","a borrowed range cannot discharge pending Result elements",s);
+                    fail("E_MUST_USE","'*_' may skip Result elements"+where+
+                         ". Match the exact length or handle each element in a loop",at);
+                fail("E_MUST_USE","a borrowed range cannot discharge pending Result elements"+where+
+                     ". Handle each element in a loop",at);
             }
             if (!input.name.empty()) {
                 if (!out.gap || input.name=="_") fail("E_HIR","invalid named sequence rest",s);
@@ -9757,7 +9784,7 @@ private:
         if (input.rest) {
             for (std::size_t i=0;i<used.size();++i)
                 if (!used[i] && (*fields)[i].contains_result())
-                    fail("E_MUST_USE","'*_' cannot skip a Result-bearing field. Bind it and handle or explicitly ignore it",s);
+                    skipped_result_field(expected,names,i,input.rest_span.value_or(s));
         }
         if (!input.rest && std::any_of(used.begin(),used.end(),[](const auto& value){return !value;})) {
             if (!names) fail("E_PATTERN","closed pattern must cover every field",s);
