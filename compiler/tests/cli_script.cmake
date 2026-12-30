@@ -332,6 +332,41 @@ foreach(mode run jit)
     run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}" answer)
 endforeach()
 
+# Payload and callback types flow through generic variants.
+file(APPEND "${src}" [=[
+enum Reading[T]:
+    Sample(value: T)
+    Empty
+    Pair(left: T, right: T)
+enum TaskData[T]:
+    Execute(op: (T) -> T effects [], seed: T)
+function sample_id() -> Reading[Int]:
+    val id = x => x
+    return id(Sample(42))
+function shadow_variant() -> Int:
+    val id = x => x
+    val Sample = x => x + 1
+    return id(Sample(41))
+function captured_variant() -> (Reading[Int], Int):
+    var count = 0
+    val id = x => x
+    val event = Sample(tick(inout count))
+    val capture = y => event
+    return (id(capture(0)), count)
+function run_variant() -> Int:
+    val inc = x => x + 1
+    val work = Execute(seed = 41, op = inc)
+    return match work:
+        case Execute(run, value):
+            run(value)
+]=])
+foreach(mode run jit)
+    run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}" shadow_variant)
+    run(0 "(root::Reading[Int].Sample(value = 1), 1)\n" "^$" "${CLI}" "${mode}" "${src}" captured_variant)
+    run(0 "root::Reading[Int].Sample(value = 42)\n" "^$" "${CLI}" "${mode}" "${src}" sample_id)
+    run(0 "42\n" "^$" "${CLI}" "${mode}" "${src}" run_variant)
+endforeach()
+
 # Callback aliases retain the original lambda across later result hints.
 file(APPEND "${src}" [=[
 function aliases() -> List[List[Int]]:

@@ -33,6 +33,10 @@ public function score(value: Int[32]) -> Int[32]:
 public function invalid_when_called():
     assert false, "dependency diagnostic"
 
+public function inferred_flag() -> Flag[Int]:
+    val id = x => x
+    return id(Yes(42))
+
 public function zero() -> Int[32]:
     return 0
 
@@ -74,6 +78,8 @@ function exercise() -> Int[32]:
     val f: (Int[32]) -> Int[32] effects [] = same.score
     val p: Datum = same.Point(10)
     val q: same.Point = Datum(4)
+    val id = x => x
+    assert id(same.Flag.Yes(value = 42)) == same.inferred_flag()
     val flag: same.Flag[Int[32]] = same.Flag::[Int[32]].No
     val fallback: Int[32] = match flag:
         case same.Flag.No:
