@@ -73,15 +73,19 @@ void rv64_stack_calls() {
         out=graph.at(i);
         frame=weights.at(i);
         return true;
-    }); };
+    },[](int i) { return std::to_string(i); }); };
     check(path().depth==4 && path().bytes==272,"RV64 heavy sibling beats deepest path");
+    check(path().symbols==std::vector<std::string>{"0","4"},"RV64 heaviest witness");
     weights[4]=16;
+    check(path().symbols==std::vector<std::string>{"0","2","1","3"},"RV64 zero frame leaf");
     check(path().bytes==96,"RV64 shared callee charged once per path");
+    weights[4]=80;
+    check(path().symbols==std::vector<std::string>{"0","2","1","3"},"RV64 stable equal path");
     weights[4]=UINT64_MAX;
     check(!path().depth,"RV64 path overflow");
     weights[4]=16;
     graph[3]={2};
-    check(!path().depth,"RV64 recursive call graph");
+    check(!path().depth && path().symbols.empty(),"RV64 recursive call graph");
     lang::detail::StackFrames frames{{{"small",16},{"leaf",0}},256};
     check(frames.size("small")==16 && !frames.size("leaf") && frames.size("missing")==256,
           "RV64 missing frame uses largest known size");

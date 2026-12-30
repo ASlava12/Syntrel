@@ -4,6 +4,7 @@
 #include <llvm/Support/MathExtras.h>
 #include <algorithm>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -12,6 +13,7 @@ namespace lang::detail {
 struct StackPath {
     uint64_t depth{};
     uint64_t bytes{};
+    std::vector<std::string> symbols{};
 };
 struct StackFrames {
     std::unordered_map<std::string,uint64_t> sizes;
@@ -25,12 +27,14 @@ struct StackFrames {
 
 // Iterative postorder. The deepest path and the heaviest path can differ.
 // An unresolved edge, cycle or overflow invalidates the entire estimate.
-template<class Key,class Edges>
-StackPath stack_path(Key root,Edges edges) {
+template<class Key,class Edges,class Symbol>
+StackPath stack_path(Key root,Edges edges,Symbol symbol) {
     struct Path {
         std::vector<Key> pending;
         uint64_t frame{};
-        StackPath peak{1,0};
+        uint64_t depth=1;
+        uint64_t bytes{};
+        std::optional<Key> next;
     };
     std::unordered_map<Key,Path> paths;
     std::vector<Key> work{root};
@@ -39,9 +43,16 @@ StackPath stack_path(Key root,Edges edges) {
         auto& path=it->second;
         if (fresh && !edges(work.back(),path.pending,path.frame)) return {};
         if (path.pending.empty()) {
-            if (path.frame>UINT64_MAX-path.peak.bytes) return {};
-            path.peak.bytes+=path.frame;
-            if (work.size()==1) return path.peak;
+            if (path.frame>UINT64_MAX-path.bytes) return {};
+            path.bytes+=path.frame;
+            if (work.size()==1) {
+                // Keep one successor per node. Materialize only the winning
+                // chain, even for long paths with many shared callees.
+                StackPath result{path.depth,path.bytes};
+                for (std::optional<Key> key=root;key;key=paths.at(*key).next)
+                    result.symbols.push_back(symbol(*key));
+                return result;
+            }
             work.pop_back();
             continue;
         }
@@ -52,8 +63,12 @@ StackPath stack_path(Key root,Edges edges) {
             continue;
         }
         if (!found->second.pending.empty()) return {};
-        path.peak.depth=std::max(path.peak.depth,found->second.peak.depth+1);
-        path.peak.bytes=std::max(path.peak.bytes,found->second.peak.bytes);
+        path.depth=std::max(path.depth,found->second.depth+1);
+        // Edges are popped in reverse. Prefer the first call on equal cost.
+        if (found->second.bytes>=path.bytes) {
+            path.bytes=found->second.bytes;
+            path.next=child;
+        }
         path.pending.pop_back();
     }
     return {};
@@ -139,7 +154,7 @@ inline StackPath machine_path(const llvm::object::ObjectFile& file,const StackFr
     if (text==file.section_end()) return {};
     auto bytes=text->getContents();
     if (!bytes) { llvm::consumeError(bytes.takeError()); return {}; }
-    struct Function { llvm::StringRef code; uint64_t frame; };
+    struct Function { llvm::StringRef code,name; uint64_t frame; };
     std::unordered_map<uint64_t,Function> functions;
     uint64_t root=UINT64_MAX;
     for (auto symbol:file.symbols()) {
@@ -153,7 +168,7 @@ inline StackPath machine_path(const llvm::object::ObjectFile& file,const StackFr
         if (*address>bytes->size() || elf.getSize()>bytes->size()-*address) return {};
         auto name=symbol.getName();
         if (!name) { llvm::consumeError(name.takeError()); return {}; }
-        Function fn{bytes->substr(*address,elf.getSize()),frames.size(name->str())};
+        Function fn{bytes->substr(*address,elf.getSize()),*name,frames.size(name->str())};
         if (!functions.emplace(*address,fn).second) return {};
         if (*name=="lang.stack.body") root=*address;
     }
@@ -162,7 +177,7 @@ inline StackPath machine_path(const llvm::object::ObjectFile& file,const StackFr
         if (it==functions.end()) return false;
         frame=it->second.frame;
         return calls(it->second.code,start,out);
-    });
+    },[&](uint64_t start) { return functions.at(start).name.str(); });
 }
 } // namespace rv64
 } // namespace lang::detail

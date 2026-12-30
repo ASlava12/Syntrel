@@ -2696,6 +2696,8 @@ syntrel emit-object examples/kernel/riscv64/loader.lsyn validate validate.o risc
 stack_frame_bytes     1088
 stack_machine_depth   4
 stack_path_bytes      3296
+stack_path_origin     object
+stack_path            ABI (1088 B) -> loader::validate (896 B) -> std::frames::place_pair (224 B) -> std::frames::place (1088 B max)
 stack_reserve_bytes   5472
 ```
 
@@ -2740,3 +2742,33 @@ stack_reserve_bytes   5472
 равенство `stack_reserve_bytes = stack_path_bytes + 2 × stack_frame_bytes`
 и лимит 12 КиБ. Размер выделенного стека и проверки во время исполнения
 остаются прежними.
+
+### Диагностика расхода стека RV64 (ADR 1151)
+
+Если точка входа превышает лимит стека, `build_elf.py` показывает
+цепочку вызовов, по которой рассчитан резерв. Например, для проверки
+диагностики в локальной сборке предел временно снизили до 5 460 байт.
+
+```text
+validate: stack reserve 5472 exceeds 5460 bytes
+  object path (3296 B): ABI (1088 B) -> loader::validate (896 B) -> std::frames::place_pair (224 B) -> std::frames::place (1088 B max)
+  guard: 2 x 1088 B
+  max = largest frame used when LLVM supplied no size
+```
+
+В этом примере LLVM сообщил 896 байт для кадра `validate`. Для
+`std::frames::place` компилятор подставил 1 088 байт с пометкой `max`.
+Фактический кадр этой функции может быть меньше. Два защитных кадра
+учтены отдельно. Обычная успешная сборка ядра не печатает цепочку.
+
+Чтобы увидеть её заранее, используйте команду `emit-object` с
+`--stack-guard --report` из раздела [о запасе стека](#запас-стека-ядра-в-байтах-adr-1148).
+В поле `stack_path` перечислены кадры от обёртки ABI до последней
+функции. Сумма размеров равна `stack_path_bytes`. Встроенные вызовы
+могут исчезнуть из цепочки после оптимизации.
+
+Поле `stack_path_origin` показывает, откуда взята цепочка. Значение
+`object` означает машинный код, `ir` — оптимизированное представление LLVM.
+При равенстве оценок выбирается машинный код. Внутри графа при равных
+суммах выбирается первый вызов в порядке обхода инструкций. Если
+статический резерв неизвестен, оба поля отсутствуют.

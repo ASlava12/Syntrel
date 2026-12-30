@@ -1887,6 +1887,17 @@ for report in [frame_report, frame_report + f"stack_reserve_bytes\t{limit}", sta
     else:
         raise AssertionError(report)
 
+# Include the winning chain and both guard frames only on a budget error.
+over = (depth_report + "stack_path_bytes\t10256\n" + f"stack_reserve_bytes\t{limit + 16}\n"
+        "stack_path_origin\tir\nstack_path\tABI (16 B)" + " -> work (1024 B max)" * 10)
+try:
+    build_elf.verify_stack("boot", over)
+except ValueError as exc:
+    assert "ir path (10256 B): ABI (16 B) -> work" in str(exc)
+    assert "guard: 2 x 1024 B" in str(exc) and "max = largest frame" in str(exc)
+else:
+    raise AssertionError(over)
+
 assembly = (build_elf.SRC / "elf.S").read_text()
 _, depth, budget, levels = build_elf.loader_budget(cli)
 report = f"steps\t{budget}\ncall_depth\t{levels}\n"

@@ -4,6 +4,7 @@
 #include <llvm/IR/Module.h>
 #include <llvm/Target/TargetMachine.h>
 #include <memory>
+#include <unordered_map>
 
 namespace lang::detail {
 // Shared lowering input to AOT and ORC. Destruction order keeps the LLVM
@@ -14,6 +15,7 @@ struct PreparedNative {
     std::unique_ptr<llvm::Module> module;
     NativeEntry entry;
     std::size_t removed_indices{};
+    std::unordered_map<std::string,std::string> stack_names{};
 };
 std::vector<std::uint8_t> native_object_bytes(PreparedNative&);
 PreparedNative prepare_native(const VerifiedModule&,std::string_view entry,const NativeOptions&,ResultBuffer=ResultBuffer::Caller);

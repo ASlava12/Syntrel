@@ -4980,6 +4980,11 @@ public:
         }
     }
     std::size_t removed_indices() const { return removed_indices_; }
+    void capture_stack_names(detail::PreparedNative& generated) const {
+        // Save names before the optimizer can inline or discard functions.
+        for (const auto& [source,fn]:functions_)
+            generated.stack_names.emplace(fn->getName().str(),source);
+    }
     NativeEntry run(detail::ResultBuffer mode,std::span<const Function* const> tests={},
                     const compiler_stack::Guard* decode_stack=nullptr) {
         decode_stack_=decode_stack;
@@ -5033,6 +5038,7 @@ detail::PreparedNative prepare(const NativeGraph& code,const Function& root,cons
         Generator generator(*generated.context,*generated.module,code,root,options,process,source);
         generated.entry=generator.run(mode,{},&stack);
         generated.removed_indices=generator.removed_indices();
+        if (mode==detail::ResultBuffer::BareStack) generator.capture_stack_names(generated);
         verify_llvm(*generated.module);
         optimize(*generated.module,*generated.target,options.optimization);
         return generated;
@@ -5450,12 +5456,21 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
                 size=guarded.frames.size(fn);
                 out=std::move(it->second);
                 return true;
-            });
+            },[](const std::string& name) { return name; });
         // Keep two full frames free even for checks left behind by inlining.
         auto peak=std::max(ir.bytes,guarded.machine.bytes);
         if (ir.depth && frame<=(UINT64_MAX-peak)/2) {
             object.stack_path_bytes=peak;
             object.stack_reserve_bytes=peak+2*frame;
+            object.stack_path_from_ir=ir.bytes>guarded.machine.bytes;
+            const auto& path=object.stack_path_from_ir?ir:guarded.machine;
+            for (const auto& name:path.symbols) {
+                auto source=generated.stack_names.find(name);
+                auto label=name=="lang.stack.body"?std::string("ABI"):
+                    source==generated.stack_names.end()?name:source->second;
+                object.stack_path.push_back({std::move(label),guarded.frames.size(name),
+                                             !guarded.frames.sizes.contains(name)});
+            }
         }
     }
     if (objects::freestanding(object.target)) {

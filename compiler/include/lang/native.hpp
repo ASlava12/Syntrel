@@ -48,6 +48,11 @@ struct NativeIR {
     NativeEntry entry;
     std::string text;
 };
+struct NativeStackFrame {
+    std::string function;
+    std::uint64_t bytes;
+    bool estimated;
+};
 struct NativeObject {
     std::string target;
     NativeEntry entry;
@@ -60,6 +65,8 @@ struct NativeObject {
     std::uint64_t stack_reserve_bytes{};
     std::uint64_t stack_machine_depth{};
     std::uint64_t stack_path_bytes{};
+    std::vector<NativeStackFrame> stack_path{};
+    bool stack_path_from_ir{};
 };
 // Conservative per-invocation limits. Throws E_STEP_BOUND if unknown.
 struct StepBound {

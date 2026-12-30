@@ -125,6 +125,15 @@ inline void report(std::ostream& out,const NativeObject& object) {
     if (object.stack_frame_bytes) out<<"stack_frame_bytes\t"<<object.stack_frame_bytes<<'\n';
     if (object.stack_machine_depth) out<<"stack_machine_depth\t"<<object.stack_machine_depth<<'\n';
     if (object.stack_path_bytes) out<<"stack_path_bytes\t"<<object.stack_path_bytes<<'\n';
+    if (!object.stack_path.empty()) {
+        out<<"stack_path_origin\t"<<(object.stack_path_from_ir?"ir":"object")<<"\nstack_path\t";
+        for (const auto& frame:object.stack_path) {
+            if (&frame!=&object.stack_path.front()) out<<" -> ";
+            for (unsigned char c:frame.function) out.put(c<32 || c==127?'?':char(c));
+            out<<" ("<<frame.bytes<<(frame.estimated?" B max)":" B)");
+        }
+        out<<'\n';
+    }
     if (object.stack_reserve_bytes) out<<"stack_reserve_bytes\t"<<object.stack_reserve_bytes<<'\n';
     for (const auto& [needed,name]:runtimes(e))
         if (needed) out<<"runtime\t"<<name<<'\n';

@@ -1,5 +1,6 @@
 """Boot the freestanding page example on QEMU virt and check secondary hart parking."""
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -38,11 +39,20 @@ with tempfile.TemporaryDirectory() as work:
         frame = int(rows[b"stack_frame_bytes"])
         assert frame > 0 and frame % 16 == 0
         if recursive:
+            assert b"stack_path" not in rows and b"stack_path_origin" not in rows
             assert b"stack_reserve_bytes" not in rows and b"stack_path_bytes" not in rows
         else:
             depth = int(rows[b"stack_machine_depth"])
             peak = int(rows[b"stack_path_bytes"])
             assert depth >= 1 and peak > 0 and peak % 16 == 0
+            assert rows[b"stack_path_origin"] in (b"object", b"ir")
+            path = rows[b"stack_path"]
+            assert path.startswith(b"ABI (") and b"lang.fn." not in path, path
+            sizes = re.findall(rb"\((\d+) B( max)?\)", path)
+            assert sum(int(size) for size, _ in sizes) == peak
+            assert all(int(size) == frame for size, fallback in sizes if fallback)
+            if source.name == "nested.lsyn":
+                assert b" -> boot (" in path and b" -> plus (" in path, path
             assert int(rows[b"stack_reserve_bytes"]) == peak + 2 * frame
         return frame, int(rows.get(b"stack_reserve_bytes", 0))
 

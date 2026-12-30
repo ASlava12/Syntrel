@@ -148,7 +148,14 @@ def verify_stack(fn, report):
     if frame <= 0 or frame % 16 or depth <= 0 or peak <= 0 or peak % 16 or reserve != peak + 2 * frame:
         raise ValueError(f"{fn}: unknown stack reserve")
     if reserve > KERNEL_STACK_BYTES:
-        raise ValueError(f"{fn}: stack reserve {reserve} exceeds {KERNEL_STACK_BYTES} bytes")
+        message = f"{fn}: stack reserve {reserve} exceeds {KERNEL_STACK_BYTES} bytes"
+        path = rows.get("stack_path")
+        if path:
+            origin = rows.get("stack_path_origin", "unknown")
+            message += f"\n  {origin} path ({peak} B): {path}\n  guard: 2 x {frame} B"
+            if " B max)" in path:
+                message += "\n  max = largest frame used when LLVM supplied no size"
+        raise ValueError(message)
     return reserve
 
 
