@@ -40,6 +40,43 @@ qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
 | `address >> 4` | Пусто | 1 | Номер не помещается в байт |
 | `address << 63` | Пусто | 2 | Переполнение при сдвиге |
 
+## Изоляция задач (ADR 1074)
+
+Команды для запуска приведены [ниже](#вытеснение-двух-задач-adr-1072).
+Проверенная конфигурация — QEMU virt без прошивки, один аппаратный поток,
+16 записей PMP и режим Bare без таблиц страниц. Два экземпляра одной
+программы используют общие инструкции и константы. У каждой задачи свой стек.
+
+Перед каждым `mret` [ядро](tasks.S) проверяет режим возврата, устанавливает
+три диапазона [PMP в режиме TOR](https://docs.riscv.org/reference/isa/v20240411/priv/machine.html)
+и сверяет значения регистров с заданными. Права для U-mode приведены в таблице.
+
+| Область | Права |
+|---|---|
+| Точка входа и инструкции из `work.o` | Чтение и исполнение |
+| Константы из `work.o`, включая размер кадра в `.lang_stack` | Чтение |
+| Стек выбранной задачи | Чтение и запись |
+| Остальная память, включая второй стек, ядро и устройства | Доступ закрыт |
+
+Участки кода и констант выровнены по 4 КиБ. Используйте имя `work.o`
+только для пользовательского объекта. [Скрипт линковки](virt.ld) выбирает
+его по точному имени файла. Этот пример рассчитан на фиксированный состав образа.
+
+Единственный системный вызов — выход без возврата. Перед `ecall` задача
+передаёт номер 1 в `a7`, статус ABI в `a0` и результат в `a1`.
+Обработчик работает на стеке ядра. [Функция completion](tasks.lsyn)
+принимает результат только при нулевом статусе и правильном номере вызова.
+При ошибке в поле результата попадает `mcause`. Планировщик исключает
+завершённую задачу из очереди сразу, даже если срок таймера ещё не наступил.
+
+После завершения обеих задач QEMU возвращает 0 при успехе, 9 при ошибке
+первой задачи, 10 при ошибке второй и 11 при ошибках обеих. Код 12
+обозначает отказ проверки режима возврата или настроек PMP.
+[Тест](../../../compiler/tests/cli_riscv_tasks.py) проверяет запрет чтения
+чужого стека, записи в код и обращения к UART, а также исполнение со стека,
+недопустимые вызовы и испорченный `sp`. В момент одиночной ошибки обе
+задачи ещё активны. Итог второй сверяется с независимым расчётом.
+
 ## Физические страницы (ADR 1073)
 
 [Модуль std.frames](../../../stdlib/std/frames.lsyn) управляет одним участком
@@ -72,7 +109,7 @@ function check_region(base: UInt[64], limit: UInt[64]) -> Option[Bool]:
 остановки системы. Метаданные пула нужны только при загрузке.
 [Тест QEMU](../../../compiler/tests/cli_riscv_tasks.py) заполняет промежуток
 контрольными данными и проверяет их после завершения обеих задач.
-Аппаратной защиты промежутка пока нет.
+С ADR 1074 обеим задачам закрыт доступ к промежутку.
 
 ## Вытеснение двух задач (ADR 1072)
 
@@ -92,7 +129,7 @@ function check_region(base: UInt[64], limit: UInt[64]) -> Option[Bool]:
 аварийном стеке содержат текущий контекст, ещё 272 байта в BSS хранят
 приостановленный контекст. Перед переключением проверяются номер,
 готовность и границы стека следующей задачи. Возврат происходит через `mret`.
-Задачи работают в одном адресном пространстве в M-mode, без изоляции памяти.
+С ADR 1074 обе задачи выполняются в U-mode. Ядро и планировщик остаются в M-mode.
 
 Для запуска из корня репозитория выполните команды ниже. Сохраните имя
 `work.o`, по которому скрипт линковки определяет диапазон инструкций задачи.
@@ -100,7 +137,7 @@ function check_region(base: UInt[64], limit: UInt[64]) -> Option[Bool]:
 ```sh
 src=examples/kernel/riscv64
 out=$(mktemp -d)
-for fn in work schedule report; do
+for fn in work schedule report completion; do
     syntrel emit-object "$src/tasks.lsyn" "$fn" "$out/$fn.o" riscv64-virt --stack-guard --export "$fn"
 done
 syntrel emit-object "$src/stacks.lsyn" stacks "$out/stacks.o" riscv64-virt --stack-guard --export stacks
@@ -108,7 +145,7 @@ syntrel emit-object "$src/trap.lsyn" fault "$out/trap.o" riscv64-virt --stack-gu
 llvm-mc -I "$src" -triple=riscv64-unknown-none-elf -mattr=+m,+a,+c,+zicsr,+zifencei \
     -filetype=obj "$src/tasks.S" -o "$out/tasks.o"
 ld.lld -m elf64lriscv --no-relax --no-undefined -static -T "$src/virt.ld" \
-    "$out/tasks.o" "$out/stacks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/trap.o" -o "$out/tasks.elf"
+    "$out/tasks.o" "$out/stacks.o" "$out/work.o" "$out/schedule.o" "$out/report.o" "$out/completion.o" "$out/trap.o" -o "$out/tasks.elf"
 llvm-nm -u "$out/tasks.elf"
 qemu-system-riscv64 -machine virt -smp 1 -m 128M -bios none -display none \
     -icount shift=3 -monitor none -serial stdio -nic none -kernel "$out/tasks.elf"

@@ -115,10 +115,18 @@ trap_entry:
     csrw mtvec, t0
     sd t1, 48(sp)
     csrr t0, mcause
+    .ifdef MULTITASK
+    # Dispatch U traps on the trusted stack, never through the saved user sp.
+    csrr t1, mstatus
+    srli t1, t1, 11
+    andi t1, t1, 3
+    beqz t1, timer_interrupt
+    .else
     li t1, 0x8000000000000007
     beq t0, t1, timer_interrupt
 
-    # All other causes are terminal.
+    .endif
+    # Unhandled machine traps are terminal.
     csrr t1, mepc
     csrr t2, mtval
     la sp, trap_stack_top
@@ -156,10 +164,12 @@ timer_interrupt:
     csrr t1, mstatus
     sd t0, 256(sp)
     sd t1, 264(sp)
-    la a7, trap_stack_bottom
     .ifdef MULTITASK
-    call choose_task
+    call user_trap
+resume_user:
+    call install_access
     .else
+    la a7, trap_stack_bottom
     call timer_update
     .endif
     ld t0, 256(sp)

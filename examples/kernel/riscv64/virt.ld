@@ -3,11 +3,24 @@ ENTRY(_start)
 MEMORY { ram (rwx) : ORIGIN = 0x80000000, LENGTH = 16M }
 SECTIONS {
     .text : { KEEP(*(.text.start))
+        . = ALIGN(DEFINED(syntrel_entry_stack_as_work) ? 4096 : 4);
+        user_begin = .;
+        *(.user.entry)
         work_begin = .;
-        *work.o(.text .text.*)
+        work.o(.text .text.*)
+        */work.o(.text .text.*)
         work_end = .;
+        . = ALIGN(DEFINED(syntrel_entry_stack_as_work) ? 4096 : 4);
+        user_end = .;
         *(.text .text.*) } > ram
-    .rodata : { *(.rodata .rodata.* .srodata .srodata.* .lang_stack) } > ram
+    .rodata : ALIGN(8) {
+        . = ALIGN(DEFINED(syntrel_entry_stack_as_work) ? 4096 : 8);
+        user_data_begin = .;
+        work.o(.rodata .rodata.* .srodata .srodata.* .lang_stack)
+        */work.o(.rodata .rodata.* .srodata .srodata.* .lang_stack)
+        . = ALIGN(DEFINED(syntrel_entry_stack_as_work) ? 4096 : 4);
+        user_data_end = .;
+        *(.rodata .rodata.* .srodata .srodata.* .lang_stack) } > ram
     .data : { *(.data .data.* .sdata .sdata.*) } > ram
     .bss (NOLOAD) : ALIGN(8) {
         bss_start = .;

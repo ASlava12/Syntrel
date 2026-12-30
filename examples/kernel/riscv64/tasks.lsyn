@@ -5,7 +5,10 @@ from std import riscv_virt
 function schedule(current: UInt[64], ready: UInt[64], deadline: UInt[64]) -> (UInt[64], UInt[64]):
     effects [io]
     val now = riscv_virt.ticks()
-    if now < deadline:
+    # An exit removes the current slot even before its deadline.
+    if current >= 64:
+        return (64, 0)
+    if now < deadline and ((ready >> current) & 1) != 0:
         return (current, deadline)
     var selected = current
     if deadline != 0:
@@ -45,3 +48,11 @@ function report(first: UInt[64], second: UInt[64], preempted_first: UInt[64], pr
     if not riscv_virt.put_hex(preempted_second):
         return false
     return riscv_virt.put_byte(10)
+
+# A user trap terminates this slot. Only exit(value) with successful ABI status
+# counts as a normal completion. Fault results carry mcause for diagnostics.
+function completion(cause: UInt[64], syscall: UInt[64], status: UInt[64], value: UInt[64]) -> (UInt[64], UInt[64]):
+    effects []
+    if cause == 8 and syscall == 1 and status == 0:
+        return (value, 0)
+    return (cause, 1)
