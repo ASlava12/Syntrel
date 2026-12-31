@@ -41,7 +41,7 @@ inline syntrel_file_status error(DWORD code=GetLastError()) {
 
 // Use ordinary drive paths. Do not pass device names, network paths or
 // NTFS alternate streams to CreateFileW, even when supplied as UTF-8.
-inline std::wstring local_path(std::string_view path) {
+inline std::wstring local_path(std::string_view path, bool directory=false) {
     if (path.empty() || path.size()>32767*4 || path.find('\0')!=path.npos) return {};
     if (!utf8::valid(path)) return {};
     std::wstring name;
@@ -56,7 +56,7 @@ inline std::wstring local_path(std::string_view path) {
     }
     if (name.size()>=32767) return {};
     std::replace(name.begin(),name.end(),L'/',L'\\');
-    if (name.starts_with(L"\\\\") || name.back()==L'\\' || name.find(L':',2)!=name.npos) return {};
+    if (name.starts_with(L"\\\\") || (!directory && name.back()==L'\\') || name.find(L':',2)!=name.npos) return {};
     DWORD size=GetFullPathNameW(name.c_str(),0,nullptr,nullptr);
     if (size<4 || size>32767) return {};
     std::wstring full(size,L'\0');
@@ -64,6 +64,9 @@ inline std::wstring local_path(std::string_view path) {
     DWORD written=GetFullPathNameW(name.c_str(),size,full.data(),nullptr);
     if (written<3 || written>=size) return {};
     full.resize(written);
+    // Keep the separator of a drive root. Regular file paths still reject
+    // trailing separators, even when the file exists without one.
+    if (directory) while (full.size()>3 && full.back()==L'\\') full.pop_back();
     if (full[1]!=L':' || full[2]!=L'\\' || full.find(L':',2)!=full.npos) return {};
     for (size_t pos=3;pos<full.size();) {
         auto end=full.find(L'\\',pos);

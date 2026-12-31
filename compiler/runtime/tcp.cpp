@@ -917,7 +917,7 @@ static int take_local_listener() {
 static Reply directory_path(std::string_view path) {
     if (path.empty() || path.find('\0')!=path.npos) return {2};
 #ifdef _WIN32
-    auto full=files::win::local_path(path);
+    auto full=files::win::local_path(path,true);
     if (full.empty()) return {2};
     files::win::Handle dir;
     dir.value=CreateFileW(full.c_str(),FILE_READ_ATTRIBUTES,
@@ -959,7 +959,7 @@ static Reply directory_entries(std::string_view path) {
         return true;
     };
 #ifdef _WIN32
-    auto full=files::win::local_path(path);
+    auto full=files::win::local_path(path,true);
     if (full.empty()) return {2};
     files::win::Handle dir;
     dir.value=CreateFileW(full.c_str(),FILE_LIST_DIRECTORY|FILE_READ_ATTRIBUTES,

@@ -23,6 +23,10 @@ function main() -> Result[ExitStatus]:
             case system.EntryKind.Other:
                 stdout.write_line("o " + entry.name)?
     assert system.directory("empty")?.is_empty()
+    assert system.directory("empty/")?.is_empty()
+    assert system.directory("./")?.length() == entries.length()
+    assert system.directory_path("empty/")? == system.directory_path("empty")?
+    assert files.read_bytes("data.txt/").is_err()
     assert system.directory("missing").is_err()
     assert system.directory("data.txt").is_err()
     assert system.directory("alias").is_err()
