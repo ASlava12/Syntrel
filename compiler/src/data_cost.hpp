@@ -15,11 +15,15 @@ struct ListEstimate {
     bool exact;
 };
 struct ListWorkPlan {
+    struct Loop {std::uint64_t trips;std::vector<BlockId> body;};
+    std::unordered_map<BlockId,Loop> loops;
     std::unordered_map<Reg,ListEstimate> updates;
     std::unordered_map<BlockId,std::size_t> range_ids;
     std::unordered_map<std::size_t,std::string> summaries;
 };
 ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget);
+using ListPlans=std::unordered_map<const Function*,ListWorkPlan>;
+std::string entry_list_work(const VerifiedModule& module,std::optional<std::size_t> budget,ListPlans& plans);
 
 // Only an unchanged visible input can carry attribution across a call.
 inline std::size_t forwarded_parameter(const Function& fn,const Instruction& call,std::size_t arg) {

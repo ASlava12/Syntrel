@@ -225,7 +225,8 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         }
     }
     std::cerr<<"Data plan | collection updates, slices and joins | bounds | no execution\n";
-    std::unordered_map<const Function*,detail::ListWorkPlan> estimates;
+    detail::ListPlans estimates;
+    if (auto text=detail::entry_list_work(module,budget,estimates);!text.empty()) std::cerr<<text<<"\n";
     unsigned count=0;
     for (const auto& [key,site]:sites) {
         if (count++==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
@@ -2779,7 +2780,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     }
     if (command=="start" || command=="start-jit" || command=="check" || command=="build")
         out<<entry_help;
-    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares completed range updates with a budget.\n";
+    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";

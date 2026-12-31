@@ -284,6 +284,8 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
                 for (auto r:args) result=join(result,one(r));
             }
             lists.insert_or_assign(id,result);
+            if (!depth && inst.op==Op::List)
+                costs.emplace(id,ListEstimate{{},charge(element,result,true),true});
             continue;
         }
         if (!collection_update(inst)) continue;
@@ -346,8 +348,10 @@ ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std:
             if (range.integer_payload) analysis.range_payloads.insert(*range.integer_payload);
     }
     analysis.run(0);
-    ListWorkPlan plan{std::move(analysis.costs),{},{}};
+    ListWorkPlan plan;
+    plan.updates=std::move(analysis.costs);
     for (const auto& range:ranges) {
+        plan.loops.emplace(range.header,ListWorkPlan::Loop{range.trips,range.body});
         // Up to 32 bits of instruction count and two 64-bit factors.
         llvm::APInt total(160,0);
         bool exact=true;
@@ -374,6 +378,137 @@ ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std:
         for (auto block:range.body) plan.range_ids.emplace(block,id);
     }
     return plan;
+}
+
+namespace {
+// Work on a path that reaches a normal return. A lower bound may still
+// disprove a proposed budget, but can never certify that it is sufficient.
+struct PathWork {
+    llvm::APInt bytes{192,0};
+    bool exact=true;
+    void add(const PathWork& other,std::uint64_t times=1) {
+        if (!times) return;
+        bool mul=false,sum=false;
+        auto amount=other.bytes.umul_ov(llvm::APInt(bytes.getBitWidth(),times),mul);
+        bytes=bytes.uadd_ov(amount,sum);
+        if (mul || sum) bytes.setAllBits();
+        exact&=other.exact && !mul && !sum;
+    }
+    void merge(const PathWork& other) {
+        exact&=other.exact && bytes==other.bytes;
+        if (other.bytes.ult(bytes)) bytes=other.bytes;
+    }
+};
+
+struct EntryWork {
+    const VerifiedModule& module;
+    std::optional<std::size_t> budget;
+    ListPlans& plans;
+    std::unordered_map<const Function*,PathWork> totals{};
+    // Bound the number of additional function plans kept for the entry.
+    std::size_t remaining=128;
+
+    PathWork analyze(const Function& fn,unsigned depth) {
+        PathWork unknown;
+        unknown.exact=false;
+        if (auto it=totals.find(&fn);it!=totals.end()) return it->second;
+        if (depth>8 || !remaining) return unknown;
+        --remaining;
+        totals.emplace(&fn,unknown); // recursive edges
+        auto [it,fresh]=plans.try_emplace(&fn);
+        if (fresh) it->second=list_work_plan(module,fn,budget);
+        const auto& plan=it->second;
+        std::unordered_map<Reg,const Type*> types;
+        for (const auto& p:fn.parameters) types.emplace(p.id,&p.type);
+        for (const auto& block:fn.blocks) {
+            for (const auto& p:block.parameters) types.emplace(p.id,&p.type);
+            for (const auto& inst:block.instructions) types.emplace(inst.result.id,&inst.result.type);
+        }
+        auto block_work=[&](BlockId id) {
+            PathWork work;
+            for (const auto& inst:fn.blocks[id].instructions) {
+                const auto op=inst.op;
+                if (op==Op::Call) {
+                    work.add(analyze(module.function(inst.callee),depth+1));
+                } else if (op==Op::List || (inst.result.type.is_list() && collection_update(inst))) {
+                    auto price=plan.updates.find(inst.result.id);
+                    if (price==plan.updates.end() || !price->second.minimum) work.exact=false;
+                    else {
+                        work.add(PathWork{llvm::APInt(192,*price->second.minimum)});
+                        work.exact&=price->second.exact;
+                    }
+                } else if (op==Op::CallIndirect || op==Op::TaskGroup || op==Op::ProcessPipeline ||
+                           inst.result.type.indirect_array() ||
+                           ((op==Op::Slice || op==Op::TrySlice) && types.at(inst.operands[0])->is_collection()) ||
+                           ((op==Op::Equal || op==Op::NotEqual) && types.at(inst.operands[0])->has_list_equality())) {
+                    work.exact=false;
+                }
+            }
+            return work;
+        };
+
+        // Contract counted ranges into one node before merging incoming
+        // paths. Leave an unrecognized cycle unknown, never count it once.
+        const auto size=fn.blocks.size();
+        std::vector<std::size_t> incoming(size);
+        std::vector<bool> body(size);
+        for (const auto& [header,range]:plan.loops)
+            for (auto id:range.body) body[id]=true;
+        auto edges=[&](BlockId id,auto visit) {
+            const auto& exit=fn.blocks[id].exit;
+            if (plan.loops.contains(id)) visit(exit.edges[1].target);
+            else for (const auto& edge:exit.edges) visit(edge.target);
+        };
+        std::deque<BlockId> pending;
+        for (BlockId id=0;id<size;++id)
+            if (!body[id]) edges(id,[&](BlockId target){++incoming[target];});
+        for (BlockId id=0;id<size;++id)
+            if (!body[id] && !incoming[id]) pending.push_back(id);
+        std::vector<std::optional<PathWork>> paths(size);
+        paths[0]=PathWork{};
+        std::optional<PathWork> returned;
+        auto merge=[](std::optional<PathWork>& path,const PathWork& next) {
+            if (path) path->merge(next);
+            else path=next;
+        };
+        while (!pending.empty()) {
+            auto id=pending.front();
+            pending.pop_front();
+            auto& path=paths[id];
+            if (path) {
+                if (auto loop=plan.loops.find(id);loop!=plan.loops.end()) {
+                    auto trips=loop->second.trips;
+                    path->add(block_work(id),trips+1);
+                    if (trips) for (auto b:loop->second.body) path->add(block_work(b),trips);
+                } else path->add(block_work(id));
+                if (fn.blocks[id].exit.kind==ExitKind::Return) merge(returned,*path);
+            }
+            edges(id,[&](BlockId target) {
+                if (path) merge(paths[target],*path);
+                if (!--incoming[target]) pending.push_back(target);
+            });
+        }
+        for (auto count:incoming) if (count) return unknown;
+        totals.at(&fn)=returned.value_or(unknown);
+        return totals.at(&fn);
+    }
+};
+}
+
+std::string entry_list_work(const VerifiedModule& module,std::optional<std::size_t> budget,ListPlans& plans) {
+    for (const auto& fn:module.get().functions) {
+        if ((!fn.entry_attribute && !fn.implicit_script) || fn.imported_entry) continue;
+        auto work=EntryWork{module,budget,plans}.analyze(fn,0);
+        if (work.bytes.isZero()) return {};
+        llvm::SmallString<64> digits;
+        work.bytes.toStringUnsigned(digits);
+        std::string text="  entry list work: ";
+        if (!work.exact) text+="at least ";
+        text+=digits.str().str()+" logical bytes";
+        if (budget && work.bytes.ugt(*budget)) text+=" | exceeds --list-work-bytes "+std::to_string(*budget);
+        return text;
+    }
+    return {};
 }
 
 // A CFG loop alone says nothing about growth. Track only edges that preserve

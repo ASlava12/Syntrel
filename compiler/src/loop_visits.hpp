@@ -58,6 +58,7 @@ inline llvm::APInt range_bodies(llvm::APInt distance,llvm::APInt delta,
 
 // A complete traversal executes each of these blocks once per range item.
 struct StraightRange {
+    BlockId header;
     std::uint64_t trips;
     std::vector<BlockId> body;
     std::optional<std::pair<Reg,std::size_t>> integer_payload{};
@@ -1066,7 +1067,7 @@ inline LoopVisits loop_visits(const Function& f,
         // A visit ceiling is not a trip count. Only a constant top-level
         // range with an unconditional path back to the header is exact.
         if (ranges && loop && !parent[h] && defs.at(*exit.value)->op==Op::IsVariant) {
-            StraightRange range{loop->trips,{}};
+            StraightRange range{h,loop->trips,{}};
             // Canonical Int payload uses whole 64-bit words. Equal endpoint
             // widths suffice only when the progression cannot cross a
             // smaller representation near zero.

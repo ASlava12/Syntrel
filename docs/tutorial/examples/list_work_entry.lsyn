@@ -1,0 +1,11 @@
+function fill():
+    var items: List[Int] = []
+    for i in range(3):
+        items.append(i)
+    assert items.length() == 3
+
+fill()
+fill()
+var other = [1, 2]
+other.append(3)
+assert other.length() == 3

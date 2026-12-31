@@ -149,7 +149,10 @@ ignore symbol(true)
     for args in (["--data-cost", "--list-work-bytes", "319"], ["--list-work-bytes", "319", "--data-cost"]):
         plan = run("check", *args, source)[1]
         assert "8 iterations | direct list updates: 320 logical bytes | exceeds --list-work-bytes 319" in plan, plan
-    assert "exceeds" not in run("check", "--data-cost", "--list-work-bytes", "320", source)[1]
+    plan = run("check", "--data-cost", "--list-work-bytes", "320", source)[1]
+    assert "entry list work: 352 logical bytes | exceeds --list-work-bytes 320" in plan, plan
+    assert plan.count("exceeds") == 1, plan
+    assert "exceeds" not in run("check", "--data-cost", "--list-work-bytes", "352", source)[1]
     # The initial empty list costs another 32 bytes outside this loop.
     for mode in ("start", "start-jit"):
         run(mode, "--list-work-bytes", "351", source, error="E_LIMIT")
@@ -176,6 +179,41 @@ ignore symbol(true)
     source.write_text("var a = [1, 2]\nfor i in range(3):\n    a[0] = 4\nignore a\n")
     plan = run("check", "--data-cost", "--list-work-bytes", "119", source)[1]
     assert "at least 120 logical bytes | exceeds" in plan, plan
+
+    def entry_work(program, count, exact=True):
+        source.write_text(program)
+        plan = run("check", "--data-cost", "--list-work-bytes", str(count-1), source)[1]
+        lower = "" if exact else "at least "
+        label = f"entry list work: {lower}{count} logical bytes"
+        assert label + f" | exceeds --list-work-bytes {count-1}" in plan, plan
+        boundary = run("check", "--data-cost", "--list-work-bytes", str(count), source)[1]
+        assert label + "\n" in boundary, boundary
+        for mode in ("start", "start-jit"):
+            profile = run(mode, "--data-cost", source)[1]
+            actual = int(profile.split("list work: ")[1].split()[0])
+            assert actual == count if exact else actual >= count, profile
+
+    entry = lesson.with_name("list_work_entry.lsyn").read_text()
+    entry_work(entry, 456)
+    entry_work("function unused():\n    ignore [1, 2, 3, 4, 5]\n\n" + entry, 456)
+    entry_work("function make():\n    ignore [1, 2]\n\nfor i in range(3):\n    make()\n    ignore [3]\n", 552)
+    entry_work("ignore [1]\nfor i in range(0):\n    ignore [3, 4]\n", 72)
+    branch = """function choose(flag: Bool):
+    if flag:
+        ignore [1, 2]
+    else:
+        ignore [3, 4, 5]
+    ignore [7]
+
+choose(true)
+"""
+    entry_work(branch, 184, False)
+    entry_work(branch.replace("choose(true)", "choose(false)"), 184, False)
+    entry_work(branch.replace("[3, 4, 5]", "[3, 4]"), 184)
+    entry_work("val a = [1, 2]\nassert a == a\n", 112, False)
+    entry_work("ignore [1]\n" * 25, 1800)
+    source.write_text("function library() -> List[Int]:\n    return [1, 2]\n")
+    assert "entry list work" not in run("check", "--data-cost", source)[1]
 
     def check_work(program, estimates, observed):
         source.write_text(program)
