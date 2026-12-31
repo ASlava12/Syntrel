@@ -22,6 +22,7 @@ struct NativeOptions {
     // Raw process objects must link without a diagnostic runtime.
     bool failure_details{};
     bool reserve_list_growth{}; // Lazy capacity hints for exclusive range appends.
+    bool reserve_blob_growth{}; // Fixed backing for a linear Text/Bytes recurrence.
     friend bool operator==(const NativeOptions&,const NativeOptions&)=default;
 };
 struct NativeSite {

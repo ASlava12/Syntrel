@@ -38,7 +38,10 @@ std::uint64_t range_reservation(const ListWorkPlan::Buffers& loop);
 RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<std::size_t> elements,bool reserve);
 ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget);
 using BlobPlan=std::unordered_map<Reg,std::string>;
-BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit);
+struct BlobReservation {std::uint64_t seed,capacity;bool prepend;};
+using BlobReservations=std::unordered_map<Reg,BlobReservation>;
+BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit,
+                        BlobReservations* reservations=nullptr);
 using ListPlans=std::unordered_map<const Function*,ListWorkPlan>;
 struct EntryEstimate {
     std::string text;

@@ -235,6 +235,40 @@ syntrel_blob* syntrel_blob_concat(syntrel_blob_context* c,const syntrel_blob* a,
     auto size=a->view().size()+b->view().size();
     return create(c,size,[&](std::string& data){data.reserve(size);data.append(a->view());data.append(b->view());});
 }
+// Published ranges stay immutable. Extend only into unused bytes of a
+// fixed allocation. Each result gets its own length and scalar-count cache.
+syntrel_blob* syntrel_blob_concat_reserved(syntrel_blob_context* c,const syntrel_blob* a,const syntrel_blob* b,
+                                           uint64_t seed,uint64_t capacity,uint32_t prepend) {
+    auto fallback=[&]{return syntrel_blob_concat(c,a,b);};
+    auto* old=prepend?b:a;
+    auto part=(prepend?a:b)->view();
+    auto n=old->data.length;
+    if (a==b || part.empty() || capacity>SYNTREL_BLOB_RESERVE_BYTES || capacity>c->maximum ||
+        n>capacity || part.size()>capacity-n) return fallback();
+    auto size=n+part.size();
+    if (n==seed && capacity>size && capacity<=c->account.limit-c->account.live) {
+        auto result=create_node(c,size,[&](syntrel_blob& value) {
+            auto storage=std::make_shared<std::string>(capacity,'\0');
+            auto base=storage->data();
+            auto out=base+(prepend?capacity-size:0);
+            if (a->data.length) std::memcpy(out,a->data.bytes,a->data.length);
+            if (b->data.length) std::memcpy(out+a->data.length,b->data.bytes,b->data.length);
+            value.publish_range(std::move(storage),{out,size},base);
+        },UINT64_MAX);
+        return result?result:fallback();
+    }
+    auto base=old->reservation;
+    if (!base || old->low!=1) return fallback();
+    auto high=old->high.load(std::memory_order_relaxed);
+    if ((high && !(old->cacheable() && (high&syntrel_blob::cached))) ||
+        old->owner.use_count()!=1 || old->owner->size()!=capacity ||
+        old->data.bytes!=base+(prepend?capacity-n:0)) return fallback();
+    return create_node(c,size,[&](syntrel_blob& value) {
+        auto out=base+(prepend?capacity-size:0);
+        std::memcpy(prepend?out:base+n,part.data(),part.size());
+        value.publish_range(old->owner,{out,size},base);
+    },UINT64_MAX);
+}
 int32_t syntrel_blob_compare(const syntrel_blob* a,const syntrel_blob* b) {
     int order=a->view().compare(b->view());return order<0?-1:order>0?1:0;
 }

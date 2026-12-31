@@ -16,8 +16,10 @@ struct syntrel_blob {
     using Shared=std::shared_ptr<const std::string>;
     static constexpr std::size_t share_min=65536;
     syntrel_blob_prefix data{};
-    // The published length is the discriminator. A fresh or cached node
-    // has an empty view and owns a string, even if a builder throws.
+    // Only reserved ranges can have a shared owner below share_min.
+    // The pointer addresses the fixed allocation, never a resizable string.
+    char* reservation{};
+    // Fresh and cached nodes own a string, even if a builder throws.
     union {
         std::string bytes;
         Shared owner;
@@ -37,11 +39,12 @@ struct syntrel_blob {
         assert(!shared());
         return bytes;
     }
-    const Shared* shared() const noexcept { return data.length>=share_min?&owner:nullptr; }
-    void publish_range(Shared source,std::string_view view) noexcept {
-        assert(!shared() && view.size()>=share_min);
+    const Shared* shared() const noexcept { return reservation || data.length>=share_min?&owner:nullptr; }
+    void publish_range(Shared source,std::string_view view,char* fixed=nullptr) noexcept {
+        assert(!shared() && (fixed || view.size()>=share_min));
         std::destroy_at(&bytes);
         std::construct_at(&owner,std::move(source));
+        reservation=fixed;
         data={view.data(),view.size()};
     }
     void publish() {

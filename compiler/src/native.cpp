@@ -665,6 +665,8 @@ class Generator {
     bool process_;
     bool profile_costs_{};
     bool reserve_list_growth_{};
+    bool reserve_blob_growth_{};
+    detail::BlobReservations blob_reservations_;
     std::unordered_map<Reg,std::uint64_t> reservations_;
     bool failure_details_{};
     uint32_t index_parameter_{},index_calculation_{};
@@ -3088,6 +3090,12 @@ class Generator {
             return checked_blob(runtime("syntrel_blob_join",ptr(),{ptr(),ptr(),i64()},
                 {blob_context_,text_join_scratch_,b_.getInt64(args.size())}),error_site,location,return_type);
         case Op::Add:
+            if (auto it=blob_reservations_.find(inst.result.id);it!=blob_reservations_.end()) {
+                const auto& hint=it->second;
+                return checked_blob(runtime("syntrel_blob_concat_reserved",ptr(),{ptr(),ptr(),ptr(),i64(),i64(),i32()},
+                    {blob_context_,value,args[1],b_.getInt64(hint.seed),b_.getInt64(hint.capacity),b_.getInt32(hint.prepend)}),
+                    error_site,location,return_type);
+            }
             return checked_blob(runtime("syntrel_blob_concat",ptr(),{ptr(),ptr(),ptr()},{blob_context_,value,args[1]}),
                                 error_site,location,return_type);
         case Op::Index: case Op::GetIndex: {
@@ -3650,7 +3658,8 @@ class Generator {
     }
     void emit_cost(detail::CostKind kind,Op op,uint32_t location,llvm::Value* before,llvm::Value* result,
                    llvm::Value* original,llvm::Value* shifted,
-                   llvm::Value* capacity=nullptr,llvm::Value* occupied=nullptr,llvm::Value* detach_mode=nullptr) {
+                   llvm::Value* capacity=nullptr,llvm::Value* occupied=nullptr,llvm::Value* detach_mode=nullptr,
+                   llvm::Value* accumulator=nullptr) {
         using K=detail::CostKind;
         auto tag=[&](K k){return b_.getInt32(static_cast<uint32_t>(k));};
         llvm::Value* mode=tag(kind);
@@ -3676,10 +3685,11 @@ class Generator {
             llvm::Value* copied=b_.getInt64(0);
             if (kind==K::Text || kind==K::Bytes) {
                 allocation=runtime("syntrel_blob_capacity",i64(),{ptr()},{payload});
-                // Concat and join write the whole output. A slice can
-                // retain the input or publish a range on the same owner.
                 copied=bytes;
-                if (op==Op::Slice || op==Op::TrySlice) {
+                if (accumulator) {
+                    auto* shared=runtime("syntrel_blob_shares_storage",i32(),{ptr(),ptr()},{accumulator,payload});
+                    copied=b_.CreateSelect(b_.CreateIsNull(shared),bytes,b_.CreateSub(bytes,blob_length(accumulator)));
+                } else if (op==Op::Slice || op==Op::TrySlice) {
                     auto* shared=runtime("syntrel_blob_shares_storage",i32(),{ptr(),ptr()},{original,payload});
                     copied=b_.CreateSelect(b_.CreateIsNull(shared),bytes,b_.getInt64(0));
                 }
@@ -3847,9 +3857,11 @@ class Generator {
             } else handles(p.type,regs.at(p.id),parameter_owned);
         }
         reservations_.clear();
-        if (reserve_list_growth_ && f.blocks.size()>=3 && code_.module) {
+        blob_reservations_.clear();
+        if ((reserve_list_growth_ || reserve_blob_growth_) && f.blocks.size()>=3 && code_.module) {
             auto plan=detail::list_work_plan(*code_.module,f,{});
-            for (const auto& [reg,loop]:plan.buffers) {
+            if (reserve_blob_growth_) detail::blob_work_plan(f,plan,{},&blob_reservations_);
+            if (reserve_list_growth_) for (const auto& [reg,loop]:plan.buffers) {
                 auto capacity=detail::range_reservation(loop);
                 if (capacity && capacity<=SYNTREL_LIST_RESERVE_BYTES/slot_stride(loop.appends.front()->result.type.elements.front()))
                     reservations_.emplace(reg,capacity);
@@ -4558,8 +4570,12 @@ class Generator {
                 default: codegen_error("operation not implemented by native backend");
                 }
                 if (previous_caller) runtime("syntrel_profile_pop",b_.getVoidTy(),{i64()},{previous_caller});
-                if (cost!=detail::CostKind::None)
-                    emit_cost(cost,inst.op,location,before,value,args.empty()?nullptr:args[0],shifted,capacity,occupied,detach_mode);
+                if (cost!=detail::CostKind::None) {
+                    llvm::Value* accumulator=nullptr;
+                    if (auto it=blob_reservations_.find(inst.result.id);it!=blob_reservations_.end())
+                        accumulator=args[it->second.prepend?1:0];
+                    emit_cost(cost,inst.op,location,before,value,args.empty()?nullptr:args[0],shifted,capacity,occupied,detach_mode,accumulator);
+                }
                 if (has_cow && creates_local_list(inst.op) && inst.result.type.is_list())
                     local_results.emplace(inst.result.id,b_.getInt32(1));
                 else if (has_cow && forwards_local_list(inst.op,inst.result.type))
@@ -5461,7 +5477,7 @@ public:
               const NativeOptions& options,bool process=false,std::optional<ProcessSource> source={})
         : context_(context),module_(module),b_(context),code_(code),root_(root),
           integer_bits_(std::min(options.integer_bits,4096u)),process_(process),
-          reserve_list_growth_(options.reserve_list_growth),
+          reserve_list_growth_(options.reserve_list_growth),reserve_blob_growth_(options.reserve_blob_growth),
           failure_details_(process && options.failure_details),process_limits_(options.process_limits),artifact_source_(source),
           entry_(detail::describe_native_entry(root_,process_)),guarded_stack_(process && options.process_limits.call_depth==SIZE_MAX) {}
     // A library probe needs the process runtime slots but has no entry

@@ -1209,6 +1209,49 @@ assert window.length() == 5
                    subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr):
         assert "payload copied: 24 bytes | shared 0 bytes" in report, report
         assert "payload copied: 17 bytes | shared 0 bytes" in report, report
+    reserve_blob = "--reserve-blob-growth"
+    for driver in ("check", "start-jit", "build"):
+        assert reserve_blob in run("--help", driver)[0]
+    run("check", reserve_blob, loop, error="requires --data-cost")
+    run("start-jit", reserve_blob, reserve_blob, loop, error="duplicate --reserve-blob-growth")
+    for example, copied, shared in ((loop, 128, 4032), (packet, 9, 15)):
+        plan = run("check", reserve_blob, "--data-cost", example)[1]
+        assert f"with exclusive reserve: {copied} bytes copied" in plan, plan
+        expected = f"payload copied: {copied} bytes | shared {shared} bytes"
+        assert expected in run("start-jit", reserve_blob, "--data-cost", example)[1]
+        for level in ("-O0", "-O2"):
+            run("build", level, reserve_blob, "--data-cost", example, output)
+            report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr
+            assert expected in report, report
+    session = subprocess.run([cli, "build", "--session", reserve_blob, "--reserve-list-growth", "--data-cost", loop, output],
+                             input="\n:quit\n", text=True, capture_output=True, check=True, timeout=30)
+    assert "AOT object reused" in session.stdout, session
+    report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr
+    assert "payload copied: 128 bytes | shared 4032 bytes" in report and "old slots copied 0 bytes" in report, report
+    for budget, limit in (("--blob-bytes", "63"), ("--blob-live-bytes", "200")):
+        original = run("start-jit", budget, limit, loop, error="E_LIMIT")
+        assert original == run("start-jit", reserve_blob, budget, limit, loop, error="E_LIMIT"), original
+
+    source.write_text("""var text = "!"
+var kept: List[Text] = []
+for i in range(5):
+    kept.append(text)
+    text = "я" + text
+assert text == "яяяяя!"
+assert kept[0] == "!" and kept[1] == "я!" and kept[4] == "яяяя!"
+""")
+    assert "exclusive reserve" not in run("check", reserve_blob, "--data-cost", source)[1]
+    assert run("start-jit", reserve_blob, "--data-cost", source) == run("start-jit", "--data-cost", source)
+    source.write_text("""var text = ""
+for i in range(33000):
+    text = text + "я"
+assert text.scalar_length() == 33000
+assert text.byte_length() == 66000
+""")
+    report = run("start-jit", reserve_blob, "--data-cost", source)[1]
+    assert "payload copied: 66000 bytes | shared 1088967000 bytes" in report, report
+    source.write_text(source.read_text().replace("33000", "600000"))
+    assert "exclusive reserve" not in run("check", reserve_blob, "--data-cost", source)[1]
     source.write_text("""val part = "🌱"
 var word = "a"
 for i in range(3):

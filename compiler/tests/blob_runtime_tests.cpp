@@ -847,6 +847,51 @@ void fields() {
         check(syntrel_blob_live(ctx.get())==data.size() && syntrel_blob_peak(ctx.get())==data.size(),"zero payload allocation");
     }
 }
+void reserved_concat() {
+    for (bool prepend:{false,true}) {
+        auto ctx=context(1024,4096);
+        auto* c=ctx.get();
+        auto seed=make(c,"!",true),part=make(c,"я",true);
+        auto extend=[&](syntrel_blob* old) {
+            return syntrel_blob_concat_reserved(c,prepend?part:old,prepend?old:part,1,7,prepend);
+        };
+        auto first=extend(seed);
+        check(first && first->view()==(prepend?"я!":"!я") && syntrel_blob_scalar_length(first)==2,"first reserved view");
+        check(!syntrel_blob_retain_one(c,first),"retain old version");
+        auto detached=extend(first);
+        check(detached && !syntrel_blob_shares_storage(first,detached),"pinned input falls back");
+        check(!syntrel_blob_release_one(c,first) && !syntrel_blob_release_one(c,detached),"drop aliases");
+        auto second=extend(first);
+        check(second && syntrel_blob_shares_storage(first,second) && second->view()==(prepend?"яя!":"!яя") &&
+              syntrel_blob_scalar_length(second)==3 && syntrel_blob_scalar_length(first)==2,"extend without changing old view");
+        auto fork=extend(first);
+        check(fork && !syntrel_blob_shares_storage(first,fork) && fork->view()==second->view(),"overlapping branch detaches");
+        check(!syntrel_blob_release_one(c,first),"retire earlier view");
+        auto final=extend(second);
+        check(final && syntrel_blob_shares_storage(second,final) && final->view()==(prepend?"яяя!":"!яяя") &&
+              syntrel_blob_scalar_length(final)==4 && syntrel_blob_scalar_length(second)==3,"finish reserved view");
+        for (auto v:{seed,part,second,fork,final}) check(!syntrel_blob_release_one(c,v),"release reserved result");
+        check(!syntrel_blob_live(c),"release logical charges");
+    }
+    auto ctx=context(100000,500000);
+    auto c=ctx.get();
+    auto seed=make(c,std::string(65536,'a')),suffix=make(c,"b");
+    auto first=syntrel_blob_concat_reserved(c,seed,suffix,65536,65540,0);
+    syntrel_blob* slice=nullptr;
+    check(first && !syntrel_blob_text_slice(c,first,1,65537,&slice) && slice &&
+          syntrel_blob_shares_storage(first,slice),"large slice shares reserved storage");
+    auto next=syntrel_blob_concat_reserved(c,first,suffix,65536,65540,0);
+    check(next && !syntrel_blob_shares_storage(first,next) && slice->view().ends_with("ab") &&
+          next->view().ends_with("abb"),"large view forces copy");
+    auto tight=context(64,7);
+    auto a=make(tight.get(),"a"),b=make(tight.get(),"b");
+    auto x=syntrel_blob_concat_reserved(tight.get(),a,b,1,64,0);
+    check(x && !x->reservation && x->view()=="ab","oversized hint falls back");
+    auto y=syntrel_blob_concat_reserved(tight.get(),x,b,1,64,0);
+    check(y && syntrel_blob_live(tight.get())==7,"charge ordinary live bytes");
+    check(!syntrel_blob_concat_reserved(tight.get(),y,b,1,64,0) &&
+          syntrel_blob_status(tight.get())==SYNTREL_BLOB_MEMORY && y->view()=="abb","reject without mutation");
+}
 void cache_limits() {
     using lang::detail::BlobCache;
     BlobCache cache;
@@ -968,6 +1013,6 @@ void cursor() {
 
 }
 int main() {
-    try {integer_text();unicode();scalar_cache();json_strings();storage_boundary();large_ranges();ascii_comparison();byte_range();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();scalar_cache();json_strings();storage_boundary();large_ranges();ascii_comparison();byte_range();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();reserved_concat();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

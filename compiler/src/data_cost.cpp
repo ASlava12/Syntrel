@@ -1,5 +1,6 @@
 #include "data_cost.hpp"
 #include "lang/list_runtime.h"
+#include "lang/blob_runtime.h"
 #include "loop_visits.hpp"
 #include "list_ownership.hpp"
 #include <llvm/ADT/SmallString.h>
@@ -667,7 +668,8 @@ std::string blob_report(std::uint64_t first,std::uint64_t step,std::uint64_t tri
 }
 }
 
-BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit) {
+BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit,
+                        BlobReservations* reservations) {
     BlobPlan reports;
     BlobFacts facts;
     // Process a range as one node. Other cycles stay unresolved rather than
@@ -724,9 +726,11 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
         auto edge=&block.exit.edges.front();
         for (auto b:loop.body) {
             const auto& body=fn.blocks[b];
-            for (std::size_t i=0;i<body.parameters.size();++i)
-                if (auto it=origins.find(edge->arguments[i]);it!=origins.end())
-                    origins.emplace(body.parameters[i].id,it->second);
+            for (std::size_t i=0;i<body.parameters.size();++i) {
+                auto source=edge->arguments[i];
+                auto it=origins.find(source);
+                origins.emplace(body.parameters[i].id,it==origins.end()?source:it->second);
+            }
             edge=&body.exit.edges.front();
         }
         for (std::size_t i=0;i<block.parameters.size();++i) {
@@ -755,11 +759,44 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
                 facts.erase(it);
             else it->second={seed.bytes+bytes*loop.trips,seed.parts+parts*loop.trips};
         }
+        // A single concat must read the header value directly and feed
+        // its result back to that same parameter. Keep operand order.
+        if (reservations && loop.trips>1) {
+            auto origin=[&](Reg r){return origins.contains(r)?origins.at(r):r;};
+            std::unordered_map<Reg,Reg> carried;
+            std::unordered_set<Reg> escapes,returned;
+            for (std::size_t i=0;i<block.parameters.size();++i) {
+                auto source=origin(edge->arguments[i]);
+                carried.emplace(block.parameters[i].id,source);
+                if (!returned.insert(source).second) escapes.insert(source);
+            }
+            // Avoid reserving space when a list, call or slice may retain
+            // an intermediate version. The runtime still checks sharing.
+            for (auto b:loop.body) for (const auto& inst:fn.blocks[b].instructions) {
+                if ((inst.op==Op::Add && inst.result.type.is_blob()) || inst.op==Op::ByteLength ||
+                    inst.op==Op::ScalarLength || inst.op==Op::Equal || inst.op==Op::NotEqual) continue;
+                for (auto r:inst.operands) escapes.insert(origin(r));
+            }
+            for (auto b:loop.body) for (const auto& inst:fn.blocks[b].instructions) {
+                auto id=inst.result.id;
+                if (inst.op!=Op::Add || !inst.result.type.is_blob() || !facts.contains(id)) continue;
+                auto root=facts.at(id).root;
+                if (!root || !steps.contains(*root) || !facts.contains(*root) || carried.at(*root)!=id) continue;
+                if (escapes.contains(*root) || escapes.contains(id) || returned.contains(*root)) continue;
+                auto step=steps.at(*root).bytes,capacity=facts.at(*root).bytes;
+                bool prepend=origin(inst.operands[1])==*root;
+                if (!prepend && origin(inst.operands[0])!=*root) continue;
+                if (!step || capacity>SYNTREL_BLOB_RESERVE_BYTES || (limit && capacity>*limit)) continue;
+                reservations->emplace(id,BlobReservation{facts.at(id).bytes-step,capacity,prepend});
+            }
+        }
         for (auto r:sites) {
             const auto& size=facts.at(r);
             if (size.root && !steps.contains(*size.root)) continue;
             auto step=size.root?steps.at(*size.root).bytes:0;
             reports.emplace(r,blob_report(size.bytes,step,loop.trips,true,limit));
+            if (reservations && reservations->contains(r))
+                reports.at(r)+=" | with exclusive reserve: "+std::to_string(reservations->at(r).capacity)+" bytes copied";
         }
         publish(exit);
     }

@@ -262,6 +262,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_blob_decode);
         REGISTER(syntrel_blob_encode);
         REGISTER(syntrel_blob_concat);
+        REGISTER(syntrel_blob_concat_reserved);
         REGISTER(syntrel_blob_join_list);
         REGISTER(syntrel_blob_join);
         REGISTER(syntrel_blob_from_integer);

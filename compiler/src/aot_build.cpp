@@ -696,6 +696,7 @@ LinkSnapshot::Digest project_digest(const SourceProject& project,std::string_vie
     number(static_cast<unsigned>(options.optimization));
     number(options.integer_bits);
     number(options.reserve_list_growth);
+    number(options.reserve_blob_growth);
     number(profile);
     return hash.final();
 }

@@ -222,6 +222,7 @@ syntrel start-jit --data-cost docs/tutorial/examples/data_cost.lsyn
 В [примере с двумя добавлениями за итерацию](docs/tutorial/README.md#сколько-буферов-потребуется-за-цикл) `syntrel check --data-cost --list-elements 8 docs/tutorial/examples/list_range_buffers.lsyn` укажет на второе добавление третьей итерации.
 Чтобы [выделить один буфер для цикла](docs/tutorial/README.md#как-выделить-один-буфер-для-цикла), добавьте `--reserve-list-growth` к `check --data-cost`, `start-jit` или `build`. По умолчанию резервирование выключено.
 Чтобы [найти превышение размера строки](docs/tutorial/README.md#как-найти-превышение-размера-строки), выполните `syntrel check --data-cost --blob-bytes 63 docs/tutorial/examples/data_cost_loop.lsyn`. План укажет на 32-ю итерацию.
+Для [сборки строк в одном буфере](docs/tutorial/README.md#как-собирать-строку-в-одном-буфере) сравните `syntrel start-jit --data-cost docs/tutorial/examples/data_cost_loop.lsyn` с запуском, добавив `--reserve-blob-growth` перед именем файла.
 Строка [`entry list work`](docs/tutorial/README.md#как-узнать-бюджет-программы) учитывает и создание списка. В этом примере нужно 352 логических байта. Пометка `at least` указывает нижнюю границу.
 При разных расходах план показывает диапазон, если известны обе границы. С [лимитом 300](docs/tutorial/README.md#где-закончится-бюджет) в примере `list_work_entry.lsyn` он указывает третью итерацию второго вызова `fill()`.
 При исчерпании `--list-work-bytes` сообщение показывает цену операции и остаток бюджета в логических байтах.

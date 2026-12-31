@@ -34,6 +34,10 @@ syntrel_blob* syntrel_blob_join_list(syntrel_blob_context*,const syntrel_blob*,c
 syntrel_blob* syntrel_blob_join(syntrel_blob_context*,syntrel_blob* const*,uint64_t);
 syntrel_blob* syntrel_blob_from_integer(syntrel_blob_context*,const uint8_t*,uint32_t width,int32_t is_signed);
 syntrel_blob* syntrel_blob_concat(syntrel_blob_context*,const syntrel_blob*,const syntrel_blob*);
+#define SYNTREL_BLOB_RESERVE_BYTES (1024u * 1024u)
+/* Preserve both inputs. A nonzero prepend selects the right accumulator. */
+syntrel_blob* syntrel_blob_concat_reserved(syntrel_blob_context*,const syntrel_blob*,const syntrel_blob*,
+                                         uint64_t seed,uint64_t capacity,uint32_t prepend);
 int32_t syntrel_blob_compare(const syntrel_blob*,const syntrel_blob*);
 uint32_t syntrel_blob_index(const syntrel_blob*,int64_t index,int32_t text); /* UINT32_MAX = out of bounds */
 syntrel_blob* syntrel_blob_slice(syntrel_blob_context*,syntrel_blob*,uint32_t mask,
