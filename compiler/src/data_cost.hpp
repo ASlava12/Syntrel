@@ -37,7 +37,11 @@ struct ListEstimate {
     };
     std::optional<Growth> growth{};
 };
+struct SlotProof {
+    bool no_copy{},no_buffer{};
+};
 struct ListWorkPlan {
+    std::unordered_map<Reg,SlotProof> native_slots;
     struct Loop {std::uint64_t trips;std::vector<BlockId> body;};
     std::unordered_map<BlockId,Loop> loops;
     struct Buffers {

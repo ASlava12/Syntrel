@@ -13,13 +13,89 @@
 #include <unordered_set>
 
 namespace lang::detail {
+// Only record guarantees that survive runtime limits and failed speculative
+// reservations. A fresh constructor has at least length slots. Removing the
+// last element preserves them unless the list becomes empty (list.cpp).
+static std::unordered_map<Reg,SlotProof> slot_proofs(const Function& fn) {
+    std::unordered_map<Reg,SlotProof> proven;
+    std::unordered_set<Reg> empty;
+    bool updates=false;
+    for (const auto& block:fn.blocks) for (const auto& i:block.instructions) {
+        if (!i.result.type.is_list()) continue;
+        updates|=is_list_resize(i.op) || i.op==Op::ReplaceIndex;
+        if ((i.op==Op::List && i.operands.empty()) ||
+            (i.op==Op::Constant && i.literal->items().empty()))
+            empty.insert(i.result.id);
+    }
+    if (!updates) return proven;
+
+    struct Storage {std::uint64_t size,capacity;};
+    for (const auto& block:fn.blocks) {
+        // Never carry exclusive ownership over an unexamined edge or backedge.
+        std::unordered_map<Reg,Storage> owned;
+        std::unordered_map<Reg,std::uint64_t> numbers;
+        for (const auto& i:block.instructions) {
+            const auto id=i.result.id;
+            const auto& args=i.operands;
+            if (i.op==Op::Constant && i.result.type.is_integer()) {
+                const auto& bits=i.literal->bits;
+                if ((!i.result.type.is_signed() || !bits.isNegative()) && bits.getActiveBits()<64)
+                    numbers.emplace(id,bits.getZExtValue());
+            } else if (i.op==Op::Sub && !i.literal && i.result.type.is_integer() &&
+                       numbers.contains(args[0]) && numbers.contains(args[1])) {
+                auto a=numbers.at(args[0]),b=numbers.at(args[1]);
+                if (a>=b) numbers.emplace(id,a-b);
+            }
+            if (i.op==Op::List && !i.index)
+                owned.emplace(id,Storage{args.size(),args.size()});
+            const bool update=is_list_resize(i.op) || (i.op==Op::ReplaceIndex && i.result.type.is_list());
+            if (update) {
+                const auto source=args.front();
+                const bool insert=i.op==Op::ListInsert,remove=i.op==Op::ListRemove;
+                const bool grow=!remove && i.op!=Op::ReplaceIndex;
+                if (grow && empty.contains(source)) proven[id].no_copy=true;
+                if (owned.contains(source) && !i.transferred.empty() && i.transferred.front()==0) {
+                    auto state=owned.at(source);
+                    if (grow && !state.size) {
+                        // This includes growth after a removal freed the final slot.
+                        proven[id].no_copy=true;
+                        owned.emplace(id,Storage{1,1});
+                    } else if (!grow || state.size<state.capacity) {
+                        bool end=true;
+                        if (insert || remove)
+                            end=state.size && numbers.contains(args[1]) &&
+                                numbers.at(args[1])==state.size-(remove?1:0);
+                        // An interior insertion/removal shifts slots even on reuse.
+                        proven[id]={end,true};
+                        if (grow) ++state.size;
+                        if (remove && state.size) {
+                            --state.size;
+                            if (!state.size) state.capacity=0;
+                        }
+                        owned.emplace(id,state);
+                    }
+                }
+            }
+            // Retaining a handle, including in an aggregate or another call,
+            // invalidates this local proof. A last use alone cannot rule it out.
+            if (i.op==Op::ListLength && owned.contains(args[0]))
+                numbers.emplace(id,owned.at(args[0]).size);
+            if (i.op!=Op::ListLength && i.op!=Op::Index && i.op!=Op::GetIndex && i.op!=Op::CheckIndex)
+                for (auto operand:args) owned.erase(operand);
+        }
+    }
+    return proven;
+}
+
 // Only admit audited MIR operations. Native aggregates retain blob handles,
-// and indexing reads a scalar. Literal initialization is outside this check.
-static const char* data_risk(const Instruction& inst,DataBound bound,const std::unordered_set<Reg>& empty) {
+// and indexing reads a scalar or an element handle.
+static const char* data_risk(const Instruction& inst,DataBound bound,const std::unordered_map<Reg,SlotProof>& proofs) {
     const bool buffers=bound==DataBound::ListBuffer;
     const bool slots=bound==DataBound::ListCopy;
     const bool blobs=bound==DataBound::BlobCopy;
     const auto& result=inst.result.type;
+    if (auto proof=proofs.find(inst.result.id);proof!=proofs.end() &&
+        ((slots && proof->second.no_copy) || (buffers && proof->second.no_buffer))) return nullptr;
     switch (inst.op) {
     case Op::Constant:
         // Includes lists embedded in tuples, enum payloads and indirect arrays.
@@ -43,7 +119,6 @@ static const char* data_risk(const Instruction& inst,DataBound bound,const std::
     case Op::ListAppend: case Op::ListAppendCow: case Op::ListInsert:
         if (blobs) return nullptr;
         if (buffers) return "list growth or detachment may allocate a slot buffer";
-        if (empty.contains(inst.operands.front())) return nullptr;
         return inst.op==Op::ListInsert?"insertion may copy or shift existing slots":
                                        "append may copy existing slots on growth or detachment";
     case Op::ReplaceIndex: case Op::ListRemove:
@@ -107,21 +182,14 @@ std::size_t check_data_bound(const VerifiedModule& module,const Function& root,c
     std::unordered_set<const Function*> seen{&root};
     for (std::size_t i=0;i<work.size();++i) {
         const auto& fn=*work[i].fn;
-        // Transfer is not proof of capacity or exclusivity. An empty SSA
-        // value, however, has no old slots even when growth detaches it.
-        std::unordered_set<Reg> empty;
-        if (check.bound==DataBound::ListCopy)
-            for (const auto& block:fn.blocks) for (const auto& inst:block.instructions)
-                if (inst.result.type.is_list() && ((inst.op==Op::List && inst.operands.empty()) ||
-                    (inst.op==Op::Constant && inst.literal->items().empty())))
-                    empty.insert(inst.result.id);
+        const auto proofs=check.bound==DataBound::BlobCopy?std::unordered_map<Reg,SlotProof>{}:slot_proofs(fn);
         for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
             if (inst.op==Op::Call) {
                 const auto* target=functions.at(inst.callee);
                 if (seen.insert(target).second) work.push_back({target,i,&inst.span});
                 continue;
             }
-            if (auto* cause=data_risk(inst,check.bound,empty)) {
+            if (auto* cause=data_risk(inst,check.bound,proofs)) {
                 std::vector<RelatedSpan> notes;
                 for (auto j=i;j;j=work[j].parent)
                     notes.push_back({"called from "+work[work[j].parent].fn->name,*work[j].call});
@@ -707,6 +775,7 @@ ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std:
     analysis.run(0);
     ListWorkPlan plan;
     plan.updates=std::move(analysis.costs);
+    plan.native_slots=slot_proofs(fn);
     check_length_snapshots(fn,plan);
     range_buffers(fn,ranges,analysis.lists,plan);
     for (const auto& range:ranges) {

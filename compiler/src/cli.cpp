@@ -308,10 +308,17 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             auto [entry,fresh]=estimates.try_emplace(site.fn);
             auto& plan=entry->second;
             if (fresh) plan=detail::list_work_plan(module,*site.fn,budget);
+            // Logical bounds also cover the interpreter. Refine only the
+            // native buffer report with proven ownership and spare capacity.
+            auto proof=plan.native_slots.find(inst.result.id);
+            bool in_place=proof!=plan.native_slots.end() && proof->second.no_buffer;
+            if (in_place)
+                std::cerr<<"    native buffer per update: proven in place | "
+                         <<(proof->second.no_copy?"no old slots moved":"suffix may shift")<<"\n";
             if (auto cost=plan.updates.find(inst.result.id);cost!=plan.updates.end()) {
                 estimate=&cost->second;
                 if (!estimate->text.empty()) std::cerr<<"    logical bytes per update: "<<estimate->text<<"\n";
-                if (auto growth=estimate->growth) {
+                if (auto growth=estimate->growth;growth && !in_place) {
                     const auto& g=*growth;
                     auto upper=std::min(g.upper,elements.value_or(SIZE_MAX));
                     if (upper<g.required) {

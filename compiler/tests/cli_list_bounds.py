@@ -117,3 +117,87 @@ assert retained.length() == 2 and values.length() == 3
         assert "new slot buffers: 1 | reserved 1 bytes | old slots copied 0 bytes" in report, report
         assert "append (detach shared)" in report
         assert "new slot buffers: 1 | reserved 3 bytes | old slots copied 2 bytes" in report, report
+
+    # A consuming write to a local list preserves the allocation. A removal
+    # at the end opens one slot, usable by append or insert at length().
+    revise = """function revise(x: UInt[8]) -> List[UInt[8]]:
+    var items: List[UInt[8]] = [x, 2, 3]
+    items[1] = x
+    ignore items.remove_at(items.length() - 1)
+    items.append(x)
+    return items
+
+assert revise(7).length() == 3
+"""
+    for operation in ("items.append(x)", "items.insert(items.length(), x)"):
+        path.write_text(revise.replace("items.append(x)", operation))
+        plan = check("--data-cost", copy, "revise", path)
+        assert plan.count("proven in place | no old slots moved") == 3, plan
+        assert "if insufficient space" not in plan
+        assert "main.lsyn:2:" in reject(buffer, "revise", path)
+        subprocess.run([cli, "build", "--data-cost", path, exe], check=True)
+        for command in ([cli, "start-jit", "--data-cost", path], [exe]):
+            report = subprocess.run(command, capture_output=True, text=True, check=True).stderr
+            assert "slot buffers 1 | reserved 3 bytes | old slots copied 0 bytes" in report, report
+            assert report.count("new slot buffers: 0") == 3, report
+
+    # In-place shifts are still moves. Exhausting the spare slot also
+    # invalidates the proof, even with no aliases.
+    for original, replacement, line in (
+        ("items.length() - 1", "1", 4),
+        ("items.append(x)", "items.insert(0, x)", 5),
+        ("items.append(x)", "items.append(x)\n    items.append(x)", 6),
+        ("items[1] = x", "val old = items\n    items[1] = x\n    assert old[1] == 2", 4),
+        ("items[1] = x", "val holder = [items]\n    items[1] = x\n    assert holder[0][1] == 2", 4),
+    ):
+        path.write_text(revise.replace(original, replacement))
+        failure = reject(copy, "revise", path)
+        assert f"main.lsyn:{line}:" in failure, failure
+        if line == 5:
+            assert "proven in place | suffix may shift" in check("--data-cost", path)
+
+    # The final removal frees the slot buffer. Growing from empty cannot
+    # move an old slot, but needs a new buffer.
+    path.write_text(revise.replace("[x, 2, 3]", "[x]").replace("items[1] = x\n    ", "")
+                    .replace("== 3", "== 1"))
+    plan = check("--data-cost", copy, "revise", path)
+    assert plan.count("proven in place") == 1, plan
+    report = subprocess.run([cli, "start-jit", "--data-cost", path],
+                            capture_output=True, check=True, text=True).stderr
+    assert "slot buffers 2 | reserved 2 bytes | old slots copied 0 bytes" in report
+
+    # There is spare capacity, but a second owner now needs the previous value.
+    path.write_text(revise.replace("items.append(x)", """val snapshot = items
+    items.append(x)
+    assert snapshot.length() == 2"""))
+    assert "main.lsyn:6:" in reject(copy, "revise", path)
+    report = subprocess.run([cli, "start-jit", "--data-cost", path],
+                            capture_output=True, check=True, text=True).stderr
+    assert "new slot buffers: 1 | reserved 3 bytes | old slots copied 2 bytes" in report
+
+    # A branch can replace the list by an equally long, full buffer.
+    path.write_text(revise.replace("items.append(x)", """if x == 7:
+        items = [x, x]
+    items.append(x)"""))
+    assert "main.lsyn:7:" in reject(copy, "revise", path)
+    plan = check("--data-cost", path)
+    assert "if insufficient space" in plan, plan
+
+    # Exhaust both endpoints and all interior positions of small lists.
+    # The first move is at removal unless it takes the last element.
+    for size in range(1, 7):
+        values = ", ".join(["x"] * size)
+        for start in range(size):
+            for end in range(size):
+                path.write_text(f"""function revise(x: UInt[8]) -> List[UInt[8]]:
+    var items: List[UInt[8]] = [{values}]
+    ignore items.remove_at({start})
+    items.insert({end}, x)
+    return items
+""")
+                if start == end == size - 1:
+                    check(copy, "revise", path)
+                else:
+                    failure = reject(copy, "revise", path)
+                    line = 3 if start != size - 1 else 4
+                    assert f"main.lsyn:{line}:" in failure, (size, start, end, failure)
