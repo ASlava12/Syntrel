@@ -278,11 +278,8 @@ Diagnostic index_error(const Value& index,std::size_t length,const Span& at,bool
     // Don't expand a very large arbitrary Int just to explain a bad index.
     const auto width=index.type.is_signed()?index.bits.getSignificantBits():index.bits.getActiveBits();
     auto position=width<=128?numeric::format_integer(index):std::string("<more than 128 bits>");
-    auto detail=" (index "+position+", length "+std::to_string(length);
-    if (text) detail+=" Unicode scalars";
-    if (insert) detail+=", insertion allows 0 through "+std::to_string(length);
     return Diagnostic("E_INDEX",sequence_bounds_message(false,text),at,
-                      {{detail+")",at,RelatedSpan::Kind::RuntimeDetail}});
+                      {{detail::index_detail(position,length,text,insert),at,RelatedSpan::Kind::RuntimeDetail}});
 }
 // A task cannot acquire a pin on its parent's list storage. Otherwise a
 // list returned unchanged by a worker would force the parent to detach,

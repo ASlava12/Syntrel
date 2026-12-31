@@ -1,0 +1,8 @@
+function last_or(items: List[Int], fallback: Int) -> Int:
+    val count = items.length()
+    if count == 0:
+        return fallback
+    return items[count - 1]
+
+assert last_or([10, 20, 30], 0) == 30
+assert last_or([], 0) == 0

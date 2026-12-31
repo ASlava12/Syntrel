@@ -34,6 +34,7 @@ inline std::optional<Reg> index_operand(const Instruction& inst) {
 // separate origin, even when it happens to equal a function argument.
 inline bool index_calculation(const Instruction& inst) {
     switch (inst.op) {
+    case Op::ListLength: case Op::ArrayLength: case Op::ByteLength: case Op::ScalarLength:
     case Op::Add: case Op::Sub: case Op::Mul: case Op::Neg:
     case Op::FloorDiv: case Op::Mod: case Op::Shl: case Op::Shr:
     case Op::BitNot: case Op::BitAnd: case Op::BitOr: case Op::BitXor:

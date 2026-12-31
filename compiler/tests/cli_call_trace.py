@@ -109,6 +109,7 @@ def check_bounds(program, sites, detail, flags=(), origin=None, computed=None):
         report = verify(command, expected, "E_INDEX")
         check_origin(report)
         assert message(report) == message(reference) and report.count(detail) == 1, report
+    return message(reference)
 
 
 def trace_session(level):
@@ -168,6 +169,26 @@ with tempfile.TemporaryDirectory() as work:
     for level in ("-O0", "-O2"):
         trace_session(level)
     example = Path(__file__).resolve().parents[2] / "docs/tutorial/examples/index_argument.lsyn"
+    end = example.with_name("index_length.lsyn").read_text().replace("count - 1", "count")
+    hint = ". Indices start at 0. The last valid index is "
+    for flags in ([], ["--trace"], ["--data-cost"]):
+        check_bounds(end, ["5:17", "7:8"], "(index 3, length 3)" + hint + "2.", flags, "", "2:17")
+    for value, method, size, unit in (('"я🌱"', "scalar_length", 2, " Unicode scalars"),
+                                      ('b"abc"', "byte_length", 3, ""),
+                                      ("array.fill(1, 2)", "length", 2, "")):
+        check_bounds(f"val data = {value}\nval pos = data.{method}()\nignore data[pos]\n",
+                     ["3:12"], f"(index {size}, length {size}{unit})" + hint + f"{size-1}.",
+                     origin="", computed="2:11")
+    empty = "var a: List[Int] = []\n"
+    check_bounds(empty + "ignore a[0]\n", ["2:9"], "(index 0, length 0). The sequence is empty. No index is valid.")
+    assert check_bounds(empty + "a.insert(1, 2)\n", ["2:1"], "insertion allows 0 through 0)").endswith(")")
+    for pos in (-3, 4, 2**64 + 3):
+        assert check_bounds(f"val a = [1, 2, 3]\nignore a[{pos}]\n", ["2:9"],
+                            f"(index {pos}, length 3)").endswith(")")
+    source.write_text(empty + "a.insert(a.length(), 1)\na.insert(a.length(), 2)\nassert a == [1, 2]\n")
+    subprocess.run([cli, "build", source, app], check=True, timeout=30)
+    for command in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        subprocess.run(command, check=True, timeout=30)
     column = example.read_text().replace("column = 0", "column = 1")
     # Identical row and column values cannot be distinguished by comparing values.
     for flags in ([], ["--trace"], ["--data-cost"], ["--trace", "--steps", "10000"]):

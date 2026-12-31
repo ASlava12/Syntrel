@@ -6,6 +6,20 @@
 #include <string>
 
 namespace lang::detail {
+// Compare exact decimal values so a negative or wide index cannot look
+// like the length after truncation. No subtraction for empty sequences.
+inline std::string index_detail(const std::string& position,std::uint64_t length,bool text,bool insert) {
+    auto size=std::to_string(length);
+    auto result=" (index "+position+", length "+size;
+    if (text) result+=" Unicode scalars";
+    if (insert) return result+", insertion allows 0 through "+size+")";
+    result+=")";
+    if (!length) result+=". The sequence is empty. No index is valid.";
+    else if (position==size)
+        result+=". Indices start at 0. The last valid index is "+std::to_string(length-1)+".";
+    return result;
+}
+
 // The hosted wrapper publishes only the selected failure after all joins.
 // Nested host invocations restore the enclosing diagnostic on exit.
 struct ProcessFailure {
@@ -73,11 +87,7 @@ struct ProcessFailure {
             return work_error(static_cast<WorkOperation>(static_cast<std::uint32_t>(current->high)),
                               cost_mode(static_cast<CostKind>(current->flags>>ModeShift)),
                               current->low,current->length,current->low==UINT64_MAX);
-        auto size=std::to_string(current->length);
-        auto result=" (index "+current->position()+", length "+size;
-        if (current->flags&Text) result+=" Unicode scalars";
-        if (current->flags&Insert) result+=", insertion allows 0 through "+size;
-        return result+")";
+        return index_detail(current->position(),current->length,current->flags&Text,current->flags&Insert);
     }
 };
 
