@@ -4035,6 +4035,34 @@ assert packet.byte_length() == 13
 Проверьте это командой `syntrel start --blob-bytes 6 growth.lsyn`.
 При запуске без лимита программа соберёт все 13 байтов.
 
+### Как найти превышение внутри функции
+
+Вынесем обе склейки из предыдущего примера в функции. Сохраните
+программу в `wrap.lsyn`.
+
+```lsyn
+function append(borrow data: Bytes) -> Bytes:
+    return data + b"ab"
+
+function wrap(borrow data: Bytes) -> Bytes:
+    return b"!" + append(data)
+
+var packet = b"H"
+for i in range(4):
+    packet = wrap(packet)
+assert packet.byte_length() == 13
+```
+
+Запустите `syntrel check --data-cost --blob-bytes 6 wrap.lsyn`.
+Предупреждение указывает на вызов `wrap(packet)` в цикле. В строке
+`inside call` видно, что на втором проходе потребуется 7 байтов.
+Подсказка `value built here` ведёт к добавлению `b"!"` в `wrap`.
+
+Теперь уменьшите лимит до 5 байтов. В том же проходе уже первая склейка
+потребует 6 байтов. Проследите путь от `wrap(packet)` через `append(data)`
+до `data + b"ab"`. Проверьте место остановки командой
+`syntrel start --blob-bytes 5 wrap.lsyn`.
+
 ### Как извлечь часть пакета
 
 В заголовке пакета часто указана длина данных. Когда начало уже

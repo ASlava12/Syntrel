@@ -2188,6 +2188,94 @@ ignore pack(a, 6)
         assert "iteration start 2 bytes | added earlier this iteration 4 bytes | this operation adds 1 byte | input already above limit" in report, report
 
     check_loop_growth()
+
+    def check_loop_calls():
+        nested = """function frame(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    val tag = a.to_bytes(n)
+    return tag + b"END"
+
+function check_field(borrow a: Array[UInt[8], 32], n: UInt[64]) -> UInt[64]:
+    return frame(a, n).byte_length()
+
+val a = array.fill(65 as UInt[8], 32)
+var output = b"H"
+for i in range(4):
+    assert check_field(a, 4) == 7
+    output = output + b"ab"
+assert output.byte_length() == 9
+"""
+        first = "first estimated limit crossing in loop | direct call"
+        for flags in ((), ("--optimize-data",)):
+            report = plan_for(nested, "--blob-bytes", "6", *flags)
+            assert report.count(first) == 1 and "main.lsyn:11:12" in report.splitlines()[1], report
+            assert "inside call: exceeds --blob-bytes if reached: iteration 1 | needs 7 bytes" in report, report
+            assert report.index("called here:") < report.index("main.lsyn:6:12") < report.index("value built here:") < report.index("main.lsyn:3:16"), report
+            for mode in ("start", "start-jit"):
+                error = run(mode, "--blob-bytes", "6", *flags, source, error="E_LIMIT")[1]
+                assert "needs 7 bytes" in error and "main.lsyn:3:16" in error, error
+        for flags in ((), ("--blob-bytes", "9")):
+            quiet = plan_for(nested, *flags)
+            assert "inside call:" not in quiet and "limit crossing in loop" not in quiet, quiet
+
+        # A small return value does not bound temporary storage. The caller
+        # only guarantees n <= 4, so the warning must remain conditional.
+        bounded = """function frame(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    val tag = a.to_bytes(n)
+    ignore tag + b"END"
+    return b"ok"
+function repeat(borrow a: Array[UInt[8], 32], n: UInt[64]):
+    requires n <= 4
+    for i in range(3):
+        ignore frame(a, n)
+val a = array.fill(0 as UInt[8], 32)
+repeat(a, 2)
+"""
+        report = plan_for(bounded, "--blob-bytes", "6")
+        assert "first possible limit crossing in loop | direct call" in report and first not in report, report
+        assert "last output size: 3 to 7 bytes | may exceed --blob-bytes limit 6 from iteration 1" in report, report
+        assert "return size: 2 bytes" in report, report
+        run("start", "--blob-bytes", "6", source)
+        source.write_text(bounded.replace("repeat(a, 2)", "repeat(a, 4)"))
+        assert "main.lsyn:3:16" in run("start", "--blob-bytes", "6", source, error="E_LIMIT")[1]
+
+        growing = """function append(borrow data: Bytes) -> Bytes:
+    return data + b"ab"
+function wrap(borrow data: Bytes) -> Bytes:
+    return b"!" + append(data)
+var packet = b"H"
+for i in range(4):
+    packet = wrap(packet)
+assert packet.byte_length() == 13
+"""
+        for limit, line, added in [(5, 2, 2), (6, 4, 1)]:
+            report = plan_for(growing, "--blob-bytes", str(limit))
+            assert first in report and f"iteration 2 | needs {limit+1} bytes" in report, report
+            assert f"this operation adds {added} byte" in report, report
+            assert f"main.lsyn:{line}:17" in report.split("value built here:")[1].splitlines()[0], report
+            for mode in ("start", "start-jit"):
+                error = run(mode, "--blob-bytes", str(limit), source, error="E_LIMIT")[1]
+                assert f"main.lsyn:{line}:17" in error, error
+
+        # A temporary may exceed the budget even when the helper returns Unit.
+        inspect = """function inspect(borrow data: Bytes):
+    ignore data + b"***"
+var packet = b"H"
+for i in range(4):
+    inspect(packet)
+    packet = packet + b"ab"
+assert packet.byte_length() == 9
+"""
+        report = plan_for(inspect, "--blob-bytes", "6")
+        assert first in report and "iteration 3 | needs 8 bytes" in report, report
+        assert report.index("main.lsyn:5:5") < report.index("main.lsyn:6:21"), report
+        for mode in ("start", "start-jit"):
+            assert "needs 8 bytes" in run(mode, "--blob-bytes", "6", source, error="E_LIMIT")[1]
+        conditional = inspect.replace('ignore data + b"***"', 'if data.byte_length() == 42:\n        ignore b"abcd" + b"efg"')
+        assert "inside call:" not in plan_for(conditional, "--blob-bytes", "6")
+        identity = growing.replace('return data + b"ab"', 'return data').replace('return b"!" + append(data)', 'return append(data)')
+        assert "inside call:" not in plan_for(identity, "--blob-bytes", "1")
+
+    check_loop_calls()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:

@@ -216,7 +216,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                     } else {
                         report(1,"reuse if local and unique, otherwise detach");
                     }
-                } else if (inst.op==Op::Call && inst.result.type.is_blob()) {
+                } else if (inst.op==Op::Call && (inst.result.type.is_blob() || (blob_limit && fn.blocks.size()>=3))) {
                     report(4,"direct call");
                 } else if (inst.op==Op::Add && inst.result.type.is_blob()) {
                     report(2,"concat: output is the sum of both byte lengths");
@@ -295,7 +295,16 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         auto current=it++;
         const auto& site=current->second;
         const auto& inst=site.fn->blocks[site.block].instructions[site.pc];
-        if (!inst.result.type.is_blob() || !site.lengths.empty() || inst.op==Op::Call) continue;
+        if (!site.lengths.empty()) continue;
+        if (!inst.result.type.is_blob()) {
+            if (inst.op!=Op::Call) continue;
+            auto [plan,fresh]=estimates.try_emplace(site.fn);
+            if (fresh) plan->second=detail::list_work_plan(module,*site.fn,budget);
+            if (plan->second.loops.empty() || !costs_for(site.fn).reports.contains(inst.result.id)) {
+                sites.erase(current);
+                continue;
+            }
+        }
         if (!costs_for(site.fn).notes.first_in_loop.contains(inst.result.id)) continue;
         auto node=sites.extract(current);
         std::get<0>(node.key())=1;
@@ -307,11 +316,18 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         const auto& [priority,file,begin,end,label]=key;
         const auto& block=site.fn->blocks[site.block];
         const auto& inst=block.instructions[site.pc];
+        auto show_site=[&] {
+            if (priority!=1) return show({file,begin,end},label);
+            auto first=costs_for(site.fn).notes.first_in_loop.at(inst.result.id);
+            auto prefix=first==detail::BlobNotes::First::Certain?
+                "first estimated limit crossing in loop | ":"first possible limit crossing in loop | ";
+            show({file,begin,end},prefix+std::string(label));
+        };
         if (inst.op==Op::Call && site.lengths.empty()) {
             const auto& costs=costs_for(site.fn);
             const auto& reports=costs.reports;
             if (auto note=reports.find(inst.result.id);note!=reports.end()) {
-                show({file,begin,end},label);
+                show_site();
                 std::cerr<<"    "<<note->second<<"\n";
                 show_blob_notes(costs,inst.result.id);
                 ++count;
@@ -319,12 +335,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             continue;
         }
         ++count;
-        if (priority==1) {
-            auto first=costs_for(site.fn).notes.first_in_loop.at(inst.result.id);
-            auto prefix=first==detail::BlobNotes::First::Certain?
-                "first estimated limit crossing in loop | ":"first possible limit crossing in loop | ";
-            show({file,begin,end},prefix+std::string(label));
-        } else show({file,begin,end},label);
+        show_site();
         if (!site.lengths.empty()) {
             std::set<std::tuple<std::string_view,uint64_t,uint64_t>> sources;
             for (auto length:site.lengths) {
