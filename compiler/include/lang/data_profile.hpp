@@ -4,6 +4,7 @@
 #include <string_view>
 
 namespace lang::detail {
+inline constexpr std::size_t cost_call_depth=6;
 // Shared between instrumented LLVM code, the JIT recorder and the standalone
 // launcher. None and Update are internal to instruction selection.
 enum class CostKind : std::uint32_t { None, Text, Bytes, Materialize, Reuse, Update, Shift, Detach, Compare, Workers, DetachShared, DetachNonlocal };

@@ -10,6 +10,15 @@ WorkOperation work_operation(Op op);
 std::string_view list_operation(Op op);
 bool collection_update(const Instruction& inst);
 
+// Only an unchanged visible input can carry attribution across a call.
+inline std::size_t forwarded_parameter(const Function& fn,const Instruction& call,std::size_t arg) {
+    auto index=call_argument_offset(call.op)+arg-1;
+    if (index>=call.operands.size()) return 0;
+    for (std::size_t j=0;j<fn.visible_parameter_count();++j)
+        if (fn.parameters[j].id==call.operands[index]) return j+1;
+    return 0;
+}
+
 // Keyed by the update's unique result register across the function.
 struct ListOwner {
     std::vector<RelatedSpan> notes;

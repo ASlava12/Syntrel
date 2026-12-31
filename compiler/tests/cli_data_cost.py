@@ -262,8 +262,10 @@ change({flag})
         assert "main.lsyn:12:1" not in report, report
 
     # A local replacement breaks the chain even when a list parameter exists.
-    source.write_text(forwarded.replace("    add(value, inout xs)",
-                                        "    var local = [value]\n    add(value, inout local)\n    xs = local"))
+    replaced = forwarded.replace("    add(value, inout xs)",
+                                 "    var local = [value]\n    add(value, inout local)\n    xs = local")
+    replaced = replaced.replace("large.length() == 5", "large.length() == 2")
+    source.write_text(replaced)
     plan = run("check", "--data-cost", source)[1]
     assert plan.count("possible caller") == 1 and "forwarded from" not in plan, plan
 
@@ -802,7 +804,9 @@ with tempfile.TemporaryDirectory() as work:
                                       if not line.startswith("   |")], built
         return interpreted, native, built
 
-    for program, line in [(parameters, 7), (indirect, 8)]:
+    indirect_relay = forwarded.replace("    add(value, inout xs)",
+        "    val apply: (Int, inout List[Int]) -> Unit effects [mutate] = add\n    apply(value, inout xs)")
+    for program, line in [(parameters, 7), (indirect, 8), (forwarded, 13), (indirect_relay, 14)]:
         source.write_text(program)
         for report in profiles():
             assert "list work: 608" in report and report.count("inside:") == 2, report
@@ -810,6 +814,34 @@ with tempfile.TemporaryDirectory() as work:
             for cost, number in [(232, line), (112, line - 1)]:
                 row = report.split(f"append (detach nonlocal) | {cost} bytes | calls 1", 1)[1]
                 assert f"main.lsyn:{number}:1" in row.split("inside:", 1)[0], report
+
+    source.write_text(replaced)
+    for report in profiles():
+        assert "append (detach nonlocal) | 224 bytes | calls 2" in report, report
+        assert "main.lsyn:6:5" in report and report.count("inside:") == 1, report
+
+    # A deep first call displaces every saved site. When it returns the
+    # second argument must still resolve to the outermost call.
+    chain = parameters.split("var small")[0]
+    for i in range(8):
+        callee = f"step{i-1}" if i else "add"
+        chain += f"function step{i}(n: Int, inout xs: List[Int]):\n    {callee}(n, inout xs)\n\n"
+    chain += """function both(inout a: List[Int], inout b: List[Int]):
+    step7(2, inout a)
+    add(5, inout b)
+
+var small = [1]
+var large = [1, 2, 3, 4]
+both(inout small, inout large)
+assert small.length() == 2
+assert large.length() == 5
+"""
+    source.write_text(chain)
+    for report in profiles():
+        for cost, call in [(112, "    step4("), (232, "both(")]:
+            number = next(i for i, s in enumerate(chain.splitlines(), 1) if s.startswith(call))
+            row = report.split(f"append (detach nonlocal) | {cost} bytes | calls 1", 1)[1]
+            assert f"main.lsyn:{number}:" in row.split("inside:", 1)[0], report
 
     # Profiled executables carry the same explanations without a work limit
     # or access to the original source. Both modes can occur at one site.
@@ -910,6 +942,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_modes.lsyn", None, ("7:17", "14:5"), returned, "    return ", "2:5"),
         ("data_cost_modes.lsyn", "584", ("7:17", "14:5"), returned, "    return ", "2:5"),
         ("data_cost_parameter.lsyn", "400", ("2:5", "1:1"), "argument passed here", "add(5,", "7:1"),
+        ("data_cost_forward.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "push(5,", "13:1"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "data_cost_condition.lsyn":
@@ -926,7 +959,8 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 for i in range(3):
                     if i:
                         if i == 1:
-                            source.write_text(branch.replace("\n\n", "\n", 1).replace(moved, "\n" + moved, 1))
+                            base = branch if example == "data_cost_forward.lsyn" else branch.replace("\n\n", "\n", 1)
+                            source.write_text(base.replace(moved, "\n" + moved, 1))
                         session.stdin.write("\n")
                         session.stdin.flush()
                     log = []

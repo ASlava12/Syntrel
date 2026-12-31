@@ -156,18 +156,18 @@ struct CostScope {
     CostScope* previous=current;
     const NativeEntry& entry;
     DataCosts* costs;
-    uint32_t caller{};
+    CostCallers callers;
     bool failed{};
     CostScope(const NativeEntry& info,DataCosts* output):entry(info),costs(output) {
         if (costs) costs->sites.clear();
         current=costs?this:nullptr;
     }
     ~CostScope() {current=previous;}
-    static uint32_t exchange(uint32_t site) noexcept {
-        if (!current) return 0;
-        auto old=current->caller;
-        current->caller=site;
-        return old;
+    static uint64_t push(uint32_t site) noexcept {
+        return current?current->callers.push(site):0;
+    }
+    static void pop(uint64_t old) noexcept {
+        if (current) current->callers.pop(old);
     }
     static void record(uint32_t site,const char* operation,uint32_t kind,uint64_t bytes,
                        uint64_t capacity,uint64_t copied) noexcept {
@@ -179,9 +179,13 @@ struct CostScope {
             auto category=static_cast<K>(kind);
             const auto& sites=scope->entry.sites;
             const auto& span=sites.at(site-1).span;
-            auto* origin=scope->caller?&sites.at(scope->caller-1).span:nullptr;
             if (bytes || category==K::Text || category==K::Bytes) {
-                bool parameter=category==K::DetachNonlocal && sites.at(site-1).diagnostic==list_parameter_tag;
+                const auto& raw=sites.at(site-1).diagnostic;
+                bool parameter=category==K::DetachNonlocal && raw.starts_with(list_parameter_tag);
+                auto caller=parameter?scope->callers.origin(raw,[&](uint32_t id)->std::string_view {
+                    return sites.at(id-1).diagnostic;
+                }):scope->callers.nearest;
+                auto* origin=caller?&sites.at(caller-1).span:nullptr;
                 auto& row=scope->costs->record(span,operation,detail::cost_mode(category),bytes,origin,parameter);
                 row.buffers.add(category,bytes,capacity,copied);
                 if (category==K::DetachShared || category==K::DetachNonlocal || category==K::Materialize)
@@ -204,7 +208,8 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
     add("memcmp",&std::memcmp);
     add("bzero",&zero_memory);
     add("syntrel_profile_cost",&CostScope::record);
-    add("syntrel_profile_caller",&CostScope::exchange);
+    add("syntrel_profile_push",&CostScope::push);
+    add("syntrel_profile_pop",&CostScope::pop);
     add("syntrel_process_failure",&detail::ProcessFailure::record);
     add("syntrel_trace_exchange",&detail::CallTrace::exchange);
     add("syntrel_stack_floor",&detail::stack_floor);

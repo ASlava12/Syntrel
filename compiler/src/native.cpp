@@ -552,13 +552,15 @@ std::optional<Type> arithmetic_site(const Instruction& inst) {
 // so a relocated site keeps its explanation, including on object reuse.
 template<class IsText>
 NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId block,std::size_t pc,
-                            bool explain_work,const detail::ListOwners& owners,IsText is_text) {
+                            bool profile,bool explain_work,const detail::ListOwners& owners,IsText is_text) {
     const auto& inst=fn.blocks[block].instructions[pc];
     NativeSite result{inst.span,fn.name,arithmetic_site(inst),inst.diagnostic};
     if (explain_work && inst.transferred.empty() && detail::collection_update(inst))
         result.list_notes=detail::previous_value_uses(*code.module,fn,block,pc);
     else if (auto it=owners.find(inst.result.id);it!=owners.end()) {
-        result.diagnostic=it->second.parameter?list_parameter_tag:list_owner_tag;
+        result.diagnostic=list_owner_tag;
+        if (it->second.parameter)
+            result.diagnostic=std::string(list_parameter_tag)+std::to_string(it->second.parameter)+"\n";
         result.list_notes=it->second.notes;
         const auto& origins=it->second.nonlocal;
         result.nonlocal_count=origins.size();
@@ -582,13 +584,21 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
                 result.diagnostic=detail::range_step_message;
         }
     }
+    if (profile && is_call(inst.op) && result.diagnostic.empty()) {
+        for (std::size_t arg=1;arg+call_argument_offset(inst.op)<=inst.operands.size();++arg) {
+            if (auto param=detail::forwarded_parameter(fn,inst,arg)) {
+                if (result.diagnostic.empty()) result.diagnostic=forwarding_tag;
+                result.diagnostic+=std::to_string(arg)+"\n"+std::to_string(param)+"\n";
+            }
+        }
+    }
     return result;
 }
 
 // Replay the site order of Generator::function with today's spans and
 // messages. Only extra callee locations depend on the lowering decisions.
 void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObject& unit,
-                  std::vector<NativeSite>& sites,bool explain_work) {
+                  std::vector<NativeSite>& sites,bool profile,bool explain_work) {
     const auto& reached=code.blocks.at(fn.name);
     const auto start=sites.size();
     auto extra=unit.callee_sites.begin();
@@ -602,7 +612,7 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
         for (const auto& p:block.parameters) if (p.type.is_text()) text.insert(p.id);
         for (std::size_t pc=0;pc<block.instructions.size();++pc) {
             const auto& inst=block.instructions[pc];
-            sites.push_back(instruction_site(code,fn,n,pc,explain_work,owners,[&](Reg r){return text.contains(r);}));
+            sites.push_back(instruction_site(code,fn,n,pc,profile,explain_work,owners,[&](Reg r){return text.contains(r);}));
             if (inst.result.type.is_text()) text.insert(inst.result.id);
             if (extra!=unit.callee_sites.end() && *extra==sites.size()-start) {
                 const auto& target=*code.definitions.at(inst.callee);
@@ -3797,7 +3807,7 @@ class Generator {
             for (const auto& inst:block.instructions) types.emplace(inst.result.id,inst.result.type);
             for (std::size_t pos=0;pos<block.instructions.size();++pos) {
                 const auto& inst=block.instructions[pos];
-                auto info=instruction_site(code_,f,n,pos,explain_work,owners,
+                auto info=instruction_site(code_,f,n,pos,profile_costs_,explain_work,owners,
                                            [&](Reg r){return types.at(r).is_text();});
                 auto location=site(inst.span,f.name,std::move(info.arithmetic),std::move(info.diagnostic));
                 entry_.sites.back().list_notes=std::move(info.list_notes);
@@ -3848,8 +3858,11 @@ class Generator {
                         occupied=slot_bytes(args[0],true);
                         if (!inst.transferred.empty()) capacity=slot_bytes(args[0]);
                     }
-                    if (is_call(inst.op) && !inst.span.file.starts_with("<std.") && inst.span.file!=detail::iteration_file)
-                        previous_caller=runtime("syntrel_profile_caller",i32(),{i32()},{site_number(location)});
+                    if (is_call(inst.op)) {
+                        bool library=inst.span.file.starts_with("<std.") || inst.span.file==detail::iteration_file;
+                        previous_caller=runtime("syntrel_profile_push",i64(),{i32()},
+                                                {library?b_.getInt32(0):site_number(location)});
+                    }
                 }
                 llvm::Value* value=nullptr;
                 if (inst.op==Op::Constant)
@@ -4438,7 +4451,7 @@ class Generator {
                 }
                 default: codegen_error("operation not implemented by native backend");
                 }
-                if (previous_caller) runtime("syntrel_profile_caller",i32(),{i32()},{previous_caller});
+                if (previous_caller) runtime("syntrel_profile_pop",b_.getVoidTy(),{i64()},{previous_caller});
                 if (cost!=detail::CostKind::None)
                     emit_cost(cost,inst.op,location,before,value,args.empty()?nullptr:args[0],shifted,capacity,occupied,detach_mode);
                 if (has_cow && creates_local_list(inst.op) && inst.result.type.is_list())
@@ -4856,11 +4869,11 @@ class Generator {
                 notes=std::string(list_origin_tag)+std::to_string(notes.size())+"\n"+notes;
             }
             if (!site.list_hints(false).empty()) {
-                notes+=site.diagnostic==list_owner_tag || site.diagnostic==list_parameter_tag?
+                notes+=site.diagnostic==list_owner_tag || site.diagnostic.starts_with(list_parameter_tag)?
                        list_owner_tag:list_uses_tag;
                 append_notes(false);
             }
-            if (site.diagnostic==list_parameter_tag) notes.insert(0,list_parameter_tag);
+            if (site.diagnostic.starts_with(list_parameter_tag)) notes.insert(0,site.diagnostic);
             sites.push_back(make_site(site.span,site.arithmetic?site.arithmetic->str():std::string{},
                                       notes.empty()?site.diagnostic:notes));
         }
@@ -6141,7 +6154,7 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
             const auto& unit=*found->second;
             for (const auto& type:unit.descriptors)
                 plan.descriptors.try_emplace(Partition::descriptor(type),type);
-            replay_sites(code,*fn,unit,merged.sites,profile ||
+            replay_sites(code,*fn,unit,merged.sites,profile,profile ||
                          (options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX));
             units.push_back(found->second);
             ++reused;

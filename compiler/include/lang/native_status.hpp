@@ -1,6 +1,7 @@
 #pragma once
 #include "lang/native_abi.h"
 #include "lang/data_profile.hpp"
+#include <array>
 #include <charconv>
 #include <string>
 #include <string_view>
@@ -33,11 +34,66 @@ inline constexpr std::string_view list_owner_tag="list-owner-v1\n";
 inline constexpr std::string_view list_uses_tag="list-uses-v1\n";
 // One source operation may detach for either reason on successive calls.
 // Length-frame the optional origin so no source path is a delimiter.
-inline constexpr std::string_view list_parameter_tag="list-parameter-v1\n";
+inline constexpr std::string_view list_parameter_tag="list-parameter-v2\n";
+inline constexpr std::string_view forwarding_tag="list-forward-v1\n";
+inline std::size_t cost_number(std::string_view& raw) noexcept {
+    if (raw.empty()) return 0;
+    std::size_t value{};
+    auto end=raw.data()+raw.size();
+    auto [p,ec]=std::from_chars(raw.data(),end,value);
+    if (ec!=std::errc{} || p==end || *p!='\n') {raw={};return 0;}
+    raw.remove_prefix(p-raw.data()+1);
+    return value;
+}
+// The profiled frame saves the displaced site, so recursive calls need
+// neither dynamic allocations nor an unbounded thread-local stack.
+struct CostCallers {
+    std::array<uint32_t,detail::cost_call_depth> sites{};
+    // A library call (zero) preserves the display site but breaks the
+    // forwarding chain. Its argument indices belong to a different call.
+    uint32_t nearest{};
+    uint64_t push(uint32_t site) noexcept {
+        auto old=(uint64_t(nearest)<<32)|sites.back();
+        if (site) nearest=site;
+        for (auto i=sites.size()-1;i;i--) sites[i]=sites[i-1];
+        sites[0]=site;
+        return old;
+    }
+    void pop(uint64_t old) noexcept {
+        nearest=static_cast<uint32_t>(old>>32);
+        for (std::size_t i=1;i<sites.size();++i) sites[i-1]=sites[i];
+        sites.back()=static_cast<uint32_t>(old);
+    }
+    template<class Lookup>
+    uint32_t origin(std::string_view raw,Lookup lookup) const {
+        if (!sites.front() || !raw.starts_with(list_parameter_tag)) return nearest;
+        raw.remove_prefix(list_parameter_tag.size());
+        auto arg=cost_number(raw);
+        std::size_t i=0;
+        while (arg && i+1<sites.size() && sites[i+1]) {
+            auto mapping=lookup(sites[i]);
+            if (!mapping.starts_with(forwarding_tag)) break;
+            mapping.remove_prefix(forwarding_tag.size());
+            std::size_t next=0;
+            while (!mapping.empty()) {
+                auto input=cost_number(mapping);
+                auto parameter=cost_number(mapping);
+                if (input==arg) {next=parameter;break;}
+            }
+            if (!next) break;
+            arg=next;
+            ++i;
+        }
+        return sites[i];
+    }
+};
 inline constexpr std::string_view list_origin_tag="list-origin-v1\n";
 inline std::string_view list_hints(std::string_view raw,detail::CostKind mode) {
     using K=detail::CostKind;
-    if (raw.starts_with(list_parameter_tag)) raw.remove_prefix(list_parameter_tag.size());
+    if (raw.starts_with(list_parameter_tag)) {
+        raw.remove_prefix(list_parameter_tag.size());
+        if (!cost_number(raw)) return {};
+    }
     if (raw.starts_with(list_origin_tag)) {
         raw.remove_prefix(list_origin_tag.size());
         std::size_t length{};

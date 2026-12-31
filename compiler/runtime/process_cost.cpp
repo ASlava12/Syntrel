@@ -22,7 +22,7 @@ struct Row {
 };
 struct Profile {
     std::map<Key,Row> rows;
-    const Site* caller{};
+    lang::CostCallers callers;
     bool failed{};
 };
 // Only the invoking thread owns the report. Worker charges reach the
@@ -72,11 +72,11 @@ using Body=int32_t (*)(const uint8_t*,uint64_t,syntrel_process_outcome*,uint32_t
                        uint64_t*,uint64_t*,uint64_t*,uint64_t*,uint64_t*);
 }
 
-extern "C" uint32_t syntrel_profile_caller(uint32_t id) noexcept {
-    if (!active) return 0;
-    const auto* old=active->caller;
-    active->caller=position(id);
-    return old?static_cast<uint32_t>(old-syntrel_process_info.sites)+1:0;
+extern "C" uint64_t syntrel_profile_push(uint32_t id) noexcept {
+    return active?active->callers.push(id):0;
+}
+extern "C" void syntrel_profile_pop(uint64_t old) noexcept {
+    if (active) active->callers.pop(old);
 }
 extern "C" void syntrel_profile_cost(uint32_t id,const char* operation,uint32_t kind,uint64_t bytes,
                                      uint64_t capacity,uint64_t copied) noexcept {
@@ -89,8 +89,14 @@ extern "C" void syntrel_profile_cost(uint32_t id,const char* operation,uint32_t 
     const auto& text=site->diagnostic;
     View raw=text.size?View(text.data,static_cast<size_t>(text.size)):View{};
     bool parameter=category==Kind::DetachNonlocal && raw.starts_with(lang::list_parameter_tag);
-    bool internal=active->caller && (parameter || name.starts_with("<std.") || name=="<core:iteration>");
-    auto* at=internal?active->caller:site;
+    auto caller=parameter?active->callers.origin(raw,[](uint32_t id) {
+        auto* entry=position(id);
+        if (!entry || !entry->diagnostic.size) return View{};
+        return View(entry->diagnostic.data,static_cast<size_t>(entry->diagnostic.size));
+    }):active->callers.nearest;
+    auto* origin=position(caller);
+    bool internal=origin && (parameter || name.starts_with("<std.") || name=="<core:iteration>");
+    auto* at=internal?origin:site;
     try {
         auto& row=active->rows[Key{{file(*at),at->begin},operation,lang::detail::cost_mode(category),
                                   internal?Position{name,site->begin}:Position{}}];

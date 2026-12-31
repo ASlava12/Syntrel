@@ -148,7 +148,18 @@ struct Frame {
     Charge retained{};
     std::uint32_t slot{};
     std::size_t release_index{};
-    const Span* cost_caller{}; // points into immutable MIR, independent of stack growth
+    const Span* cost_caller{};
+    const Frame* parent{}; // active frames live in a deque
+    const Instruction* incoming{};
+    const Span* origin(std::size_t arg) const {
+        auto* frame=this;
+        for (std::size_t i=1;i<detail::cost_call_depth && frame->parent && frame->incoming;++i) {
+            auto* outer=frame->parent;
+            if (!outer->incoming || !(arg=detail::forwarded_parameter(*outer->function,*frame->incoming,arg))) break;
+            frame=outer;
+        }
+        return frame->cost_caller;
+    }
     Charge root_loans{}; // host-owned inputs kept alive through root return
 };
 Charge charge(const Value& value) {
@@ -218,8 +229,9 @@ struct Budget {
                 auto owner=it->second.find(inst.result.id);
                 if (owner!=it->second.end()) source=&owner->second;
             }
-            auto& row=costs->record(inst.span,detail::list_operation(inst.op),mode,list_work-remaining,cost_caller,
-                                    source && source->parameter && mode=="detach nonlocal");
+            bool parameter=source && source->parameter && mode=="detach nonlocal";
+            auto* origin=parameter?frame->origin(source->parameter):cost_caller;
+            auto& row=costs->record(inst.span,detail::list_operation(inst.op),mode,list_work-remaining,origin,parameter);
             if (source) row.explain(source->for_detach(mode=="detach nonlocal"));
             else if (frame && inst.transferred.empty() && detail::collection_update(inst)) {
                 auto [it,fresh]=profile_reads.try_emplace(&inst);
@@ -298,8 +310,13 @@ Frame make_frame(const Function& f,std::span<const Value* const> args,std::optio
     if (args.size()!=f.parameters.size()) throw Diagnostic("E_ARGUMENT","wrong argument count for "+f.name,f.span);
     Frame frame{&f,0,0,{},dest,{}};
     if (caller) frame.slot=caller->slot;
-    if (caller && call && (budget.costs || budget.list_work!=SIZE_MAX))
+    if (caller && call && (budget.costs || budget.list_work!=SIZE_MAX)) {
         frame.cost_caller=budget.costs && library_site(call->span)?caller->cost_caller:&call->span;
+        if (budget.costs && !library_site(call->span)) {
+            frame.parent=caller;
+            frame.incoming=call;
+        }
+    }
     const auto offset=call?call_argument_offset(call->op):0u;
     std::vector<bool> transferred;
     if (call && !call->transferred.empty()) {

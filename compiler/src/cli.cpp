@@ -248,13 +248,11 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
                 for (auto [outer,call]:callers[fn->name]) {
                     if (arg>call->operands.size()) continue;
                     auto label="possible caller (argument "+std::to_string(arg)+")";
-                    for (std::size_t j=0;j<outer->visible_parameter_count();++j) {
-                        if (outer->parameters[j].id!=call->operands[arg-1]) continue;
-                        label+=", forwarded from parameter "+std::to_string(j+1);
-                        Input next{outer,j+1};
+                    if (auto param=detail::forwarded_parameter(*outer,*call,arg)) {
+                        label+=", forwarded from parameter "+std::to_string(param);
+                        Input next{outer,param};
                         if (std::find(pending.begin(),pending.end(),next)==pending.end())
                             pending.push_back(next);
-                        break;
                     }
                     show(call->span,label);
                     if (!--remaining) break;
