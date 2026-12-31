@@ -141,6 +141,42 @@ ignore symbol(true)
     crowded = "var b = [0]\n" + "b.append(1)\n" * 24 + prefix + "ignore a[n]\n"
     assert "showing 20 of 25" in check_index_plan(crowded, True)
 
+    def check_work(program, estimates, observed):
+        source.write_text(program)
+        assert not run("check", source)[1]
+        plan = run("check", "--data-cost", source)[1]
+        for estimate in estimates:
+            assert "logical bytes per update: " + estimate + "\n" in plan, plan
+        output = Path(work) / "prices"
+        run("build", "--data-cost", source, output)
+        reports = [run(mode, "--data-cost", source)[1] for mode in ("start", "start-jit")]
+        reports.append(subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr)
+        for report in reports:
+            for row in observed:
+                assert row in report, report
+
+    example = lesson.with_name("list_work_plan.lsyn").read_text()
+    check_work(example, ["materialize 152", "in place 104 | detach 192", "in place 128 | detach 152"],
+               ["append (materialize) | 152 bytes", "insert (shift) | 104 bytes",
+                "remove (shift) | 128 bytes", "list work: 496"])
+    check_work("var a: List[UInt[8]] = [1,2]\na.insert(0,3)\n", ["in place 99 | detach 131"],
+               ["insert (shift) | 99 bytes"])
+    check_work("var a = [1,2]\na.append(18446744073709551616)\n", ["reuse 48"],
+               ["append (reuse) | 48 bytes"])
+    check_work("var a = [1,2]\na[0] = 4\nval b = a + [3,4]\nignore b\n",
+               ["reuse 40 | detach 112", "reuse 80 | detach 192"],
+               ["index update (reuse) | 40 bytes", "list concat (reuse) | 80 bytes"])
+    check_work("var a = [1, 2]\nval held = [a]\na.append(3)\nignore held.length()\n",
+               ["reuse 40 | detach 152"], ["append (detach shared) | 152 bytes"])
+    check_work('var a = ["🌱","я"]\na.insert(0,"")\n', ["in place 97 | detach 135"],
+               ["insert (shift) | 97 bytes"])
+    check_work("var rows = [[1,2]]\nrows.append([3,4,5])\n", ["reuse 184"],
+               ["append (reuse) | 184 bytes"])
+    check_work("function make() -> List[Int]:\n    return [1, 2]\nvar a = make()\na.append(3)\n",
+               ["reuse 40 | detach unknown"], ["append (detach nonlocal) | 152 bytes"])
+    source.write_text("function add(x: Int):\n    var a = [1, 2]\n    a.append(x)\nadd(3)\n")
+    assert "logical bytes per update" not in run("check", "--data-cost", source)[1]
+
     # Match the entire first error, including the denied operation and
     # exact remaining credit. No profiling flag is needed.
     def check_credit(limit, expected, flags=()):

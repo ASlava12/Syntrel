@@ -1,0 +1,8 @@
+var items = [1, 2]
+val previous = items
+items.append(3)
+assert previous.length() == 2
+
+items.insert(1, 7)
+ignore items.remove_at(0)
+assert items.length() == 3

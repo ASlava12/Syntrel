@@ -131,6 +131,111 @@ bool collection_update(const Instruction& inst) {
         (inst.op==Op::Add && inst.result.type.is_list());
 }
 
+// Per successful update, in the same logical bytes as Budget::spend_list.
+// Track only straight-line facts. A block input may have a different size
+// on every iteration, even if its register number stays the same.
+std::unordered_map<Reg,std::string> list_work_plan(const Block& block) {
+    using Size=std::optional<std::size_t>;
+    auto add=[](Size a,Size b)->Size {
+        if (!a || !b || *a>=SIZE_MAX-*b) return {};
+        return *a+*b;
+    };
+    struct Shape {
+        Size count;
+        Size payload; // Excludes slots and the outer header.
+        Size uniform; // Payload of any one element, for removal/replacement.
+    };
+    auto charge=[&](const Type& element,Shape s,bool header)->Size {
+        if (!s.count) return {};
+        auto base=list_base_charge(element,*s.count);
+        if (base==SIZE_MAX) return {};
+        return add(base-(header?0:list_logical_header_charge),s.payload);
+    };
+    std::unordered_map<Reg,Shape> lists;
+    std::unordered_map<Reg,const Value*> literals;
+    std::unordered_map<Reg,std::string> costs;
+    auto shape=[&](Reg r) {
+        auto it=lists.find(r);
+        return it==lists.end()?Shape{}:it->second;
+    };
+    auto join=[&](Shape a,Shape b) {
+        if (a.count==0) return b;
+        if (b.count==0) return a;
+        return Shape{add(a.count,b.count),add(a.payload,b.payload),a.uniform==b.uniform?a.uniform:Size{}};
+    };
+    for (const auto& inst:block.instructions) {
+        const auto id=inst.result.id;
+        const auto& type=inst.result.type;
+        const auto& args=inst.operands;
+        if (inst.op==Op::Constant) literals.emplace(id,&*inst.literal);
+        if (!type.is_list()) continue;
+        const auto& element=type.elements.front();
+        auto flat=element.is_fixed_number() || element.is_char() || element.kind==TypeKind::Bool;
+        auto one=[&](Reg r)->Shape {
+            Size payload;
+            if (flat) payload=0;
+            else if (element.is_list()) payload=charge(element.elements.front(),shape(r),true);
+            else if (auto it=literals.find(r);it!=literals.end()) {
+                auto v=it->second->resources();
+                payload=add(add(v.list,v.bigint),v.blob);
+            }
+            return {1,payload,payload};
+        };
+        if (inst.op==Op::List || inst.op==Op::Constant) {
+            Shape result{0,0,{}};
+            if (inst.op==Op::Constant || inst.index) {
+                result.count=inst.index?*inst.index:inst.literal->items().size();
+                if (*result.count && !flat) result.payload={};
+                if (flat) result.uniform=0;
+            } else {
+                for (auto r:args) result=join(result,one(r));
+            }
+            lists.emplace(id,result);
+            continue;
+        }
+        if (!collection_update(inst)) continue;
+        auto input=shape(args.front());
+        const bool remove=inst.op==Op::ListRemove,insert=inst.op==Op::ListInsert;
+        const bool replace=inst.op==Op::ReplaceIndex;
+        auto extra=remove?Shape{0,0,{}}:inst.op==Op::Add?shape(args.back()):one(args.back());
+        auto retained=input;
+        if (remove || replace) {
+            if (input.count==0) continue;
+            if (retained.count) --*retained.count;
+            if (retained.count==0) retained.payload=0;
+            else if (retained.payload && retained.uniform) *retained.payload-=*retained.uniform;
+            else retained.payload={};
+        }
+        auto result=join(retained,extra);
+        lists.emplace(id,result);
+        auto full=charge(element,result,true);
+        auto local=charge(element,extra,false);
+        if (insert || remove) {
+            auto pos=literals.find(args[1]);
+            if (pos==literals.end() || !input.count) local={};
+            else {
+                auto index=pos->second->bits.getLimitedValue();
+                if (index>*input.count || (remove && index==*input.count)) continue;
+                // Shifting moves slots, not the payloads they reference.
+                local=add(local,charge(element,{*input.count-index,0,{}},false));
+            }
+        }
+        const bool materialize=inst.transferred.empty();
+        const bool can_detach=!materialize && inst.op!=Op::ListAppend;
+        if (materialize && !full) continue;
+        if (!materialize && !local && !(can_detach && full)) continue;
+        auto show=[](Size bytes) {return bytes?std::to_string(*bytes):std::string("unknown");};
+        std::string text;
+        if (materialize) text="materialize "+show(full);
+        else {
+            text=(insert || remove?"in place ":"reuse ")+show(local);
+            if (can_detach) text+=" | detach "+show(full);
+        }
+        costs.emplace(id,std::move(text));
+    }
+    return costs;
+}
+
 // A CFG loop alone says nothing about growth. Track only edges that preserve
 // a sequence or extend it, including block argument renaming. Registers are
 // unique within a verified function. Resets, slices and calls break the chain.

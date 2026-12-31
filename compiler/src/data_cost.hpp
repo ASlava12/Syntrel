@@ -9,6 +9,7 @@ std::unordered_set<Reg> growing_copies(const Function& fn);
 WorkOperation work_operation(Op op);
 std::string_view list_operation(Op op);
 bool collection_update(const Instruction& inst);
+std::unordered_map<Reg,std::string> list_work_plan(const Block& block);
 
 // Only an unchanged visible input can carry attribution across a call.
 inline std::size_t forwarded_parameter(const Function& fn,const Instruction& call,std::size_t arg) {
