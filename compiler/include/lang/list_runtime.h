@@ -50,6 +50,8 @@ uint64_t syntrel_list_peak(const syntrel_list_context*);
 uint64_t syntrel_list_work(const syntrel_list_context*);
 /* Read immediately after SYNTREL_LIST_WORK, before any task refund. */
 uint32_t syntrel_list_work_error(const syntrel_list_context*,uint64_t* needed,uint64_t* remaining);
+// Zero when the failure has no exact logical charge.
+uint32_t syntrel_list_blob_live_error(const syntrel_list_context*,uint64_t* requested,uint64_t* charged,uint64_t* limit);
 uint64_t syntrel_list_physical(const syntrel_list_context*);
 // Native profiler only. Sample before a consuming update. The result
 // describes the cause only when the update returns a different header.

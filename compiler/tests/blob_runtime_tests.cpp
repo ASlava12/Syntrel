@@ -38,6 +38,17 @@ void integer_text() {
     check(!syntrel_blob_from_integer(limited.get(),minimum,64,1) &&
           syntrel_blob_status(limited.get())==SYNTREL_BLOB_MEMORY && !syntrel_blob_live(limited.get()),
           "decimal live budget");
+    uint64_t charged=0;
+    check(syntrel_blob_live_error(limited.get(),&needed,&charged,&limit) &&
+          needed==20 && !charged && limit==19,"decimal live denial details");
+    auto reused=context(20,3);
+    auto* a=syntrel_blob_from_bytes(reused.get(),minimum,2,0);
+    check(a && syntrel_blob_retain_pair(reused.get(),a,a)==SYNTREL_BLOB_MEMORY &&
+          syntrel_blob_live_error(reused.get(),&needed,&charged,&limit) &&
+          needed==2 && charged==2 && limit==3 && syntrel_blob_live(reused.get())==2,
+          "first denied reference leaves the account intact");
+    check(!syntrel_blob_release_one(reused.get(),a) &&
+          !syntrel_blob_live_error(reused.get(),&needed,&charged,&limit),"no stale live denial after release");
 }
 void unicode() {
     // Every legal scalar and every proper nonempty prefix of its encoding.

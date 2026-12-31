@@ -25,6 +25,20 @@ inline std::string blob_detail(std::uint64_t needed,std::uint64_t limit,bool min
            " bytes, --blob-bytes limit "+std::to_string(limit)+")";
 }
 
+inline std::string blob_live_detail(std::uint64_t requested,std::uint64_t charged,
+                                    std::uint64_t limit,BlobCharge reason) {
+    auto text=" (needs "+std::to_string(requested)+(requested==1?" logical byte, ":" logical bytes, ")+
+        std::to_string(charged)+" charged, "+std::to_string(limit-charged)+
+        " remaining, effective --blob-live-bytes limit "+std::to_string(limit)+")";
+    switch (reason) {
+    case BlobCharge::Concat:return text+". Both operands stay live while building the result.";
+    case BlobCharge::Join:return text+". The parts stay live while building the joined result.";
+    case BlobCharge::Retain:return text+". Another reference also counts toward the budget.";
+    case BlobCharge::List:return text+". List elements count toward the Text/Bytes budget.";
+    default:return text;
+    }
+}
+
 // The hosted wrapper publishes only the selected failure after all joins.
 // Nested host invocations restore the enclosing diagnostic on exit.
 struct ProcessFailure {
@@ -87,8 +101,12 @@ struct ProcessFailure {
     static std::string describe() {
         if (!current || !current->present) return {};
         // The flags select the interpretation of the three payload words.
-        if (current->flags&BlobBytes)
+        if (current->flags&BlobBytes) {
+            auto charge=static_cast<BlobCharge>(current->flags>>ModeShift);
+            if (charge!=BlobCharge::None)
+                return blob_live_detail(current->low,current->high,current->length,charge);
             return blob_detail(current->low,current->length,current->high!=0);
+        }
         if (current->flags&ListWork)
             return work_error(static_cast<WorkOperation>(static_cast<std::uint32_t>(current->high)),
                               cost_mode(static_cast<CostKind>(current->flags>>ModeShift)),

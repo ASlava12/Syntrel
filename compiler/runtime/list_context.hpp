@@ -9,7 +9,7 @@ struct syntrel_list_context {
     int32_t status{SYNTREL_OK};
     syntrel_list* head{};
     syntrel_list_builder* builders{};
-    uint64_t rejected_work{};
+    uint64_t rejected_work{},rejected_blob{},charged_blob{};
     lang::detail::CostKind rejected_mode{};
     uint64_t physical_limit{64u*1024*1024};
 };

@@ -1306,6 +1306,37 @@ function fork() -> UInt[64]:
 
 assert fork() == 10
 """, 3, "4", 2)
+
+    def denied_live(program, cap, needed, charged, reason, line, effective=None):
+        source.write_text(program)
+        options = ["--optimize-data", "--blob-live-bytes", str(cap), source]
+        messages = [run(mode, *options, error="E_LIMIT")[1] for mode in ("start", "start-jit")]
+        binary = Path(work) / "denied-live"
+        run("build", *options, binary)
+        result = subprocess.run([binary], text=True, capture_output=True, timeout=15)
+        assert result.returncode and "E_LIMIT" in result.stderr, result
+        limit = cap if effective is None else effective
+        unit = "byte" if needed == 1 else "bytes"
+        detail = (f"needs {needed} logical {unit}, {charged} charged, {limit-charged} remaining, "
+                  f"effective --blob-live-bytes limit {limit}")
+        for msg in [*messages, result.stderr]:
+            assert f"main.lsyn:{line}:" in msg and detail in msg and reason in msg, msg
+
+    # The worker above receives only a share of the remaining budget.
+    concat = "Both operands stay live"
+    denied_live(source.read_text(), 10, 4, 2, concat, 2, effective=3)
+    for literal in ('"я"', 'b"ab"'):
+        denied_live(f'var a = {literal}\nfor i in range(2):\n    a = a + {literal}\nassert a.byte_length() == 6\n',
+                    11, 6, 6, concat, 3)
+        for mode in ("start", "start-jit"):
+            run(mode, "--optimize-data", "--blob-live-bytes", "12", source)
+    denied_live('val parts = ["x","яя"]\nval text = "-".join(parts)\nassert text.byte_length()==6\n',
+                11, 6, 6, "parts stay live", 2)
+    denied_live('val parts = [b"a",b"b"]\nval text = b"--".join(parts)\nassert text.byte_length()==4\n',
+                7, 4, 4, "parts stay live", 2)
+    denied_live('val a = "я"\nval v = [a,a]\nassert v[0] == a\n', 5, 4, 2, "List elements count", 2)
+    denied_live('val a = ""\nval x = a + a\nassert x == a\n', 1, 1, 1, concat, 2)
+
     huge = 2**64 - 2
     source.write_text(loop.read_text().replace("range(64)", f"range({huge})"))
     assert f"range payload copied: {huge*(huge+1)} bytes" in run("check", "--data-cost", source)[1]

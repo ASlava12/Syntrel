@@ -1192,7 +1192,7 @@ class Generator {
     void guard_code_dynamic(llvm::Value* condition, llvm::Value* steps_site_ptr, llvm::Value* location,
                     llvm::Value* failure, Type return_type,llvm::Value* child_trace=nullptr,unsigned join_site=0,
                     llvm::Value* exhausted_steps=nullptr,llvm::Value* child_failure=nullptr,
-                    std::optional<Op> work_op={},uint32_t parameter=0) {
+                    std::optional<Op> work_op={},uint32_t parameter=0,llvm::Value* payload=nullptr) {
         auto* f=b_.GetInsertBlock()->getParent();
         auto* ok=llvm::BasicBlock::Create(context_,"checked",f);
         auto* bad=llvm::BasicBlock::Create(context_,"failure",f);
@@ -1200,6 +1200,7 @@ class Generator {
         b_.SetInsertPoint(bad);
         // Blob guards defer the status lookup until the null/error edge.
         if (!failure) {
+            payload=blob_context_;
             failure=blob_status();
             if (failure_details_) {
                 auto* bytes=llvm::BasicBlock::Create(context_,"blob.denied",f);
@@ -1215,6 +1216,25 @@ class Generator {
                 b_.CreateBr(done);
                 b_.SetInsertPoint(done);
             }
+        }
+        if (work_op) payload=list_context_;
+        if (failure_details_ && payload && (payload==blob_context_ || payload==list_context_) && entry_.blob_runtime) {
+            // Read only the failing account, before a task refunds its credits.
+            // A physical allocation failure has no logical amount to report.
+            auto* live=llvm::BasicBlock::Create(context_,"blob.live.denied",f);
+            auto* done=llvm::BasicBlock::Create(context_,"blob.live.done",f);
+            b_.CreateCondBr(b_.CreateICmpEQ(failure,status(SYNTREL_BLOB_MEMORY)),live,done);
+            b_.SetInsertPoint(live);
+            auto* mode=runtime(payload==list_context_?"syntrel_list_blob_live_error":"syntrel_blob_live_error",
+                i32(),{ptr(),ptr(),ptr(),ptr()},{payload,failure_field(steps_site_ptr,2),
+                failure_field(steps_site_ptr,3),failure_field(steps_site_ptr,4)});
+            using Info=detail::ProcessFailure;
+            auto* flags=b_.CreateOr(b_.CreateShl(mode,Info::ModeShift),b_.getInt32(Info::BlobBytes));
+            b_.CreateStore(b_.CreateSelect(b_.CreateIsNull(mode),b_.getInt32(0),flags),failure_field(steps_site_ptr,1));
+            b_.CreateStore(b_.getInt32(0),failure_field(steps_site_ptr,5));
+            b_.CreateStore(b_.getInt32(0),failure_field(steps_site_ptr,6));
+            b_.CreateBr(done);
+            b_.SetInsertPoint(done);
         }
         if (failure_details_ && work_op) {
             // Snapshot the denied charge in the leaf, before the worker
@@ -1250,7 +1270,7 @@ class Generator {
         b_.SetInsertPoint(ok);
     }
     void guard_code(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,llvm::Value* failure,
-                    Type return_type,std::optional<Op> work_op={}) {
+                    Type return_type,std::optional<Op> work_op={},llvm::Value* payload=nullptr) {
         uint32_t parameter=0;
         if (failure_details_ && work_op && location) {
             std::string_view raw=entry_.sites.at(location-1).diagnostic;
@@ -1260,7 +1280,7 @@ class Generator {
             }
         }
         guard_code_dynamic(condition,error_site,failure_site(location),failure,return_type,nullptr,0,nullptr,nullptr,
-                           work_op,parameter);
+                           work_op,parameter,payload);
     }
     void guard(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,
                std::int32_t failure,Type return_type) {
@@ -1269,6 +1289,9 @@ class Generator {
     llvm::Value* checked_big(llvm::Value* value,llvm::Value* error_site,std::uint32_t location,Type result) {
         guard_code(b_.CreateIsNotNull(value),error_site,location,runtime_status(runtime_context_),result);
         return value;
+    }
+    void guard_transfer(llvm::Value* code,llvm::Value* site,llvm::Value* location,Type result,llvm::Value* context) {
+        guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),site,location,code,result,nullptr,0,nullptr,nullptr,{},0,context);
     }
     void transfer_kind(std::string_view symbol,llvm::Value* context,const std::vector<llvm::Value*>& acquire,const std::vector<llvm::Value*>& release,
                   llvm::Value* error_site,llvm::Value* location,Type result) {
@@ -1285,7 +1308,7 @@ class Generator {
         auto* r=prepare(release,release_scratch_);
         auto* code=runtime(symbol,i32(),{ptr(),ptr(),i64(),ptr(),i64()},
                            {context,a,b_.getInt64(acquire.size()),r,b_.getInt64(release.size())});
-        guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+        guard_transfer(code,error_site,location,result,context);
     }
     llvm::Value* pack_refs(const Handles& values,llvm::Value* scratch) {
         if (values.empty()) return null();
@@ -1319,7 +1342,7 @@ class Generator {
             auto* code=batch.size()==1?
                 runtime(symbol,i32(),{ptr(),ptr()},{context,batch[0]}):
                 runtime(symbol,i32(),{ptr(),ptr(),ptr()},{context,batch[0],batch[1]});
-            guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+            guard_transfer(code,error_site,location,result,context);
             return true;
         };
         if (entry_.list_runtime && (lists || (big && blobs))) {
@@ -1363,7 +1386,7 @@ class Generator {
                 code=runtime("syntrel_list_transfer",i32(),{ptr(),ptr(),i64(),ptr(),i64()},
                     {list_context_,a,b_.getInt64(acquire.size()),r,b_.getInt64(release.size())});
             }
-            guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+            guard_transfer(code,error_site,location,result,list_context_);
             if (join) {
                 b_.CreateBr(join);
                 b_.SetInsertPoint(join);
@@ -1387,7 +1410,7 @@ class Generator {
                     {blob_context_,group[0],group[1],group[2],fourth}):
                 runtime("syntrel_blob_acquire_four",i32(),{ptr(),ptr(),ptr(),ptr(),ptr(),ptr()},
                     {blob_context_,group[0],group[1],group[2],fourth,release.blob.empty()?null():release.blob[0]});
-            guard_code_dynamic(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+            guard_transfer(code,error_site,location,result,blob_context_);
             return;
         }
         transfer_kind("syntrel_blob_transfer",blob_context_,acquire.blob,release.blob,error_site,location,result);
@@ -1431,10 +1454,10 @@ class Generator {
     llvm::Value* list_status() {return runtime("syntrel_list_status",i32(),{ptr()},{list_context_});}
     llvm::Value* checked_list(llvm::Value* value,llvm::Value* error_site,uint32_t location,const Type& result,
                               std::optional<Op> work_op={}) {
-        guard_code(b_.CreateIsNotNull(value),error_site,location,list_status(),result,work_op);return value;
+        guard_code(b_.CreateIsNotNull(value),error_site,location,list_status(),result,work_op,list_context_);return value;
     }
     void checked_list_code(llvm::Value* code,llvm::Value* error_site,uint32_t location,const Type& result) {
-        guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+        guard_transfer(code,error_site,failure_site(location),result,list_context_);
     }
     llvm::Value* blob_status() {return runtime("syntrel_blob_status",i32(),{ptr()},{blob_context_});}
     llvm::Value* checked_blob(llvm::Value* value,llvm::Value* error_site,std::uint32_t location,Type result) {

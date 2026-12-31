@@ -2,6 +2,7 @@
 #include "blob_cache.hpp"
 #include "task_memory.hpp"
 #include "lang/blob_runtime.h"
+#include "lang/data_profile.hpp"
 #include "lang/utf8.hpp"
 #include "lang/decimal.hpp"
 #include "lang/execution_limits.hpp"
@@ -20,7 +21,8 @@ struct syntrel_blob_context {
     syntrel_payload_account account;
     syntrel_payload_domain domain{};
     std::int32_t status{SYNTREL_OK};
-    std::uint64_t denied{};
+    std::uint64_t denied{},charged{};
+    lang::detail::BlobCharge rejection{};
     bool minimum{};
     syntrel_blob* head{};
     // Only the live chain moves to a parent when a task publishes its result.
@@ -36,15 +38,30 @@ struct syntrel_blob_context {
 namespace {
 using lang::maximum_blob_bytes;
 uint64_t charge(uint64_t size) { return std::max<uint64_t>(1,size); }
-syntrel_blob* fail(syntrel_blob_context* c,int32_t status) { c->status=status;return nullptr; }
+using lang::detail::BlobCharge;
+syntrel_blob* fail(syntrel_blob_context* c,int32_t status) {
+    // Allocation failures have the same status, but no denied logical charge.
+    c->rejection=BlobCharge::None;
+    c->status=status;
+    return nullptr;
+}
+int32_t deny_live(syntrel_blob_context* c,uint64_t requested,uint64_t charged,BlobCharge reason) {
+    c->denied=requested;
+    c->charged=charged;
+    c->rejection=reason;
+    return c->status=SYNTREL_BLOB_MEMORY;
+}
 syntrel_blob* deny_bytes(syntrel_blob_context* c,uint64_t size,bool minimum=false) {
     c->denied=size;
     c->minimum=minimum;
     return fail(c,SYNTREL_BLOB_BYTES);
 }
-bool fits(syntrel_blob_context* c,uint64_t size) {
+bool fits(syntrel_blob_context* c,uint64_t size,BlobCharge reason) {
     if (size>c->maximum) { deny_bytes(c,size);return false; }
-    if (charge(size)>c->account.limit-c->account.live) { fail(c,SYNTREL_BLOB_MEMORY);return false; }
+    if (charge(size)>c->account.limit-c->account.live) {
+        deny_live(c,charge(size),c->account.live,reason);
+        return false;
+    }
     return true;
 }
 std::unique_ptr<syntrel_blob> take_node(syntrel_blob_context* c,uint64_t size) {
@@ -52,8 +69,9 @@ std::unique_ptr<syntrel_blob> take_node(syntrel_blob_context* c,uint64_t size) {
     return c->available?std::move(c->spare[--c->available]):std::make_unique<syntrel_blob>();
 }
 template<class Build>
-syntrel_blob* create_node(syntrel_blob_context* c,uint64_t size,const Build& build,uint64_t scalars) {
-    if (!fits(c,size)) return nullptr;
+syntrel_blob* create_node(syntrel_blob_context* c,uint64_t size,const Build& build,uint64_t scalars,
+                          BlobCharge reason=BlobCharge::Value) {
+    if (!fits(c,size,reason)) return nullptr;
     try {
         auto value=take_node(c,size);
         build(*value);
@@ -69,11 +87,12 @@ syntrel_blob* create_node(syntrel_blob_context* c,uint64_t size,const Build& bui
       catch (const std::length_error&) {return fail(c,SYNTREL_BLOB_MEMORY);}
 }
 template<class Build>
-syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build,uint64_t scalars=UINT64_MAX) {
+syntrel_blob* create(syntrel_blob_context* c,uint64_t size,const Build& build,uint64_t scalars=UINT64_MAX,
+                     BlobCharge reason=BlobCharge::Value) {
     return create_node(c,size,[&](syntrel_blob& value) {
         build(value.buffer());
         value.publish();
-    },scalars);
+    },scalars,reason);
 }
 // Compare with the original allocation, never the preceding slice. A chain
 // of successively smaller views must not pin a disproportionate buffer.
@@ -118,7 +137,7 @@ int32_t transfer_refs(syntrel_blob_context* c,syntrel_blob* const* acquire,syntr
     }
     for (uint64_t i=0;i<retained;++i) if (acquire[i]) {
         auto bytes=syntrel_blob_payload(acquire[i]);
-        if (bytes>c->account.limit-post) return c->status=SYNTREL_BLOB_MEMORY;
+        if (bytes>c->account.limit-post) return deny_live(c,bytes,post,BlobCharge::Retain);
         post+=bytes;
     }
     for (uint64_t i=0;i<retained;++i) if (acquire[i]) acquire[i]->retain();
@@ -176,6 +195,13 @@ void syntrel_blob_byte_error(const syntrel_blob_context* c,uint64_t* needed,uint
     *minimum=c->minimum;
     *limit=c->maximum;
 }
+uint32_t syntrel_blob_live_error(const syntrel_blob_context* c,uint64_t* requested,uint64_t* charged,uint64_t* limit) {
+    if (c->status!=SYNTREL_BLOB_MEMORY || c->rejection==BlobCharge::None) return 0;
+    *requested=c->denied;
+    *charged=c->charged;
+    *limit=c->account.limit;
+    return static_cast<uint32_t>(c->rejection);
+}
 uint64_t syntrel_blob_live(const syntrel_blob_context* c) {return c->account.live;}
 uint64_t syntrel_blob_peak(const syntrel_blob_context* c) {return c->account.peak;}
 uint64_t syntrel_blob_payload(const syntrel_blob* v) {return v?charge(v->view().size()):0;}
@@ -221,7 +247,7 @@ syntrel_blob* syntrel_blob_join_list(syntrel_blob_context* c,const syntrel_blob*
     if (!size) return fail(c,SYNTREL_BLOB_BYTES);
     return create(c,*size,[&](std::string& data) {
         lang::sequence::append_join(data,*size,count,separator->view(),part);
-    });
+    },UINT64_MAX,BlobCharge::Join);
 }
 syntrel_blob* syntrel_blob_join(syntrel_blob_context* c,syntrel_blob* const* parts,uint64_t count) {
     if (!parts || count<2 || count>lang::maximum_text_join_parts) return fail(c,SYNTREL_INTERNAL);
@@ -230,7 +256,7 @@ syntrel_blob* syntrel_blob_join(syntrel_blob_context* c,syntrel_blob* const* par
     if (!size) return fail(c,SYNTREL_BLOB_BYTES);
     return create(c,*size,[&](std::string& data) {
         lang::sequence::append_join(data,*size,count,{},part);
-    });
+    },UINT64_MAX,BlobCharge::Join);
 }
 syntrel_blob* syntrel_blob_from_integer(syntrel_blob_context* c,const uint8_t* bytes,uint32_t width,int32_t is_signed) {
     if (!width || !bytes) return fail(c,SYNTREL_INTERNAL);
@@ -245,7 +271,9 @@ syntrel_blob* syntrel_blob_from_integer(syntrel_blob_context* c,const uint8_t* b
 syntrel_blob* syntrel_blob_concat(syntrel_blob_context* c,const syntrel_blob* a,const syntrel_blob* b) {
     // Both inputs are individually bounded by PTRDIFF_MAX-1.
     auto size=a->view().size()+b->view().size();
-    return create(c,size,[&](std::string& data){data.reserve(size);data.append(a->view());data.append(b->view());});
+    return create(c,size,[&](std::string& data) {
+        data.reserve(size);data.append(a->view());data.append(b->view());
+    },UINT64_MAX,BlobCharge::Concat);
 }
 // Published ranges stay immutable. Extend only into unused bytes of a
 // fixed allocation. Each result gets its own length and scalar-count cache.
@@ -266,7 +294,7 @@ syntrel_blob* syntrel_blob_concat_reserved(syntrel_blob_context* c,const syntrel
             if (a->data.length) std::memcpy(out,a->data.bytes,a->data.length);
             if (b->data.length) std::memcpy(out+a->data.length,b->data.bytes,b->data.length);
             value.publish_range(std::move(storage),{out,size},base);
-        },UINT64_MAX);
+        },UINT64_MAX,BlobCharge::Concat);
         return result?result:fallback();
     }
     auto base=old->reservation;
@@ -279,7 +307,7 @@ syntrel_blob* syntrel_blob_concat_reserved(syntrel_blob_context* c,const syntrel
         auto out=base+(prepend?capacity-size:0);
         std::memcpy(prepend?out:base+n,part.data(),part.size());
         value.publish_range(old->owner,{out,size},base);
-    },UINT64_MAX);
+    },UINT64_MAX,BlobCharge::Concat);
 }
 int32_t syntrel_blob_compare(const syntrel_blob* a,const syntrel_blob* b) {
     int order=a->view().compare(b->view());return order<0?-1:order>0?1:0;

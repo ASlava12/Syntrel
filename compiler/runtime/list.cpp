@@ -136,7 +136,11 @@ int32_t preflight(syntrel_list_context* c,Charge acquire,Charge release,Charge& 
     post.bigint-=release.bigint;post.blob-=release.blob;post.list-=release.list;
     const Charge limit{c->big.account?c->big.account->limit:0,c->blob.account?c->blob.account->limit:0,c->account.limit};
     if (acquire.bigint==maximum || acquire.bigint>limit.bigint-post.bigint) return SYNTREL_BIGINT_MEMORY;
-    if (acquire.blob==maximum || acquire.blob>limit.blob-post.blob) return SYNTREL_BLOB_MEMORY;
+    if (acquire.blob==maximum || acquire.blob>limit.blob-post.blob) {
+        c->rejected_blob=acquire.blob;
+        c->charged_blob=post.blob;
+        return SYNTREL_BLOB_MEMORY;
+    }
     if (acquire.list==maximum || acquire.list>limit.list-post.list) return SYNTREL_LIST_MEMORY;
     post.bigint+=acquire.bigint;post.blob+=acquire.blob;post.list+=acquire.list;
     return SYNTREL_OK;
@@ -323,6 +327,13 @@ int32_t syntrel_list_status(const syntrel_list_context* c) {return c->status;}
 uint64_t syntrel_list_live(const syntrel_list_context* c) {return c->account.live;}
 uint64_t syntrel_list_peak(const syntrel_list_context* c) {return c->account.peak;}
 uint64_t syntrel_list_work(const syntrel_list_context* c) {return c->work;}
+uint32_t syntrel_list_blob_live_error(const syntrel_list_context* c,uint64_t* requested,uint64_t* charged,uint64_t* limit) {
+    if (c->status!=SYNTREL_BLOB_MEMORY || !c->blob.account || !c->rejected_blob || c->rejected_blob==maximum) return 0;
+    *requested=c->rejected_blob;
+    *charged=c->charged_blob;
+    *limit=c->blob.account->limit;
+    return static_cast<uint32_t>(lang::detail::BlobCharge::List);
+}
 uint32_t syntrel_list_work_error(const syntrel_list_context* c,uint64_t* needed,uint64_t* remaining) {
     *needed=c->rejected_work;
     *remaining=c->work_limit-c->work;
@@ -417,7 +428,10 @@ syntrel_list* syntrel_list_finish(syntrel_list_context* c,syntrel_list_builder* 
         // Move the already-owned child register occurrences into the
         // physical object's child pins, without touching either count.
         if (total.bigint==maximum) return fail(c,SYNTREL_BIGINT_MEMORY);
-        if (total.blob==maximum) return fail(c,SYNTREL_BLOB_MEMORY);
+        if (total.blob==maximum) {
+            c->rejected_blob=maximum;
+            return fail(c,SYNTREL_BLOB_MEMORY);
+        }
         if (total.list==maximum) return fail(c,SYNTREL_LIST_MEMORY);
         auto old=live(c);
         if (b->children.bigint>old.bigint || b->children.blob>old.blob || b->children.list>old.list)

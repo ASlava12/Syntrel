@@ -198,9 +198,15 @@ struct Budget {
             deny_blob(r.max_blob,span);
 
     }
-    void ensure(Charge amount,Charge remaining,const Span& span) const {
+    void ensure(Charge amount,Charge remaining,const Span& span,
+                detail::BlobCharge reason=detail::BlobCharge::Value) const {
         if (amount.bigint==SIZE_MAX || amount.bigint>limit.bigint-remaining.bigint) throw Diagnostic("E_LIMIT","arbitrary Int live payload budget exhausted",span);
-        if (amount.blob==SIZE_MAX || amount.blob>limit.blob-remaining.blob) throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",span);
+        if (amount.blob==SIZE_MAX) throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",span);
+        if (amount.blob>limit.blob-remaining.blob) {
+            if (amount.list) reason=detail::BlobCharge::List;
+            throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",span,
+                {{detail::blob_live_detail(amount.blob,remaining.blob,limit.blob,reason),span,RelatedSpan::Kind::RuntimeDetail}});
+        }
         if (amount.list==SIZE_MAX || amount.list>limit.list-remaining.list) throw Diagnostic("E_LIMIT","List live payload budget exhausted",span);
     }
     // Bound linear materialization/comparison work separately from scalar
@@ -1333,7 +1339,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     bool minimum=false;
                     auto size=sequence::join_size(count,separator,budget.blob_bytes,part,&needed,&minimum);
                     if (!size) budget.deny_blob(needed,inst.span,minimum);
-                    budget.ensure({0,std::max<std::size_t>(1,*size)},budget.used,inst.span);
+                    budget.ensure({0,std::max<std::size_t>(1,*size)},budget.used,inst.span,detail::BlobCharge::Join);
                     std::string output;
                     try {
                         sequence::append_join(output,*size,count,separator,part);
@@ -1348,7 +1354,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     const auto& b=*args[1];
                     if (a.data.size()>budget.blob_bytes || b.data.size()>budget.blob_bytes-a.data.size())
                         budget.deny_blob(std::uint64_t(a.data.size())+b.data.size(),inst.span);
-                    budget.ensure({0,std::max<std::size_t>(1,a.data.size()+b.data.size())},budget.used,inst.span);
+                    budget.ensure({0,std::max<std::size_t>(1,a.data.size()+b.data.size())},budget.used,inst.span,detail::BlobCharge::Concat);
                     if (costs) budget.record(inst.span,a.type.is_text()?"Text concat":"Bytes concat","output",a.data.size()+b.data.size());
                     bind(frame,inst.result.id,Value::blob(a.type,a.data.bytes()+b.data.bytes()),budget,inst.span);break;
                 }

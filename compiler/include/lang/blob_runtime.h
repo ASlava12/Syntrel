@@ -22,6 +22,8 @@ void syntrel_blob_context_destroy(syntrel_blob_context*);
 int32_t syntrel_blob_status(const syntrel_blob_context*);
 // Read immediately after SYNTREL_BLOB_BYTES. A nonzero minimum denotes a prefix.
 void syntrel_blob_byte_error(const syntrel_blob_context*,uint64_t* needed,uint64_t* minimum,uint64_t* limit);
+// Zero when the failure has no exact logical charge.
+uint32_t syntrel_blob_live_error(const syntrel_blob_context*,uint64_t* requested,uint64_t* charged,uint64_t* limit);
 uint64_t syntrel_blob_live(const syntrel_blob_context*);
 uint64_t syntrel_blob_peak(const syntrel_blob_context*);
 /* Borrowed domain for cross-kind List transactions. Context outlives every List. */

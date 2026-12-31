@@ -603,6 +603,9 @@ void atomic_cross_kind() {
     check(syntrel_list_transfer(c.get(),acquire,2,nullptr,0)==SYNTREL_BLOB_MEMORY &&
         syntrel_big_live(big.get())==8 && syntrel_big_peak(big.get())==big_peak &&
         syntrel_list_peak(c.get())==list_peak,"all-kind failed transfer leaves accounts and peaks unchanged");
+    uint64_t requested=0,charged=0,cap=0;
+    check(syntrel_list_blob_live_error(c.get(),&requested,&charged,&cap) &&
+          requested==1 && charged==2 && cap==2,"failed transfer counts the list's text leaf");
     Ref drop[]{ref(b)};
     check(syntrel_list_transfer(c.get(),acquire,2,drop,1)==0 && syntrel_big_live(big.get())==16 &&
         syntrel_blob_live(blob.get())==2,"same-kind logical cancellation across list and direct values");
