@@ -4560,7 +4560,10 @@ class Generator {
         if (list_parameters) {parameter_types.push_back(ptr());parameter_types.push_back(ptr());}
         if (entry_.io_runtime) {parameter_types.push_back(ptr());parameter_types.push_back(i64());parameter_types.push_back(ptr());}
         parameter_types.push_back(ptr()); // error site
-        if (process_) parameter_types={ptr(),i64(),ptr(),ptr(),ptr()};
+        if (process_) {
+            parameter_types={ptr(),i64(),ptr(),ptr(),ptr()};
+            if (mode==detail::ResultBuffer::Jit) parameter_types.insert(parameter_types.end(),5,ptr());
+        }
         auto* signature=llvm::FunctionType::get(i32(),parameter_types,false);
         auto* wrapper=llvm::Function::Create(signature,llvm::GlobalValue::ExternalLinkage,
             process_?"syntrel_process_entry":detail::native_entry_symbol(entry_),module_);
@@ -4581,6 +4584,11 @@ class Generator {
             list_work=b_.getInt64(limits.list_work_bytes);
             error_site=&*arg++;sink=&*arg++;
             io_limit=b_.getInt64(limits.io_bytes);io_written=null();
+            if (mode==detail::ResultBuffer::Jit) {
+                peak=&*arg++;wrapper_blob_peak_=&*arg++;
+                wrapper_list_peak_=&*arg++;wrapper_list_work_=&*arg++;
+                io_written=&*arg++;
+            }
         } else {
             output_size=&*arg++;budget=&*arg++;depth=&*arg++;bits=&*arg++;live=&*arg++;
             blob_limit=blob_parameters?&*arg++:nullptr;
@@ -5043,7 +5051,7 @@ public:
         bare_stack_=mode==detail::ResultBuffer::BareStack;
         if (bare_stack_ && !objects::freestanding(module_.getTargetTriple().str()))
             throw Diagnostic("E_TARGET","--stack-guard requires riscv64-none or riscv64-virt");
-        guarded_stack_|=mode!=detail::ResultBuffer::Caller;
+        guarded_stack_|=!process_ && mode!=detail::ResultBuffer::Caller;
         bodies();
         if (module_.getDataLayout().getPointerSizeInBits()==32 && process_) {
             const auto& target=module_.getTargetTriple();
@@ -5193,10 +5201,11 @@ detail::PreparedNative detail::prepare_native(const VerifiedModule& input,std::s
     const auto& root=input.function(name);
     return prepare(native_graph(input,root),root,options,false,{},SYNTREL_BUNDLE_GENERIC,mode);
 }
-detail::PreparedNative detail::prepare_process(const VerifiedModule& input,const NativeOptions& options,
-                                                std::optional<ProcessSource> metadata) {
+detail::PreparedNative detail::prepare_jit_process(const VerifiedModule& input,const NativeOptions& options) {
     const auto& root=input.entrypoint();
-    return prepare(native_graph(input,root),root,options,true,metadata);
+    auto generated=prepare(native_graph(input,root),root,options,true,{},SYNTREL_BUNDLE_GENERIC,ResultBuffer::Jit);
+    generated.module->getFunction("syntrel_process_entry")->setName(jit_process_symbol);
+    return generated;
 }
 
 // Join literals over every possible call, skipping the callable operand.

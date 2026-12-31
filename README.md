@@ -189,6 +189,7 @@ syntrel run --steps 15 docs/tutorial/examples/numbers.lsyn clamp 12 0 10
 ```sh
 syntrel check --data-cost docs/tutorial/examples/data_cost.lsyn
 syntrel start --data-cost docs/tutorial/examples/data_cost.lsyn
+syntrel start-jit --data-cost docs/tutorial/examples/data_cost.lsyn
 ```
 
 Первая команда показывает, где может понадобиться копия списка, без
@@ -197,7 +198,9 @@ syntrel start --data-cost docs/tutorial/examples/data_cost.lsyn
 может показать и вызов, и строку чтения. Ту же подсказку можно увидеть
 при исчерпании бюджета списка. Вторая команда выводит в stderr
 затраты в логических байтах. Для [вызовов стандартной библиотеки](docs/tutorial/README.md#как-различить-затраты-двух-вызовов-одной-функции)
-видны строка вызова и операция внутри библиотеки. [Как найти и устранить лишнюю копию](docs/tutorial/README.md#как-найти-лишнюю-копию-списка).
+видны строка вызова и операция внутри библиотеки. Третья команда показывает
+[итоги нативного запуска через JIT](docs/tutorial/README.md#как-сравнить-интерпретатор-и-jit).
+[Как найти и устранить лишнюю копию](docs/tutorial/README.md#как-найти-лишнюю-копию-списка).
 
 ## Как посмотреть историю агента
 

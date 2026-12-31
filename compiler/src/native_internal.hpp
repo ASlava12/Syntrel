@@ -19,6 +19,10 @@ struct PreparedNative {
 };
 std::vector<std::uint8_t> native_object_bytes(PreparedNative&);
 PreparedNative prepare_native(const VerifiedModule&,std::string_view entry,const NativeOptions&,ResultBuffer=ResultBuffer::Caller);
-PreparedNative prepare_process(const VerifiedModule&,const NativeOptions&,std::optional<ProcessSource> metadata=std::nullopt);
+// Private ORC entry. Optional outputs are big, blob, list peaks, list work and console bytes.
+inline constexpr char jit_process_symbol[]="syntrel_jit_process_entry";
+using JitProcess=int32_t (*)(const uint8_t*,uint64_t,syntrel_process_outcome*,uint32_t*,
+                            const syntrel_console_sink*,uint64_t*,uint64_t*,uint64_t*,uint64_t*,uint64_t*);
+PreparedNative prepare_jit_process(const VerifiedModule&,const NativeOptions&);
 PreparedNative prepare_standalone(const VerifiedModule&,const NativeOptions&,ProcessSource);
 } // namespace lang::detail

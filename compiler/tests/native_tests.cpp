@@ -3851,10 +3851,15 @@ function launch(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     ConsoleTrace trace;
     syntrel_console_sink sink{&trace,&ConsoleTrace::write};
     auto jit=JitProgram::compile_process(module,NativeOptions{{},optimization});
-    auto outcome=jit.execute_process(wire,&sink);
+    ExecutionMetrics process_metrics;
+    auto outcome=jit.execute_process(wire,&sink,&process_metrics);
+    check(process_metrics.io_written_bytes==6 && process_metrics.peak_blob_bytes>0 &&
+          process_metrics.peak_list_bytes>0,"JIT process exposes live peaks and accepted output");
     check(outcome.kind==SYNTREL_PROCESS_SUCCESS && outcome.detail==255 && trace.bytes=="hello\n",
         "same process projection in JIT");
-    trace={};reject("E_ASSERT",[&]{jit.execute_process(abort,&sink);});
+    process_metrics.io_written_bytes=999;
+    trace={};reject("E_ASSERT",[&]{jit.execute_process(abort,&sink,&process_metrics);});
+    check(process_metrics.io_written_bytes==6,"failed JIT process retains accepted output exactly once");
     check(trace.bytes=="abort\n","JIT critical process trace");
     reject("E_JIT",[&]{jit.execute();});
     check(jit.unload().charged_bytes==0,"process JIT unload");
@@ -3882,7 +3887,9 @@ function launch() -> Result[Unit, Problem]:
     auto pure=emit_process_object(scalar,NativeOptions{{},optimization});
     check(!pure.bigint_runtime && !pure.blob_runtime && !pure.list_runtime && !pure.io_runtime,"pure process needs no payload runtime");
     auto p=JitProgram::compile_process(scalar,NativeOptions{{},optimization});
-    auto result2=p.execute_process({});
+    auto result2=p.execute_process({},nullptr,&process_metrics);
+    check(!process_metrics.io_written_bytes && !process_metrics.peak_list_bytes && !process_metrics.peak_blob_bytes &&
+          !process_metrics.list_work_bytes && !process_metrics.peak_bigint_bytes,"scalar JIT resets all process counters");
     check(result2.kind==SYNTREL_PROCESS_ERR && result2.detail==UINT32_MAX && !result2.written,
         "non-enum Err projection uses sentinel");
     auto script=source_program(R"LANG(defer:

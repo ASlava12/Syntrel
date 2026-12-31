@@ -40,10 +40,28 @@ for opts in ([], ["--data-cost"], ["--data-cost", "--trace"]):
         assert "list work: 352" in err and "called from:" in err
 run("start", "--data-cost", "--data-cost", lesson, error="duplicate --data-cost")
 run("check", "--session", "--data-cost", lesson, error="E_ARGUMENT")
-run("start-jit", "--data-cost", lesson, error="E_ARGUMENT")
+assert "--data-cost" in run("--help", "start-jit")[0]
+assert run("start-jit", lesson) == ("", "")
+run("start-jit", "--data-cost", "--data-cost", lesson, error="duplicate --data-cost")
+for example in (lesson, lesson.with_name("data_cost_branch.lsyn"), lesson.with_name("data_cost_calls.lsyn"),
+                lesson.with_name("data_cost_loop.lsyn")):
+    summary = run("start", "--data-cost", example)[1].splitlines()[1]
+    out, native = run("start-jit", "--data-cost", example)
+    assert not out and "JIT totals" in native and native.splitlines()[1:] == [summary], native
+for example, limit, work, position in ((lesson, 392, 352, ":6:5"),
+                                      (lesson.with_name("data_cost_calls.lsyn"), 224, 224, ":4:13")):
+    out, err = run("start-jit", "--data-cost", "--list-work-bytes", str(limit), example, error="E_LIMIT")
+    assert not out and "Data cost (partial) | JIT totals" in err and f"list work: {work} |" in err, err
+    assert "called from:" in err and example.name + position in err, err
 
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "main.lsyn"
+    source.write_text('ignore stdout.write_line("once")\nvar a = [1]\na.append(2)\nassert a.length() == 2\n')
+    out, totals = run("start-jit", "--data-cost", source)
+    assert out == "once\n" and totals.count("JIT totals") == 1, (out, totals)
+    out, partial = run("start-jit", "--data-cost", "--list-work-bytes", "72", source, error="E_LIMIT")
+    assert out == "once\n" and "list work: 72" in partial and "main.lsyn:3:" in partial, (out, partial)
+
     source.write_text(lesson.read_text().replace("before.length()", "before")
                       .replace("val before = items", "val before = items.length()"))
     cheap = run("check", "--data-cost", source)[1]
@@ -82,8 +100,10 @@ build()
     for value, pos, size in [('"я🌱"', "3", "2 Unicode scalars"), ('b"abc"', "5", "3"),
                              ("[1, 2]", "-1", "2"), ("[1]", "18446744073709551616", "1")]:
         source.write_text(f"function at(pos: Int):\n    val data = {value}\n    ignore data[pos]\nat({pos})\n")
-        err = run("start", source, error="E_INDEX")[1]
-        assert f"index {pos}, length {size}" in err and "main.lsyn:3:" in err, err
+        for opts in ([], ["--trace"]):
+            err = run("start", *opts, source, error="E_INDEX")[1]
+            detail = f"index {pos}, length {size}"
+            assert detail in err.splitlines()[0] and err.count(detail) == 1 and "main.lsyn:3:" in err, err
 
     source.write_text('var a = [1]\n' + 'a.append(1)\n' * 24)
     assert "showing 20 of 24 sites" in run("check", "--data-cost", source)[1]

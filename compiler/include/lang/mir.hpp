@@ -31,7 +31,7 @@ struct RelatedSpan {
     Span span;
     // Keep diagnostic presentation separate from the interpreter's runtime
     // trace policy. The CLI can fold long groups of related positions.
-    enum class Kind { Note, ConstantCall, ConstantDependency, PatternCoverage, BindingConflict };
+    enum class Kind { Note, ConstantCall, ConstantDependency, PatternCoverage, BindingConflict, RuntimeDetail };
     Kind kind{Kind::Note};
     friend bool operator==(const RelatedSpan&, const RelatedSpan&) = default;
 };

@@ -90,12 +90,21 @@ void location(const Span& s,std::string_view path,std::string_view source,std::s
     std::cerr<<"   | "<<snippet<<(offset<end?"...":"")<<"\n   | "<<std::string(indent,' ')
              <<std::string(std::max<std::size_t>(1,marked),'^')<<"\n";
 }
+// Keep the portable diagnostic message stable for embedders. Only the CLI
+// appends details that depend on values available in this execution engine.
+void show_error_heading(const Diagnostic& error) {
+    std::cerr<<"error["<<error.code<<"]: "<<error.what();
+    for (const auto& note:error.related)
+        if (note.kind==RelatedSpan::Kind::RuntimeDetail) std::cerr<<note.label;
+    std::cerr<<'\n';
+}
 template<class Show>
 void show_related(const Diagnostic& error,bool trace,Show show) {
     using Kind=RelatedSpan::Kind;
     const auto& notes=error.related;
     for (std::size_t i=0;i<notes.size();) {
         const auto& note=notes[i];
+        if (note.kind==Kind::RuntimeDetail) {++i;continue;}
         if (trace || note.kind==Kind::Note || note.kind==Kind::BindingConflict) {
             show(note.span,note.label);
             ++i;
@@ -132,7 +141,7 @@ void show_related(const Diagnostic& error,bool trace,Show show) {
     }
 }
 void show_project_diagnostic(const Diagnostic& error,const SourceProject& project,bool trace) {
-    std::cerr<<"error["<<error.code<<"]: "<<error.what()<<'\n';
+    show_error_heading(error);
     auto show=[&](const Span& span,std::string_view label) {
         auto file=project.sources().find(span.file);
         if (file!=project.sources().end()) location(span,file->first,file->second,label);
@@ -205,11 +214,14 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
             show(note.span,note.label);
     }
 }
-void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,const SourceProject& project,bool partial) {
-    std::cerr<<"Data cost"<<(partial?" (partial)":"")<<" | logical bytes, not heap allocations\n"
+void show_data_summary(const ExecutionMetrics& metrics,bool partial,bool jit) {
+    std::cerr<<"Data cost"<<(partial?" (partial)":"")<<(jit?" | JIT totals":"")<<" | logical bytes, not heap allocations\n"
              <<"  list work: "<<metrics.list_work_bytes
              <<" | peak live: List "<<metrics.peak_list_bytes<<", Text/Bytes "<<metrics.peak_blob_bytes
              <<", Int "<<metrics.peak_bigint_bytes<<"\n";
+}
+void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,const SourceProject& project,bool partial) {
+    show_data_summary(metrics,partial,false);
     // The map's source order breaks ties deterministically.
     std::vector<decltype(costs.sites)::const_iterator> rows;
     for (auto it=costs.sites.begin();it!=costs.sites.end();++it) rows.push_back(it);
@@ -1675,7 +1687,7 @@ public:
                 location(span,span.file,found->second,label);
             else location(span,file,source,label);
         };
-        std::cerr<<"error["<<error.code<<"]: "<<error.what()<<'\n';
+        show_error_heading(error);
         show(error.span,"here");
         show_related(error,execution_.trace_calls,show);
         // A local shadow, import or declaration cannot be removed with :drop.
@@ -2634,7 +2646,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel start [--data-cost] [--steps N] [file|directory] [arguments...]\n"
-             <<"  syntrel start-jit [--steps N] [file|directory] [arguments...]\n"
+             <<"  syntrel start-jit [--data-cost] [--steps N] [file|directory] [arguments...]\n"
              <<"  syntrel build [-O0|-O2] [--elide-proven] [--steps N] [--target <name>] <file|directory> <executable>\n"
              <<"  syntrel build [-O0|-O2] [--elide-proven] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
              <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
@@ -2668,6 +2680,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="start" || command=="start-jit" || command=="check" || command=="build")
         out<<entry_help;
     if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n";
+    if (command=="start-jit") out<<"  --data-cost reports native list work and peak payload totals on stderr, without per-site rows.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
@@ -2765,7 +2778,7 @@ int main(int argc,char** argv) {
             if (!option.starts_with("--")) return false;
             auto name=option.substr(2);
             if (name=="data-cost") {
-                if (driver!="start" && driver!="check") throw Diagnostic("E_ARGUMENT","--data-cost requires check or start");
+                if (driver!="start" && driver!="start-jit" && driver!="check") throw Diagnostic("E_ARGUMENT","--data-cost requires check, start or start-jit");
                 if (data_cost) throw Diagnostic("E_ARGUMENT","duplicate --data-cost");
                 data_cost=true;
                 return true;
@@ -3083,14 +3096,24 @@ int main(int argc,char** argv) {
                 if (!process_host::prepare_console()) throw Diagnostic("E_IO","cannot configure console pipe error handling");
             };
             if (command=="start-jit") {
+                if (data_cost) process_options.process_limits.trace_calls=true;
                 auto program=JitProgram::compile_process(module,process_options);
                 std::vector<uint8_t> packed;
                 if (!f.parameters.empty()) packed=process_host::pack_argv(argc-first_arg,argv+first_arg,valid);
                 if (program.entry().io_runtime) prepare();
                 process_deadline.start(execution.wall_ms);
-                auto status=entry_status(f.result,program.execute_process(packed,program.entry().io_runtime?&sink:nullptr));
+                ExecutionMetrics metrics;
+                syntrel_process_outcome outcome{};
+                try {
+                    outcome=program.execute_process(packed,program.entry().io_runtime?&sink:nullptr,data_cost?&metrics:nullptr);
+                } catch (const Diagnostic&) {
+                    process_deadline.stop();
+                    if (data_cost) show_data_summary(metrics,true,true);
+                    throw;
+                }
                 process_deadline.stop();
-                return status;
+                if (data_cost) show_data_summary(metrics,false,true);
+                return entry_status(f.result,outcome);
             }
             auto args=entry_arguments(f,argc-first_arg,argv+first_arg);
             if (f.inferred_effects&effect_io) prepare();

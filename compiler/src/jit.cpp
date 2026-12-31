@@ -393,7 +393,7 @@ struct JitProgram::Impl {
     std::unique_ptr<llvm::orc::LLJIT> engine;
     NativeEntry entry;
     void* address{};
-    syntrel_process_entry_fn process{};
+    detail::JitProcess process{};
     std::uint64_t result_limit{};
 };
 
@@ -413,7 +413,7 @@ JitProgram JitProgram::compile_impl(const VerifiedModule& module,std::string_vie
     if (!options.target.empty() && llvm::Triple::normalize(options.target)!=host)
         throw Diagnostic("E_TARGET","in-process JIT requires the host target; use AOT for cross-compilation");
     options.target=host;
-    auto prepared=process?detail::prepare_process(module,options):detail::prepare_native(module,name,options,detail::ResultBuffer::Jit);
+    auto prepared=process?detail::prepare_jit_process(module,options):detail::prepare_native(module,name,options,detail::ResultBuffer::Jit);
     auto tm=llvm::orc::JITTargetMachineBuilder(prepared.target->getTargetTriple());
     tm.setCPU("generic").setRelocationModel(llvm::Reloc::PIC_);
     tm.setCodeGenOptLevel(options.optimization==NativeOptimization::O0?
@@ -450,7 +450,7 @@ JitProgram JitProgram::compile_impl(const VerifiedModule& module,std::string_vie
         {reinterpret_cast<const char*>(bytes.data()),bytes.size()},"syntrel");
     if (auto error=impl->engine->addObjectFile(std::move(object)))
         jit_error("add verified native object",std::move(error),impl->entry.span);
-    auto address=impl->engine->lookup(process?"syntrel_process_entry":detail::native_entry_symbol(impl->entry));
+    auto address=impl->engine->lookup(process?detail::jit_process_symbol:detail::native_entry_symbol(impl->entry));
     if (!address) {
         auto message=llvm::toString(address.takeError());
         std::lock_guard lock(accounting->mutex);
@@ -461,7 +461,7 @@ JitProgram JitProgram::compile_impl(const VerifiedModule& module,std::string_vie
     if (!*address) throw Diagnostic("E_JIT","null native entry address",impl->entry.span);
     if (!accounting->snapshot().charged_bytes)
         throw Diagnostic("E_JIT","native entry bypassed JIT mapped segment accounting",impl->entry.span);
-    if (process) impl->process=address->toPtr<syntrel_process_entry_fn>();
+    if (process) impl->process=address->toPtr<detail::JitProcess>();
     else impl->address=address->toPtr<void*>();
     return JitProgram(std::move(impl));
 }
@@ -493,13 +493,29 @@ Value JitProgram::execute(const std::vector<Value>& arguments,ExecutionLimits li
 
 syntrel_process_outcome JitProgram::execute_process(std::span<const uint8_t> packed_args,
                                                      const syntrel_console_sink* sink) const {
+    return execute_process(packed_args,sink,nullptr);
+}
+syntrel_process_outcome JitProgram::execute_process(std::span<const uint8_t> packed_args,
+                                                     const syntrel_console_sink* sink,ExecutionMetrics* metrics) const {
     const auto& info=entry();
     if (!impl_->engine) throw Diagnostic("E_JIT","JIT program has been unloaded",info.span);
     if (!impl_->process) throw Diagnostic("E_JIT","ordinary JIT has no process entry",info.span);
     uint32_t site=0;
     detail::CallTrace trace;
     syntrel_process_outcome outcome{};
-    auto status=impl_->process(packed_args.data(),packed_args.size(),&outcome,&site,sink);
+    uint64_t big=0,blob=0,list=0,work=0,written=0;
+    auto status=impl_->process(packed_args.data(),packed_args.size(),&outcome,&site,sink,
+                               metrics?&big:nullptr,metrics?&blob:nullptr,
+                               metrics?&list:nullptr,metrics?&work:nullptr,metrics?&written:nullptr);
+    // Cleanup captures counters before destroying runtime contexts, even on failure.
+    if (metrics) {
+        *metrics={};
+        metrics->peak_bigint_bytes=big;
+        metrics->peak_blob_bytes=blob;
+        metrics->peak_list_bytes=list;
+        metrics->list_work_bytes=work;
+        metrics->io_written_bytes=written;
+    }
     if (status!=SYNTREL_OK) native_failure(info,status,site);
     const Type* error=info.result.is_result()?&info.result.type_arguments[1]:nullptr;
     ProcessErrors layout(error);

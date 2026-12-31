@@ -204,9 +204,10 @@ struct Budget {
                 total+=std::min(amount.bigint,SIZE_MAX-total);
                 total+=std::min(amount.blob,SIZE_MAX-total);
                 auto needed=(total==SIZE_MAX?"at least ":"")+std::to_string(total);
-                throw Diagnostic("E_LIMIT","List work budget exhausted: "+std::string(list_operation(inst.op))+
-                    " ("+std::string(mode)+") needs "+needed+" logical bytes, "+std::to_string(list_work)+
-                    " remaining",inst.span);
+                auto detail=": "+std::string(list_operation(inst.op))+" ("+std::string(mode)+") needs "+
+                    needed+" logical bytes, "+std::to_string(list_work)+" remaining";
+                throw Diagnostic("E_LIMIT","List work budget exhausted",inst.span,
+                                 {{std::move(detail),inst.span,RelatedSpan::Kind::RuntimeDetail}});
             }
             remaining-=n;
         }
@@ -247,7 +248,8 @@ Diagnostic index_error(const Value& index,std::size_t length,const Span& at,bool
     auto detail=" (index "+position+", length "+std::to_string(length);
     if (text) detail+=" Unicode scalars";
     if (insert) detail+=", insertion allows 0 through "+std::to_string(length);
-    return Diagnostic("E_INDEX",sequence_bounds_message(false,text)+detail+")",at);
+    return Diagnostic("E_INDEX",sequence_bounds_message(false,text),at,
+                      {{detail+")",at,RelatedSpan::Kind::RuntimeDetail}});
 }
 // A task cannot acquire a pin on its parent's list storage. Otherwise a
 // list returned unchanged by a worker would force the parent to detach,

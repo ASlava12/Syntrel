@@ -41,6 +41,9 @@ public:
                   ExecutionMetrics* metrics=nullptr,const syntrel_console_sink* sink=nullptr) const;
     syntrel_process_outcome execute_process(std::span<const uint8_t> packed_args,
                                             const syntrel_console_sink* sink=nullptr) const;
+    // Counters from this invocation, including completed charges before a diagnostic.
+    syntrel_process_outcome execute_process(std::span<const uint8_t> packed_args,
+                                            const syntrel_console_sink* sink,ExecutionMetrics* metrics) const;
 private:
     static JitProgram compile_impl(const VerifiedModule&,std::string_view,NativeOptions,JitLimits,bool process);
     struct Impl;
