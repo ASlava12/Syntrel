@@ -921,7 +921,7 @@ void explain_length(BlobNotes& notes,Reg id,const LengthPath& path) {
     for (auto step:path) {
         auto label=step->op==Op::ArrayToBytes?"prefix copied here":
                    step->op==Op::Call?"size depends on this call":"length computed here";
-        notes[id].push_back({label,step->span});
+        notes.related[id].push_back({label,step->span});
     }
 }
 
@@ -1336,7 +1336,7 @@ void explain_fields(BlobNotes& notes,Reg id,const BlobSize& size) {
         label+=": "+std::to_string(part.bytes.lo);
         if (!part.bytes.exact()) label+=" to "+std::to_string(part.bytes.hi);
         label+=part.bytes==PayloadBounds{1}?" byte":" bytes";
-        notes[id].push_back({std::move(label),part.source->span});
+        notes.related[id].push_back({std::move(label),part.source->span});
     }
 }
 
@@ -1345,6 +1345,21 @@ void explain_fields(BlobNotes& notes,Reg id,const BlobSize& size) {
 struct Accumulator {
     PayloadBounds seed,input;
 };
+// Zero-based, with trips denoting no crossing. Compare before adding one
+// so a very large trip count or byte limit cannot wrap the sentinel.
+struct Crossings {
+    std::uint64_t possible,certain;
+};
+Crossings crossings(PayloadBounds first,PayloadBounds step,std::uint64_t trips,std::uint64_t limit) {
+    auto index=[&](std::uint64_t base,std::uint64_t increment) {
+        if (base>limit) return std::uint64_t{0};
+        if (!increment) return trips;
+        auto last_safe=(limit-base)/increment;
+        return last_safe<trips?last_safe+1:trips;
+    };
+    return {index(first.hi,step.hi),index(first.lo,step.lo)};
+}
+
 std::string blob_report(PayloadBounds first,PayloadBounds step,std::uint64_t trips,
                         bool loop,std::optional<std::size_t> limit,
                         std::optional<Accumulator> accumulator={}) {
@@ -1357,9 +1372,7 @@ std::string blob_report(PayloadBounds first,PayloadBounds step,std::uint64_t tri
     };
     auto last=[&](auto base,auto increment){return llvm::APInt(192,increment)*(trips-1)+base;};
     auto low=last(first.lo,step.lo),high=last(first.hi,step.hi);
-    auto crossing=[&](std::uint64_t base,std::uint64_t increment) {
-        return base>*limit?0:(*limit-base)/increment+1;
-    };
+    const auto hit=limit?crossings(first,step,trips,*limit):Crossings{trips,trips};
     auto breakdown=[&](std::uint64_t i,bool upper,std::string_view label) {
         if (!accumulator) return std::string{};
         auto bound=[&](PayloadBounds b){return upper?b.hi:b.lo;};
@@ -1376,8 +1389,8 @@ std::string blob_report(PayloadBounds first,PayloadBounds step,std::uint64_t tri
         return text;
     };
     if (first.exact() && step.exact()) {
-        if (limit && low.ugt(*limit)) {
-            auto i=crossing(first.lo,step.lo);
+        if (hit.certain<trips) {
+            auto i=hit.certain;
             auto text=std::string("exceeds --blob-bytes if reached: ");
             if (loop) text+="iteration "+std::to_string(i+1)+" | ";
             return text+"needs "+decimal(llvm::APInt(192,step.lo)*i+first.lo)+" bytes, limit "+
@@ -1394,9 +1407,8 @@ std::string blob_report(PayloadBounds first,PayloadBounds step,std::uint64_t tri
         note="range output: "+decimal(least)+" to "+decimal(most)+" bytes | "+std::to_string(trips)+
              " iterations | last "+note;
     }
-    if (limit && high.ugt(*limit)) {
-        const auto possible=crossing(first.hi,step.hi);
-        const auto certain=low.ugt(*limit)?crossing(first.lo,step.lo):trips;
+    if (hit.possible<trips) {
+        const auto [possible,certain]=hit;
         if (possible<certain) {
             note+=" | may exceed --blob-bytes limit "+std::to_string(*limit);
             if (loop) note+=" from iteration "+std::to_string(possible+1)+breakdown(possible,true,"upper bound: ");
@@ -1522,7 +1534,9 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                     size->path=length_step(inst,conversion.range.path);
                 if (notes) size->source=&inst;
                 if (!conversion.exact()) {
-                    // Forward the interval while preserving the prefix diagnostic below.
+                    // Include dynamic prefixes in execution order but preserve
+                    // the more specific prefix diagnostic below.
+                    if (sites && limit && !returned) sites->push_back({inst.result.id,{}});
                     facts.emplace(inst.result.id,*size);
                     continue;
                 }
@@ -1637,6 +1651,11 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                 reservations->emplace(id,BlobReservation{facts.at(id).bytes.lo-step,capacity,prepend});
             }
         }
+        // Sites are in MIR execution order. On a tie keep the earlier
+        // instruction, even if its source span starts later in the file.
+        auto earliest=loop.trips;
+        std::optional<Reg> leading;
+        auto certainty=BlobNotes::First::Possible;
         for (auto [r,input]:sites) {
             const auto& size=facts.at(r);
             PayloadBounds step;
@@ -1647,6 +1666,15 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                 step=growth->second.bytes;
                 if (limit) accumulator=Accumulator{growth->second.seed,input};
             }
+            if (limit && notes) {
+                auto hit=crossings(size.bytes,step,loop.trips,*limit);
+                if (hit.possible<earliest) {
+                    earliest=hit.possible;
+                    leading=r;
+                    certainty=hit.possible==hit.certain?BlobNotes::First::Certain:BlobNotes::First::Possible;
+                }
+            }
+            if (auto it=conversions.find(r);it!=conversions.end() && !it->second.exact()) continue;
             reports.emplace(r,blob_report(size.bytes,step,loop.trips,true,limit,accumulator));
             if (reservations && reservations->contains(r)) {
                 auto capacity=reservations->at(r).capacity;
@@ -1663,6 +1691,7 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                 }
             }
         }
+        if (leading) notes->first_in_loop.emplace(*leading,certainty);
         publish(exit);
     }
     active.pop_back();

@@ -2116,6 +2116,8 @@ assert repeat(a, 2).byte_length() == 14
     assert "range output: 14 to 44 bytes | 4 iterations | last output size: 5 to 17 bytes" in report, report
     assert "may exceed --blob-bytes limit 4 from iteration 1" in report, report
     assert "iteration 4 | needs at least 5 bytes, limit 4" in report, report
+    assert report.count("first possible limit crossing in loop") == 1, report
+    assert "first estimated limit crossing in loop" not in report, report
     assert "upper bound: iteration start 1 byte | this operation adds 4 bytes" in report, report
     assert "lower bound: iteration start 4 bytes | this operation adds 1 byte" in report, report
     assert "output size: 6 to 18 bytes" in report, report
@@ -2142,6 +2144,8 @@ assert packet.byte_length() == 13
         # At the second operation, the input is exactly at the limit.
         for flags in ((), ("--optimize-data",)):
             report = plan_for(packet, "--blob-bytes", "6", *flags)
+            marker = "first estimated limit crossing in loop"
+            assert report.count(marker) == 1 and report.index(marker) < report.index("main.lsyn:4:19") < report.index("main.lsyn:3:21"), report
             assert ("iteration 2 | needs 7 bytes, limit 6 | iteration start 4 bytes | "
                     "added earlier this iteration 2 bytes | this operation adds 1 byte") in report, report
             assert "iteration start 7 bytes | this operation adds 2 bytes | input already above limit" in report, report
@@ -2151,6 +2155,33 @@ assert packet.byte_length() == 13
         for flags in ((), ("--blob-bytes", "13")):
             quiet = plan_for(packet, *flags)
             assert "iteration start" not in quiet and "this operation adds" not in quiet, quiet
+            assert "limit crossing in loop" not in quiet, quiet
+        # Both sites cross on iteration two. The first instruction wins.
+        tied = plan_for(packet, "--blob-bytes", "5")
+        assert tied.count(marker) == 1 and tied.index(marker) < tied.index("main.lsyn:3:21") < tied.index("main.lsyn:4:19"), tied
+        # Each loop is ranked separately, even with many unrelated sites.
+        extra = packet.replace("packet", "second")
+        crowded = plan_for('ignore b"x" + b"y"\n' * 24 + packet + extra, "--blob-bytes", "6")
+        assert crowded.count(marker) == 2 and "showing 20 of" in crowded, crowded
+        assert crowded.index("main.lsyn:28:19") < crowded.index("main.lsyn:33:19"), crowded
+        # The inner concat executes before the outer one on the same line.
+        nested = plan_for("""var out = b"a"
+for i in range(4):
+    out = b"!" + (out + b"bb")
+""", "--blob-bytes", "5")
+        assert nested.count(marker) == 1 and nested.index(marker) < nested.index("main.lsyn:3:23") < nested.index("main.lsyn:3:16"), nested
+        # A conversion may precede the accumulator, even for an unknown count.
+        prefix = plan_for("""function pack(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires n <= 6
+    var out = b"H"
+    for i in range(4):
+        out = out + a.to_bytes(n)
+    return out
+val a = array.fill(0 as UInt[8], 32)
+ignore pack(a, 6)
+""", "--blob-bytes", "5")
+        assert "first possible limit crossing in loop | Bytes from array" in prefix, prefix
+        assert "dynamic prefix: at most 6 bytes" in prefix, prefix
         report = plan_for(packet.replace('b"H"', '"я"').replace('b"ab"', '"😊"')
                           .replace('b"!"', '"!"').replace("== 13", "== 22"), "--blob-bytes", "5")
         assert "iteration 1 | needs 6 bytes, limit 5 | iteration start 2 bytes | this operation adds 4 bytes" in report, report

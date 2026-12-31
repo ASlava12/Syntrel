@@ -59,7 +59,11 @@ RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<st
                               const ListWorkPlan::Buffers* candidate);
 ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget);
 using BlobPlan=std::unordered_map<Reg,std::string>;
-using BlobNotes=std::unordered_map<Reg,std::vector<RelatedSpan>>;
+struct BlobNotes {
+    std::unordered_map<Reg,std::vector<RelatedSpan>> related;
+    enum class First { Possible, Certain };
+    std::unordered_map<Reg,First> first_in_loop;
+};
 struct BlobReservation {std::uint64_t seed,capacity;bool prepend;};
 using BlobReservations=std::unordered_map<Reg,BlobReservation>;
 BlobPlan blob_work_plan(const VerifiedModule& module,const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit,

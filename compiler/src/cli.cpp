@@ -189,7 +189,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                 }
                 auto report=[&](unsigned priority,std::string_view label) {
                     if (at.file.empty() || at.file.front()=='<') return;
-                    auto [it,added]=sites.try_emplace({growing?1:priority+2,at.file,at.begin,at.end,label},
+                    auto [it,added]=sites.try_emplace({growing?2:priority+3,at.file,at.begin,at.end,label},
                                                       Site{&fn,id,pc,growing,{}});
                     if (added && owners.contains(inst.result.id)) {
                         const auto& owner=owners.at(inst.result.id);
@@ -280,7 +280,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         else location(span,src->first,src->second,note);
     };
     auto show_blob_notes=[&](const BlobCosts& costs,Reg reg) {
-        if (auto it=costs.notes.find(reg);it!=costs.notes.end())
+        if (auto it=costs.notes.related.find(reg);it!=costs.notes.related.end())
             for (const auto& note:it->second) show(note.span,note.label);
     };
     auto live=detail::entry_live(module,live_limits);
@@ -289,6 +289,18 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
     auto entry=detail::entry_list_work(module,budget,estimates);
     if (!entry.text.empty()) std::cerr<<entry.text<<"\n";
     for (const auto& note:entry.notes) show(note.span,note.label);
+    // Give each loop's earliest estimated byte warning a slot before
+    // truncating the plan. Keep proven index errors at the front.
+    if (blob_limit) for (auto it=sites.begin();it!=sites.end();) {
+        auto current=it++;
+        const auto& site=current->second;
+        const auto& inst=site.fn->blocks[site.block].instructions[site.pc];
+        if (!inst.result.type.is_blob() || !site.lengths.empty() || inst.op==Op::Call) continue;
+        if (!costs_for(site.fn).notes.first_in_loop.contains(inst.result.id)) continue;
+        auto node=sites.extract(current);
+        std::get<0>(node.key())=1;
+        sites.insert(std::move(node));
+    }
     unsigned count=0;
     for (const auto& [key,site]:sites) {
         if (count==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
@@ -307,7 +319,12 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             continue;
         }
         ++count;
-        show({file,begin,end},label);
+        if (priority==1) {
+            auto first=costs_for(site.fn).notes.first_in_loop.at(inst.result.id);
+            auto prefix=first==detail::BlobNotes::First::Certain?
+                "first estimated limit crossing in loop | ":"first possible limit crossing in loop | ";
+            show({file,begin,end},prefix+std::string(label));
+        } else show({file,begin,end},label);
         if (!site.lengths.empty()) {
             std::set<std::tuple<std::string_view,uint64_t,uint64_t>> sources;
             for (auto length:site.lengths) {
