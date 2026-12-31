@@ -54,7 +54,7 @@ void coalesce_collection_inputs(Function& fn,std::size_t registers) {
     std::vector<Reg> source(registers);
     for (std::size_t i=0;i<registers;++i) source[i]=static_cast<Reg>(i);
     for (std::size_t b=0;b<fn.blocks.size();++b) if (!incoming[b].empty())
-        for (const auto& p:fn.blocks[b].parameters) if (p.type.is_collection()) source[p.id]=unknown;
+        for (const auto& p:fn.blocks[b].parameters) if (p.type.is_collection() || p.type==Type::bytes()) source[p.id]=unknown;
     std::size_t budget=5000000;
     bool changed;
     do {
@@ -64,7 +64,7 @@ void coalesce_collection_inputs(Function& fn,std::size_t registers) {
             const auto& params=fn.blocks[b].parameters;
             std::map<std::vector<Reg>,Reg> columns;
             for (std::size_t i=0;i<params.size();++i) {
-                if (!params[i].type.is_collection()) continue;
+                if (!params[i].type.is_collection() && params[i].type!=Type::bytes()) continue;
                 if (incoming[b].size()>budget) throw Diagnostic("E_LIMIT","collection alias analysis budget exhausted",fn.span);
                 budget-=incoming[b].size();
                 std::vector<Reg> column;
@@ -260,25 +260,33 @@ public:
         }
         if (std::any_of(input.signature.modes.begin(),input.signature.modes.end(),[](auto mode){return mode==ParameterMode::Take;}))
             for (auto mode:input.signature.modes) output_.take_parameters.push_back(mode==ParameterMode::Take);
+        // A range occupies its source argument's position for the borrowed
+        // owner. Append scalar bounds after all source arguments so inout,
+        // take and diagnostic positions remain stable.
         for (std::size_t i=0; i<input.signature.parameters.size(); ++i) {
-            auto b = fresh(input.signature.parameters[i], input.span);
+            const auto& type=input.signature.parameters[i];
+            auto b=fresh(is_byte_range(type)?Type::bytes():type,input.span);
             state_.values.emplace(i,SlotBinding{b.id,SlotBinding::Source::Parameter,0,i});
             output_.parameters.push_back(std::move(b));
+        }
+        for (std::size_t i=0;i<2*input.range_parameters.size();++i) {
+            output_.parameters.push_back(fresh(Type::natural(64),input.span));
+            output_.borrowed_parameters.push_back(true);
+            if (!output_.take_parameters.empty()) output_.take_parameters.push_back(false);
+            if (!output_.share_parameters.empty()) output_.share_parameters.push_back(false);
+            if (!output_.inout_parameters.empty()) output_.inout_parameters.push_back(false);
         }
     }
 
     void bind_ranges() {
+        auto index=input_.signature.parameters.size();
         for (auto [carrier,owner]:input_.range_parameters) {
-            const auto& local=input_.locals.at(owner);
-            auto field=[&](Slot slot,std::uint32_t index) {
-                auto projected=operation(Op::Project,input_.locals.at(slot).type,
-                    {temporary(state_.values.at(carrier))},local.span,{},index);
-                state_.values.emplace(slot,state_.values.at(projected));
-                remove(projected);
-            };
-            field(owner,0);
-            field(local.view->begin,1);
-            field(local.view->length,2);
+            state_.values.emplace(owner,state_.values.at(carrier));
+            const auto& view=*input_.locals.at(owner).view;
+            for (auto slot:{view.begin,view.length}) {
+                auto reg=output_.parameters.at(index).id;
+                state_.values.emplace(slot,SlotBinding{reg,SlotBinding::Source::Parameter,0,index++});
+            }
         }
     }
 
@@ -1893,13 +1901,28 @@ private:
             state_.values.insert_or_assign(root,state_.values.at(value));remove(value);
         }
     }
-    Slot argument_value(const Expression& arg,const std::vector<Slot>& evaluated) {
+    LocalId range_owner(const Expression& arg) const {
+        if (arg.kind==ExprKind::Construct && arg.args.size()==3 && arg.args[0].local)
+            return *arg.args[0].local;
+        if (arg.kind==ExprKind::Name)
+            for (auto [carrier,owner]:input_.range_parameters)
+                if (arg.local==carrier) return owner;
+        throw Diagnostic("E_HIR","missing borrowed byte range owner",arg.span);
+    }
+    void append_bounds(const Expression& arg,std::vector<Slot>& args) {
+        const auto& view=input_.locals.at(range_owner(arg)).view.value();
+        for (auto slot:{view.begin,view.length}) args.push_back(temporary(state_.values.at(slot)));
+    }
+    Slot argument_value(const Expression& arg,const std::vector<Slot>& evaluated,const Expression* call=nullptr) {
         if (arg.initializer_inputs.empty()) return expr(arg);
         // Borrow earlier slots, including evaluated defaults. Re-emitting a
         // source expression here would repeat its side effects.
         std::vector<Slot> inputs;
         for (auto index:arg.initializer_inputs)
             inputs.push_back(temporary(state_.values.at(evaluated.at(index))));
+        // Default initializers also receive borrowed dependencies directly.
+        if (call) for (auto index:arg.initializer_inputs)
+            if (is_byte_range(call->args.at(index).type)) append_bounds(call->args[index],inputs);
         return operation(Op::Call,arg.type,inputs,arg.span,arg.callee);
     }
     Slot call(const Expression& e) {
@@ -1914,13 +1937,18 @@ private:
                 auto prepared=prepare_place(*place,true);
                 evaluated.push_back(*prepared.leaf);
                 places[i]=std::move(prepared);
-            } else evaluated.push_back(argument_value(e.args[i],evaluated));
+            } else if (is_byte_range(e.args[i].type))
+                evaluated.push_back(temporary(state_.values.at(range_owner(e.args[i]))));
+            else evaluated.push_back(argument_value(e.args[i],evaluated,&e));
         }
         std::vector<Slot> args;
         std::vector<std::size_t> order;
         if (e.order.empty()) {for (std::size_t i=0;i<evaluated.size();++i) order.push_back(i);}
         else order.assign(e.order.begin(),e.order.end());
         for (auto i:order) args.push_back(evaluated[i]);
+        // Bounds are immutable locals. Read them in formal order even when
+        // named arguments were evaluated in a different order.
+        for (auto i:order) if (is_byte_range(e.args[i].type)) append_bounds(e.args[i],args);
         auto invoke=[&](Type type) {
             auto value=operation(e.kind==ExprKind::IndirectCall?Op::CallIndirect:Op::Call,std::move(type),args,e.span,e.callee);
             auto& inst=output_.blocks.at(state_.block).instructions.back();

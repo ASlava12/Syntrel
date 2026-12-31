@@ -1,5 +1,6 @@
 """Borrowed Bytes windows keep the original owner and use relative offsets."""
 from pathlib import Path
+import json
 import subprocess
 import sys
 import tempfile
@@ -27,6 +28,16 @@ function read(borrow bytes: Bytes[:], offset: UInt[64]) -> UInt[8]:
     ensures result == bytes[offset]
     assert bytes.get(bytes.length()) == None
     return bytes[offset]
+
+function change(inout raw: Bytes) -> UInt[64]:
+    raw = b"?"
+    return 1
+
+var original = b":abc/"
+val snapshot = borrow original[1:4]
+assert read(snapshot, change(inout original)) == 98
+assert read(snapshot, 2) == 99
+assert original == b"?"
 
 function forward(borrow first: Bytes[:], borrow second: Bytes[:]) -> UInt[8]:
     assert first[0] == 65
@@ -189,6 +200,49 @@ assert level5(part) == 98
 """)
     run(cli, "check", "--no-blob-copy", "level5", src)
     for mode in ("start", "start-jit"):
-        assert "Text/Bytes 10," in run(cli, mode, "--data-cost", src)
+        assert "Text/Bytes 5," in run(cli, mode, "--data-cost", src)
     run(cli, "build", "--data-cost", src, app)
-    assert "Text/Bytes 10," in run(app)
+    assert "Text/Bytes 5," in run(app)
+
+    # A default helper borrows a range, and named arguments reorder two
+    # windows around inout and take operands in the same call.
+    src.write_text("""function chosen(borrow digits: Bytes[:], offset: UInt[64] = digits.length() - 1) -> UInt[8]:
+    return digits[offset]
+
+function bump(borrow left: Bytes[:], inout total: UInt[64], borrow right: Bytes[:], take extra: Bytes) -> UInt[8]:
+    total += left.length() + right.length() + extra.byte_length()
+    return chosen(right)
+
+var raw = b"#ABCD!"
+val a = borrow raw[1:2]
+val b = borrow raw[2:5]
+var n: UInt[64] = 0
+val suffix = b"!!"
+assert bump(right = b, left = a, total = inout n, extra = take suffix) == 68
+assert n == 6
+""")
+    for mode in ("start", "start-jit"):
+        run(cli, mode, "--blob-live-bytes", "8", src)
+    run(cli, "build", "--blob-live-bytes", "8", src, app)
+    run(app)
+
+    # Charge the entire incoming request once and the two 12-byte host
+    # values during decoding. Parsing the port must fit that same budget.
+    syntax = Path(__file__).resolve().parents[2] / "examples/edge/src/http1_syntax.lsyn"
+    (src.parent / syntax.name).write_bytes(syntax.read_bytes())
+    request = "GET / HTTP/1.1\r\nHost: example.test:00080\r\nX-Pad: " + "x" * 8192 + "\r\n\r\n"
+    start = request.index("example.test")
+    stop = request.index("\r", start)
+    src.write_text(f"""from http1_syntax import authority
+val raw = b{json.dumps(request)}
+assert authority(raw, {start}, {stop}) == Some("example.test")
+""")
+    limit = len(request) + 24
+    for mode in ("start", "start-jit"):
+        report = run(cli, mode, "--data-cost", "--blob-live-bytes", str(limit), src)
+        assert f"Text/Bytes {limit}," in report, report
+        run(cli, mode, "--blob-live-bytes", str(limit - 1), src, error="E_LIMIT")
+    run(cli, "build", "--data-cost", "--blob-live-bytes", str(limit), src, app)
+    assert f"Text/Bytes {limit}," in run(app)
+    run(cli, "build", "--blob-live-bytes", str(limit - 1), src, app)
+    run(app, error="E_LIMIT")
