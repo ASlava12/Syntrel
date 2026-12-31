@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <array>
 #include <iostream>
+#include <cstdlib>
 #include <map>
 #include <string_view>
 #include <tuple>
@@ -41,6 +42,39 @@ void location(const char* label,const Site& site) {
     std::cerr<<'\n';
 }
 void report(const Profile& profile,int32_t status,uint64_t big,uint64_t blob,uint64_t list,uint64_t work) {
+    // Private wire format for compare-data-cost.py. Hex keeps arbitrary
+    // source paths out of the record framing. No paths are opened here.
+    const auto* format=std::getenv("SYNTREL_DATA_COST_FORMAT");
+    if (format && View(format)=="sites-v1") {
+        auto hex=[](View text) {
+            constexpr char digits[]="0123456789abcdef";
+            char chunk[512];
+            size_t used=0;
+            for (unsigned char c:text) {
+                chunk[used++]=digits[c>>4];
+                chunk[used++]=digits[c&15];
+                if (used==sizeof(chunk)) {
+                    std::cerr.write(chunk,used);
+                    used=0;
+                }
+            }
+            if (used) std::cerr.write(chunk,used);
+        };
+        std::cerr<<"sites-v1 "<<work<<' '<<list<<' '<<blob<<' '<<big<<'\n';
+        for (const auto& [key,row]:profile.rows) {
+            const auto& b=row.buffers;
+            if (std::get<2>(key)!="output") work-=std::min(work,row.bytes);
+            hex(file(*row.at));
+            std::cerr<<' '<<row.at->line<<' '<<(row.at->line?row.at->column:row.at->begin)<<' ';
+            hex(std::get<1>(key));
+            std::cerr<<' ';
+            hex(std::get<2>(key));
+            std::cerr<<' '<<row.calls<<' '<<row.bytes<<' '<<b.buffers<<' '<<b.reserved
+                     <<' '<<(b.blob?0:b.copied)<<' '<<(b.blob?b.copied:0)<<' '<<b.shared<<'\n';
+        }
+        std::cerr<<(status || profile.failed || work?"partial ":"complete ")<<profile.rows.size()<<'\n';
+        return;
+    }
     std::cerr<<"Data cost"<<(status?" (partial)":"")<<" | AOT totals | logical bytes, buffers shown separately\n"
              <<"  list work: "<<work<<" | peak live: List "<<list<<", Text/Bytes "<<blob<<", Int "<<big<<"\n";
     if (profile.failed) std::cerr<<"  incomplete data cost report\n";

@@ -1,0 +1,147 @@
+"""Record and compare self-contained, deterministic Syntrel AOT workloads."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tempfile
+import time
+
+LOGICAL = ("list_work", "peak_list", "peak_blob", "peak_int")
+PHYSICAL = ("slot_buffers", "reserved", "slots_copied", "payload_copied", "shared")
+COUNTERS = ("calls", "logical_bytes", *PHYSICAL)
+IDENTITY = ("workload", "stdin", "stdout", "target", "mode")
+MAX = (1 << 64) - 1
+
+
+def require(condition, message="invalid or incomplete profile"):
+    if not condition:
+        raise ValueError(message)
+
+
+def parse(report):
+    lines = report.decode("ascii").splitlines()
+    require(len(lines) >= 2 and lines[-1] == f"complete {len(lines)-2}",
+            "incomplete run or unsupported data-cost runtime")
+    header = lines[0].split()
+    require(len(header) == 5 and header[0] == "sites-v1")
+    sites = []
+    for line in lines[1:-1]:
+        fields = line.split(" ")
+        require(len(fields) == 5 + len(COUNTERS))
+        path, op, mode = (bytes.fromhex(fields[i]).decode() for i in (0, 3, 4))
+        sites.append(dict(path=path, line=int(fields[1]), column=int(fields[2]),
+                          operation=op, mode=mode, **dict(zip(COUNTERS, map(int, fields[5:])))))
+    return dict(schema="syntrel-aot-1", sites=sites, count=len(sites),
+                **dict(zip(LOGICAL, map(int, header[1:]))))
+
+
+def validate(profile):
+    require(isinstance(profile, dict) and profile.get("schema") == "syntrel-aot-1")
+    require(all(isinstance(profile.get(k), str) and profile[k] for k in IDENTITY))
+    require(isinstance(profile.get("fixtures"), list) and
+            all(isinstance(value, str) and len(value) == 64 for value in profile["fixtures"]))
+    sites = profile.get("sites")
+    require(isinstance(sites, list) and type(profile.get("count")) is int and profile["count"] == len(sites))
+    for row in sites:
+        require(isinstance(row, dict) and all(isinstance(row.get(k), str)
+                                             for k in ("path", "operation", "mode")))
+        require(all(type(row.get(k)) is int and 0 <= row[k] < MAX
+                    for k in ("line", "column", *COUNTERS)), "invalid or saturated site")
+    require(all(type(profile.get(k)) is int and 0 <= profile[k] < MAX
+                for k in (*LOGICAL, "process_ns")))
+    require(sum(s["logical_bytes"] for s in sites if s["mode"] != "output") == profile["list_work"],
+            "unaccounted list work")
+    return profile
+
+
+def record(args):
+    data = args.input.read_bytes() if args.input else b""
+    fixtures = [hashlib.sha256(path.read_bytes()).hexdigest() for path in args.fixture]
+    flags = ["-" + args.level, "--data-cost"]
+    if args.optimize_data:
+        flags.append("--optimize-data")
+    with tempfile.TemporaryDirectory() as tmp:
+        binary = Path(tmp) / ("run.exe" if os.name == "nt" else "run")
+        subprocess.run([args.compiler, "build", *flags, args.source, binary], check=True)
+        env = dict(os.environ, SYNTREL_DATA_COST_FORMAT="sites-v1")
+        start = time.perf_counter_ns()
+        run = subprocess.run([binary], env=env, input=data, capture_output=True)
+        elapsed = time.perf_counter_ns() - start
+        require(fixtures == [hashlib.sha256(path.read_bytes()).hexdigest() for path in args.fixture],
+                "input fixtures changed during run")
+        require(run.returncode == 0, f"failed run (exit {run.returncode}), profile discarded")
+        profile = parse(run.stderr)
+    profile.update(workload=args.workload, stdin=hashlib.sha256(data).hexdigest(),
+                   stdout=hashlib.sha256(run.stdout).hexdigest(), process_ns=elapsed,
+                   target=f"{platform.system()}-{platform.machine()}-{sys.maxsize.bit_length()+1}",
+                   mode="aot " + " ".join(flags))
+    profile["fixtures"] = fixtures
+    encoded = json.dumps(validate(profile), ensure_ascii=False, indent=2)
+    with args.output.open("x", encoding="utf-8") as out:
+        print(encoded, file=out)
+
+
+def aggregate(profile):
+    totals = {k: profile[k] for k in LOGICAL}
+    sites = {}
+    for row in profile["sites"]:
+        # Multiple standard library sites can be charged to one source expression.
+        key = tuple(row[k] for k in ("path", "line", "column", "operation", "mode"))
+        current = sites.setdefault(key, dict.fromkeys(COUNTERS, 0))
+        for k in COUNTERS:
+            current[k] += row[k]
+    for k in PHYSICAL:
+        totals[k] = sum(row[k] for row in sites.values())
+    return totals, sites
+
+
+def compare(args):
+    before, after = (validate(json.loads(p.read_text(encoding="utf-8"))) for p in (args.before, args.after))
+    mismatch = [k for k in (*IDENTITY, "fixtures") if before[k] != after[k]]
+    require(not mismatch, "incompatible profiles: " + ", ".join(mismatch))
+    old, left = aggregate(before)
+    new, right = aggregate(after)
+    for k in old:
+        print(f"{k}: {old[k]} -> {new[k]} ({new[k]-old[k]:+d})")
+    print(f"process_ns (includes reporting): {before['process_ns']} -> {after['process_ns']}")
+    for key in sorted(left.keys() | right.keys()):
+        path, line, col, op, mode = key
+        diff = {k: right.get(key, {}).get(k, 0) - left.get(key, {}).get(k, 0) for k in COUNTERS}
+        if any(diff.values()):
+            print(f"{path}:{line}:{col} {op} ({mode})", *(f"{k} {v:+d}" for k, v in diff.items() if v))
+    return int(args.fail_on_copy and any(new[k] > old[k] for k in ("slots_copied", "payload_copied")))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(required=True)
+    save = commands.add_parser("record")
+    save.add_argument("source", type=Path)
+    save.add_argument("output", type=Path)
+    save.add_argument("--workload", required=True, help="stable identity of workload and external fixtures")
+    save.add_argument("--input", type=Path, help="stdin bytes (default empty)")
+    save.add_argument("--fixture", type=Path, action="append", default=[],
+                      help="hash an external input file, repeat in stable order")
+    save.add_argument("--compiler", default="syntrel")
+    save.add_argument("--level", choices=["O0", "O2"], default="O2")
+    save.add_argument("--optimize-data", action="store_true")
+    save.set_defaults(action=record)
+    diff = commands.add_parser("diff")
+    diff.add_argument("before", type=Path)
+    diff.add_argument("after", type=Path)
+    diff.add_argument("--fail-on-copy", action="store_true",
+                      help="exit 1 if either copied-byte counter increases (list slots or payload)")
+    diff.set_defaults(action=compare)
+    args = parser.parse_args()
+    try:
+        return args.action(args)
+    except (ValueError, OSError, subprocess.CalledProcessError) as error:
+        parser.error(str(error))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
