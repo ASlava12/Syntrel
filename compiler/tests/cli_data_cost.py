@@ -63,7 +63,8 @@ for example, limit, work, position in ((lesson, 392, 352, ":6:5"),
     assert "called from:" in err and example.name + position in err, err
     assert "append (materialize)" not in err and "append (reuse)" in err, err
     if example == lesson:
-        assert err.count("new slot buffers:") == 1 and "old slots copied 56 bytes" in err, err
+        assert err.count("new slot buffers:") == 2 and "old slots copied 56 bytes" in err, err
+        assert "new slot buffers: 0 | reserved 0 bytes" in err, err
 
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "main.lsyn"
@@ -353,6 +354,43 @@ assert bytes.try_slice(0, 4) == Err(SequenceError.OutOfBounds)
     assert slices.count("slice (output)") == 2 and "Text slice (output) | 3 bytes" in slices, slices
     assert "Bytes slice (output) | 0 bytes | calls 1" in slices and "OutOfBounds" not in slices, slices
 
+    source.write_text("""val a: List[UInt[16]] = [1, 2, 3, 4]
+ignore a.try_slice(0, 5)
+ignore a.try_slice(0, 4, 0)
+ignore a.try_slice(1, 1)
+ignore a.try_slice(0, 4, 2)
+ignore a[:]
+val b: Array[UInt[8], 3] = array.fill(1, 3)
+ignore b.try_slice(0, 3)
+""")
+    slices = run("start-jit", "--data-cost", source)[1]
+    assert slices.count("list/array slice (materialize)") == 4, slices
+    assert "reserved 8 bytes | old slots copied 0 bytes" in slices, slices
+    for size in (0, 3, 4, 8):
+        assert f"new slot buffers: {int(size > 0)} | reserved {size} bytes | old slots copied {size} bytes" in slices, slices
+    assert "try_slice(0, 5)" not in slices and "try_slice(0, 4, 0)" not in slices, slices
+    app = Path(work) / "slices"
+    run("build", "--data-cost", source, app)
+    standalone = subprocess.run([app], capture_output=True, text=True, check=True, timeout=15)
+    assert standalone.stderr.splitlines() == [line.replace("JIT totals", "AOT totals")
+        for line in slices.splitlines() if not line.startswith("   |")], standalone.stderr
+
+    source.write_text("""function change():
+    var a: List[UInt[16]] = [1, 2, 3, 4]
+    val before = [a]
+    a[1] = 9
+    val updated = [a]
+    ignore a.remove_at(1)
+    a[0] = 8
+    ignore a.remove_at(1)
+    assert a.length() == 2 and before[0][1] == 2 and updated[0][1] == 9
+change()
+""")
+    updates = run("start-jit", "--data-cost", source)[1]
+    assert "reserved 8 bytes | old slots copied 6 bytes" in updates, updates
+    assert "reserved 6 bytes | old slots copied 6 bytes" in updates, updates
+    assert updates.count("new slot buffers: 0") == 2, updates
+
     source.write_text("""function sum(n: Int) -> UInt[64]:
     var a = [n]
     a.append(n)
@@ -380,6 +418,7 @@ assert fork() == 4
 
     source.write_text("""val b: Array[UInt[8], 4096] = array.fill(97, 4096)
 val raw = b.to_bytes()
+ignore b[:].to_array(4096)
 match raw.to_array(4096):
     case Some(a):
         assert a.to_bytes() == raw
@@ -387,7 +426,9 @@ match raw.to_array(4096):
         assert false
 """)
     arrays = run("start-jit", "--data-cost", source)[1]
-    assert arrays.count("array (materialize) | 135200 bytes") == 2 and "raw.to_array" in arrays, arrays
+    assert arrays.count("array (materialize) | 135200 bytes") == 3 and "raw.to_array" in arrays, arrays
+    assert arrays.count("reserved 4096 bytes | old slots copied 0 bytes") == 2, arrays
+    assert arrays.count("reserved 4096 bytes | old slots copied 4096 bytes") == 2, arrays
     assert logical_rows(arrays) == run("start", "--data-cost", source)[1].splitlines()[1:], arrays
 
 

@@ -805,6 +805,9 @@ class Generator {
                 slot_leaves(t.storage_element(i),offset+layout->getElementOffset(i+(t.is_sum()?1:0)),leaves,leaf_type);
         }
     }
+    uint64_t slot_stride(const Type& element) {
+        return std::max<uint64_t>(1,module_.getDataLayout().getTypeAllocSize(ty(element)).getFixedValue());
+    }
     llvm::Constant* list_descriptor(const Type& element) {
         for (const auto& [type,g]:list_descriptors_) if (type==element) return g;
         auto* descriptor=llvm::StructType::get(context_,{i64(),i64(),i64(),ptr(),ptr(),i64()});
@@ -821,7 +824,7 @@ class Generator {
         auto* leaf=llvm::StructType::get(context_,{i64(),i32()});
         std::vector<llvm::Constant*> leaves;
         slot_leaves(element,0,leaves,leaf);
-        auto stride=std::max<uint64_t>(1,module_.getDataLayout().getTypeAllocSize(ty(element)).getFixedValue());
+        auto stride=slot_stride(element);
         // Compute each physical slot's wire length once when the runtime
         // materializes its storage. Nested List lengths are already cached.
         auto* signature=llvm::FunctionType::get(i64(),{ptr()},false);
@@ -3430,7 +3433,9 @@ class Generator {
                                   tag(op==Op::ListRemove?K::Shift:K::Reuse);
             mode=b_.CreateSelect(b_.CreateICmpEQ(result,original),inplace,tag(K::Detach));
         }
-        auto record=[&](llvm::Value* bytes) {
+        auto record=[&](llvm::Value* payload) {
+            auto* bytes=before?b_.CreateSub(runtime("syntrel_list_work",i64(),{ptr()},{list_context_}),before)
+                              :blob_length(payload);
             std::string_view label=detail::list_operation(op);
             if (kind==K::Workers) label="task group";
             if (kind==K::Text || kind==K::Bytes) {
@@ -3440,34 +3445,51 @@ class Generator {
                     (text?"Text join":"Bytes join");
             }
             llvm::Value* allocation=b_.getInt64(detail::SlotCosts::unmeasured);
-            if (occupied) {
-                allocation=slot_bytes(result);
+            llvm::Value* copied=b_.getInt64(0);
+            if (before) switch (op) {
+            case Op::List: case Op::Array: case Op::ArrayFill: case Op::BytesToArray:
+                // Initialization writes new values, not old collection slots.
+                allocation=slot_bytes(payload);
+                break;
+            case Op::Slice: case Op::TrySlice: case Op::ListToArray:
+                // These builders allocate exactly the selected elements.
+                allocation=copied=slot_bytes(payload);
+                break;
+            case Op::ListRemove: case Op::ReplaceIndex:
+                // In-place removal may free the last buffer, never grows it.
+                allocation=slot_bytes(payload);
+                if (kind==K::Update)
+                    allocation=b_.CreateSelect(b_.CreateICmpEQ(payload,original),b_.getInt64(0),allocation);
+                copied=op==Op::ListRemove?allocation:occupied;
+                break;
+            case Op::ListAppend: case Op::ListAppendCow: case Op::ListInsert: case Op::Add:
+                allocation=slot_bytes(payload);
+                copied=occupied;
                 // extend_consuming swaps buffers only on growth. A fresh
                 // header always owns a new buffer, even for equal sizes.
                 if (capacity) {
-                    auto* unchanged=b_.CreateAnd(b_.CreateICmpEQ(result,original),
+                    auto* unchanged=b_.CreateAnd(b_.CreateICmpEQ(payload,original),
                                                  b_.CreateICmpEQ(capacity,allocation));
                     allocation=b_.CreateSelect(unchanged,b_.getInt64(0),allocation);
                 }
+                break;
+            default:break;
             }
             runtime("syntrel_profile_cost",b_.getVoidTy(),{i32(),ptr(),i32(),i64(),i64(),i64()},
                 {site_number(location),b_.CreateGlobalString(llvm::StringRef(label),"cost.op"),mode,bytes,
-                 allocation,occupied?occupied:b_.getInt64(0)});
+                 allocation,copied});
         };
-        if (before) {
-            auto* after=runtime("syntrel_list_work",i64(),{ptr()},{list_context_});
-            record(b_.CreateSub(after,before));
-        } else if (op==Op::TrySlice) {
-            // Err has no initialized blob to inspect.
+        if (op==Op::TrySlice) {
+            // Err has no initialized list or blob to inspect.
             auto* fn=b_.GetInsertBlock()->getParent();
             auto* ok=llvm::BasicBlock::Create(context_,"cost.slice.ok",fn);
             auto* done=llvm::BasicBlock::Create(context_,"cost.slice.done",fn);
             b_.CreateCondBr(b_.CreateIsNull(b_.CreateExtractValue(result,{0})),ok,done);
             b_.SetInsertPoint(ok);
-            record(blob_length(b_.CreateExtractValue(result,{1,0})));
+            record(b_.CreateExtractValue(result,{1,0}));
             b_.CreateBr(done);
             b_.SetInsertPoint(done);
-        } else record(blob_length(result));
+        } else record(result);
     }
     void trace_caller(const Function& f,llvm::Value* error_site,unsigned location,llvm::Value* synthetic) {
         if (!process_limits_.trace_calls || detail::iteration_core(f)) return;
@@ -3648,6 +3670,11 @@ class Generator {
                     if (cost!=detail::CostKind::None && cost!=detail::CostKind::Text && cost!=detail::CostKind::Bytes) {
                         if (list_context_) before=runtime("syntrel_list_work",i64(),{ptr()},{list_context_});
                         else cost=detail::CostKind::None;
+                    }
+                    if (before && inst.op==Op::ReplaceIndex) {
+                        // A detached update copies every slot except the replacement.
+                        auto stride=slot_stride(inst.result.type.sequence_element());
+                        occupied=b_.CreateSub(slot_bytes(args[0],true),b_.getInt64(stride));
                     }
                     if (before && (inst.op==Op::ListAppend || inst.op==Op::ListAppendCow ||
                                    inst.op==Op::ListInsert || inst.op==Op::Add)) {
