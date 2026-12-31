@@ -702,7 +702,7 @@ LinkSnapshot::Digest project_digest(const SourceProject& project,std::string_vie
 BuildResult build_executable(const VerifiedModule& module,const SourceProject& project,ProcessSource source,const std::string& destination,
                       ExecutableSession* cache,NativeOptions options,bool profile) {
     auto output=output_path(source,destination);
-    options.index_details=true;
+    options.failure_details=true;
     auto emit=[&] {
         return profile?detail::emit_profiled_process(module,options,source):emit_process_object(module,options,source);
     };

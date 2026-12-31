@@ -619,7 +619,7 @@ class Generator {
     unsigned integer_bits_;
     bool process_;
     bool profile_costs_{};
-    bool index_details_{};
+    bool failure_details_{};
     ExecutionLimits process_limits_;
     std::optional<ProcessSource> artifact_source_;
     NativeEntry entry_;
@@ -1087,14 +1087,32 @@ class Generator {
     }
     void guard_code_dynamic(llvm::Value* condition, llvm::Value* steps_site_ptr, llvm::Value* location,
                     llvm::Value* failure, Type return_type,llvm::Value* child_trace=nullptr,unsigned join_site=0,
-                    llvm::Value* exhausted_steps=nullptr,llvm::Value* child_failure=nullptr) {
+                    llvm::Value* exhausted_steps=nullptr,llvm::Value* child_failure=nullptr,
+                    std::optional<Op> work_op={}) {
         auto* f=b_.GetInsertBlock()->getParent();
         auto* ok=llvm::BasicBlock::Create(context_,"checked",f);
         auto* bad=llvm::BasicBlock::Create(context_,"failure",f);
         b_.CreateCondBr(condition,ok,bad);
         b_.SetInsertPoint(bad);
+        if (failure_details_ && work_op) {
+            // Snapshot the denied charge in the leaf, before the worker
+            // context disappears or the parent refunds unused credits.
+            auto* work=llvm::BasicBlock::Create(context_,"work.denied",f);
+            auto* done=llvm::BasicBlock::Create(context_,"work.done",f);
+            b_.CreateCondBr(b_.CreateICmpEQ(failure,status(SYNTREL_LIST_WORK)),work,done);
+            b_.SetInsertPoint(work);
+            auto* mode=runtime("syntrel_list_work_error",i32(),{ptr(),ptr(),ptr()},
+                {list_context_,failure_field(steps_site_ptr,2),failure_field(steps_site_ptr,4)});
+            using Info=detail::ProcessFailure;
+            auto* flags=b_.CreateOr(b_.CreateShl(mode,Info::ModeShift),b_.getInt32(Info::ListWork));
+            b_.CreateStore(flags,failure_field(steps_site_ptr,1));
+            b_.CreateStore(b_.getInt64(static_cast<uint64_t>(detail::work_operation(*work_op))),
+                           failure_field(steps_site_ptr,3));
+            b_.CreateBr(done);
+            b_.SetInsertPoint(done);
+        }
         if (exhausted_steps) b_.CreateAlignedStore(b_.getInt64(0),exhausted_steps,llvm::Align(8));
-        if (child_failure && index_details_) {
+        if (child_failure && failure_details_) {
             // The join loop selects the first observed failure. Later
             // speculative workers never write the parent's record.
             auto bytes=module_.getDataLayout().getTypeAllocSize(failure_record()).getFixedValue();
@@ -1106,8 +1124,9 @@ class Generator {
         b_.CreateRet(outcome(return_type,failure,zero(return_type)));
         b_.SetInsertPoint(ok);
     }
-    void guard_code(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,llvm::Value* failure,Type return_type) {
-        guard_code_dynamic(condition,error_site,failure_site(location),failure,return_type);
+    void guard_code(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,llvm::Value* failure,
+                    Type return_type,std::optional<Op> work_op={}) {
+        guard_code_dynamic(condition,error_site,failure_site(location),failure,return_type,nullptr,0,nullptr,nullptr,work_op);
     }
     void guard(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,
                std::int32_t failure,Type return_type) {
@@ -1273,11 +1292,12 @@ class Generator {
         Handles refs;handles(t,a,refs);handles(t,b,refs);
         auto* code=runtime("syntrel_list_compare_work",i32(),{ptr(),ptr(),i64()},
             {list_context_,pack_refs(refs,acquire_scratch_),b_.getInt64(refs.size())});
-        guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
+        guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result,Op::Equal);
     }
     llvm::Value* list_status() {return runtime("syntrel_list_status",i32(),{ptr()},{list_context_});}
-    llvm::Value* checked_list(llvm::Value* value,llvm::Value* error_site,uint32_t location,const Type& result) {
-        guard_code(b_.CreateIsNotNull(value),error_site,location,list_status(),result);return value;
+    llvm::Value* checked_list(llvm::Value* value,llvm::Value* error_site,uint32_t location,const Type& result,
+                              std::optional<Op> work_op={}) {
+        guard_code(b_.CreateIsNotNull(value),error_site,location,list_status(),result,work_op);return value;
     }
     void checked_list_code(llvm::Value* code,llvm::Value* error_site,uint32_t location,const Type& result) {
         guard_code(b_.CreateICmpEQ(code,status(0)),error_site,location,code,result);
@@ -1832,7 +1852,7 @@ class Generator {
     // normalized_index saturates values outside the runtime's signed range.
     void guard_index(llvm::Value* valid,llvm::Value* error_site,uint32_t location,const Type& result,
                      llvm::Value* raw,const Type* type,auto length,bool text=false,Op mutation=Op::Index) {
-        if (!index_details_) {
+        if (!failure_details_) {
             if (mutation!=Op::Index) guard_code(valid,error_site,location,list_status(),result);
             else guard(valid,error_site,location,SYNTREL_INDEX,result);
             return;
@@ -1846,9 +1866,9 @@ class Generator {
             // A failed consuming mutation leaves its input alive. Only an
             // index failure needs the length. Preserve all budget errors.
             auto* code=list_status();
-            guard_code(b_.CreateICmpEQ(code,status(SYNTREL_INDEX)),error_site,location,code,result);
+            guard_code(b_.CreateICmpEQ(code,status(SYNTREL_INDEX)),error_site,location,code,result,mutation);
         }
-        using Info=detail::IndexFailure;
+        using Info=detail::ProcessFailure;
         auto* wide=b_.getIntNTy(128);
         llvm::Value* bits;
         llvm::Value* overflow=b_.getFalse();
@@ -1983,7 +2003,7 @@ class Generator {
                                    {list_context_,descriptor,slots,count}):
                            runtime("syntrel_list_create",ptr(),{ptr(),ptr(),ptr(),i64(),i32()},
                                    {list_context_,descriptor,slots,count,b_.getInt32(1)});
-        return checked_list(value,error_site,location,result);
+        return checked_list(value,error_site,location,result,Op::Array);
     }
     llvm::Value* list_construct(const Instruction& inst,const std::vector<llvm::Value*>& args,
                                const std::unordered_map<Reg,Type>& types,
@@ -2021,13 +2041,13 @@ class Generator {
             checked_list_code(code,error_site,location,result);
         });
         auto* builder=checked_list(runtime("syntrel_list_begin",ptr(),{ptr(),ptr(),i64(),ptr()},
-            {list_context_,descriptor,count,charge}),error_site,location,result);
+            {list_context_,descriptor,count,charge}),error_site,location,result,inst.op);
         visit([&](llvm::Value* slot) {
             auto* code=runtime("syntrel_list_put",i32(),{ptr(),ptr(),ptr()},
                 {list_context_,builder,slot});
             checked_list_code(code,error_site,location,result);
         });
-        return checked_list(runtime("syntrel_list_finish",ptr(),{ptr(),ptr()},{list_context_,builder}),error_site,location,result);
+        return checked_list(runtime("syntrel_list_finish",ptr(),{ptr(),ptr()},{list_context_,builder}),error_site,location,result,inst.op);
     }
     llvm::Value* byte_order(llvm::Value* packed,bool little) {
         auto bits=packed->getType()->getIntegerBitWidth();
@@ -2116,9 +2136,9 @@ class Generator {
             return value;
         }
         case Op::Add:return checked_list(runtime("syntrel_list_concat",ptr(),{ptr(),ptr(),ptr()},
-            {list_context_,list,args[1]}),error_site,location,result);
+            {list_context_,list,args[1]}),error_site,location,result,inst.op);
         case Op::ListAppend:return checked_list(runtime(inst.transferred.empty()?"syntrel_list_append":"syntrel_list_append_owned",ptr(),{ptr(),ptr(),ptr()},
-            {list_context_,list,element_slot(element,args[1])}),error_site,location,result);
+            {list_context_,list,element_slot(element,args[1])}),error_site,location,result,inst.op);
         case Op::CheckIndex:case Op::ReplaceIndex: {
             auto* index=normalized_index(args[1],types.at(inst.operands[1]));
             auto* size=list_length(list);
@@ -2126,7 +2146,7 @@ class Generator {
                         &types.at(inst.operands[1]),[&]{return size;});
             if (inst.op==Op::CheckIndex) return index;
             return checked_list(runtime("syntrel_list_replace",ptr(),{ptr(),ptr(),i64(),ptr()},
-                {list_context_,list,index,element_slot(element,args[2])}),error_site,location,result);
+                {list_context_,list,index,element_slot(element,args[2])}),error_site,location,result,inst.op);
         }
         case Op::Index:case Op::GetIndex: {
             auto* index=normalized_index(args[1],types.at(inst.operands[1]));
@@ -2172,7 +2192,7 @@ class Generator {
                 slice=runtime("syntrel_list_slice",ptr(),{ptr(),ptr(),i32(),i64(),i64(),i64()},
                     {list_context_,list,b_.getInt32(*inst.index),bounds[0],bounds[1],bounds[2]});
             }
-            if (inst.op==Op::Slice) return checked_list(slice,error_site,location,result);
+            if (inst.op==Op::Slice) return checked_list(slice,error_site,location,result,inst.op);
             auto* fn=b_.GetInsertBlock()->getParent();
             auto* good=llvm::BasicBlock::Create(context_,"list.slice.ok",fn);
             auto* bad=llvm::BasicBlock::Create(context_,"list.slice.err",fn);
@@ -2181,7 +2201,7 @@ class Generator {
             auto* code=list_status();
             auto* bounds_error=b_.CreateICmpEQ(code,status(SYNTREL_SLICE_BOUNDS));
             auto* step_error=b_.CreateICmpEQ(code,status(SYNTREL_SLICE_STEP));
-            guard_code(b_.CreateOr(bounds_error,step_error),error_site,location,code,result);
+            guard_code(b_.CreateOr(bounds_error,step_error),error_site,location,code,result,inst.op);
             auto* err=result_error(inst.result.type,b_.CreateSelect(bounds_error,b_.getInt32(0),b_.getInt32(1)));
             auto* failure=b_.GetInsertBlock();b_.CreateBr(join);b_.SetInsertPoint(good);
             auto* ok=result_ok(inst.result.type,slice);b_.CreateBr(join);b_.SetInsertPoint(join);
@@ -2219,7 +2239,7 @@ class Generator {
         auto* critical=runtime("syntrel_child_pipeline_bounded",i32(),{ptr(),i32(),i32(),i64(),ptr(),ptr(),ptr(),ptr(),ptr()},
             {args[0],timed,ms,args.size()==4?args[3]:b_.getInt64(UINT64_MAX),
              args.size()>2?args[2]:null(),blob_context_,list_context_,descriptor,slot});
-        guard_code(b_.CreateICmpEQ(critical,status(SYNTREL_OK)),error_site,location,critical,return_type);
+        guard_code(b_.CreateICmpEQ(critical,status(SYNTREL_OK)),error_site,location,critical,return_type,inst.op);
         auto* outcome=b_.CreateLoad(layout,slot);
         auto* code=b_.CreateExtractValue(outcome,{0,0});
         auto* stage=b_.CreateExtractValue(outcome,{1});
@@ -2337,7 +2357,7 @@ class Generator {
         const auto& tuple=propagate?inst.result.type.type_arguments[0]:inst.result.type;
         for (const auto& name:inst.task_callees) {
             layout.push_back(i64());
-            if (index_details_) layout.push_back(failure_record());
+            if (failure_details_) layout.push_back(failure_record());
             else layout.push_back(i32());
             layout.push_back(result_type(code_.definitions.at(name)->result));
         }
@@ -2373,7 +2393,7 @@ class Generator {
             b_.CreateStore(b_.CreateSelect(unmetered,total,b_.CreateAdd(share,bonus)),field(frame,1+3*i));
             auto* site=field(frame,2+3*i);
             b_.CreateStore(site_number(location),site);
-            if (index_details_) b_.CreateStore(b_.getInt32(0),failure_field(site,1));
+            if (failure_details_) b_.CreateStore(b_.getInt32(0),failure_field(site,1));
             if (process_limits_.trace_calls) b_.CreateStore(b_.getInt32(0),field(frame,traces+i));
         }
         for (unsigned i=0;i<args.size();++i) b_.CreateStore(args[i],field(frame,inputs+i));
@@ -3946,7 +3966,7 @@ class Generator {
                     value=list_operation(inst,args,types,error_site,location,f.result);
                 else if (inst.op==Op::Add && !inst.transferred.empty()) {
                     value=checked_list(runtime("syntrel_list_concat_cow",ptr(),{ptr(),ptr(),ptr(),i32()},
-                        {list_context_,args[0],args[1],local_list(inst.operands[0])}),error_site,location,f.result);
+                        {list_context_,args[0],args[1],local_list(inst.operands[0])}),error_site,location,f.result,inst.op);
                 }
                 else if (inst.op==Op::ReplaceIndex && !inst.transferred.empty()) {
                     auto* index=normalized_index(args[1],types.at(inst.operands[1]));
@@ -3981,7 +4001,7 @@ class Generator {
                 else if (inst.op==Op::ListAppendCow) {
                     auto* slot=element_slot(inst.result.type.sequence_element(),args[1]);
                     value=checked_list(runtime("syntrel_list_append_cow",ptr(),{ptr(),ptr(),ptr(),i32()},
-                        {list_context_,args[0],slot,local_list(inst.operands[0])}),error_site,location,f.result);
+                        {list_context_,args[0],slot,local_list(inst.operands[0])}),error_site,location,f.result,inst.op);
                 }
                 else if (!inst.operands.empty() && types.at(inst.operands[0]).heap_sequence() &&
                          (inst.op==Op::ListLength || inst.op==Op::ListToArray || inst.op==Op::Add || inst.op==Op::ListAppend ||
@@ -4481,7 +4501,7 @@ class Generator {
             b_.CreateCondBr(b_.CreateIsNotNull(flags),publish,done);
             b_.SetInsertPoint(publish);
             auto word=[&](unsigned i){return b_.CreateLoad(i64(),failure_field(record,i));};
-            runtime("syntrel_index_failure",b_.getVoidTy(),{ptr(),i64(),i64(),i64(),i32()},
+            runtime("syntrel_process_failure",b_.getVoidTy(),{ptr(),i64(),i64(),i64(),i32()},
                     {public_site,word(2),word(3),word(4),flags});
             b_.CreateBr(done);
             b_.SetInsertPoint(done);
@@ -4939,7 +4959,7 @@ class Generator {
         auto* steps=b_.CreateAlloca(i64(),nullptr,"steps");
         b_.CreateAlignedStore(budget,steps,llvm::Align(8));
         llvm::Value* record=nullptr;
-        if (index_details_) {
+        if (failure_details_) {
             record=entry_alloca(failure_record(),"process.failure");
             b_.CreateStore(b_.getInt32(0),record);
             b_.CreateStore(b_.getInt32(0),failure_field(record,1));
@@ -5245,7 +5265,7 @@ public:
               const NativeOptions& options,bool process=false,std::optional<ProcessSource> source={})
         : context_(context),module_(module),b_(context),code_(code),root_(root),
           integer_bits_(std::min(options.integer_bits,4096u)),process_(process),
-          index_details_(process && options.index_details),process_limits_(options.process_limits),artifact_source_(source),
+          failure_details_(process && options.failure_details),process_limits_(options.process_limits),artifact_source_(source),
           entry_(detail::describe_native_entry(root_,process_)),guarded_stack_(process && options.process_limits.call_depth==SIZE_MAX) {}
     // A library probe needs the process runtime slots but has no entry
     // arguments to serialize. In particular a public function may take a closure.
@@ -5481,7 +5501,7 @@ detail::PreparedNative detail::prepare_native(const VerifiedModule& input,std::s
 detail::PreparedNative detail::prepare_jit_process(const VerifiedModule& input,const NativeOptions& options,bool profile) {
     const auto& root=input.entrypoint();
     auto hosted=options;
-    hosted.index_details=true;
+    hosted.failure_details=true;
     auto generated=prepare(native_graph(input,root),root,hosted,true,{},SYNTREL_BUNDLE_GENERIC,
                            profile?ResultBuffer::ProfiledProcess:ResultBuffer::Jit);
     generated.module->getFunction("syntrel_process_entry")->setName(jit_process_symbol);

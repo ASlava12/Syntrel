@@ -6,19 +6,22 @@
 #include <unordered_set>
 
 namespace lang::detail {
-std::string_view list_operation(Op op) {
+WorkOperation work_operation(Op op) {
     switch (op) {
-    case Op::List: return "list literal";
-    case Op::Add: return "list concat";
-    case Op::ListAppend: case Op::ListAppendCow: return "append";
-    case Op::ListInsert: return "insert";
-    case Op::ListRemove: return "remove";
-    case Op::ReplaceIndex: return "index update";
-    case Op::Slice: case Op::TrySlice: return "list/array slice";
-    case Op::Equal: case Op::NotEqual: return "list equality";
-    case Op::ProcessPipeline: return "pipeline statuses";
-    default: return "array";
+    case Op::List: return WorkOperation::Literal;
+    case Op::Add: return WorkOperation::Concat;
+    case Op::ListAppend: case Op::ListAppendCow: return WorkOperation::Append;
+    case Op::ListInsert: return WorkOperation::Insert;
+    case Op::ListRemove: return WorkOperation::Remove;
+    case Op::ReplaceIndex: return WorkOperation::Replace;
+    case Op::Slice: case Op::TrySlice: return WorkOperation::Slice;
+    case Op::Equal: case Op::NotEqual: return WorkOperation::Compare;
+    case Op::ProcessPipeline: return WorkOperation::Pipeline;
+    default: return WorkOperation::Array;
     }
+}
+std::string_view list_operation(Op op) {
+    return work_name(work_operation(op));
 }
 bool collection_update(const Instruction& inst) {
     return inst.op==Op::ListAppend || inst.op==Op::ListAppendCow ||

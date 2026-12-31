@@ -1,10 +1,35 @@
 #pragma once
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace lang::detail {
 // Shared between instrumented LLVM code, the JIT recorder and the standalone
 // launcher. None and Update are internal to instruction selection.
-enum class CostKind : std::uint32_t { None, Text, Bytes, Materialize, Reuse, Update, Shift, Detach, Compare, Workers };
+enum class CostKind : std::uint32_t { None, Text, Bytes, Materialize, Reuse, Update, Shift, Detach, Compare, Workers, DetachShared, DetachNonlocal };
+enum class WorkOperation : std::uint32_t { Literal, Concat, Append, Insert, Remove, Replace, Slice, Compare, Pipeline, Array };
+constexpr const char* work_name(WorkOperation op) {
+    switch (op) {
+    case WorkOperation::Literal:return "list literal";
+    case WorkOperation::Concat:return "list concat";
+    case WorkOperation::Append:return "append";
+    case WorkOperation::Insert:return "insert";
+    case WorkOperation::Remove:return "remove";
+    case WorkOperation::Replace:return "index update";
+    case WorkOperation::Slice:return "list/array slice";
+    case WorkOperation::Compare:return "list equality";
+    case WorkOperation::Pipeline:return "pipeline statuses";
+    case WorkOperation::Array:return "array";
+    }
+    return "list operation";
+}
+inline std::string work_error(WorkOperation op,std::string_view mode,std::uint64_t needed,
+                              std::uint64_t remaining,bool saturated) {
+    return ": "+std::string(work_name(op))+" ("+std::string(mode)+") needs "+
+           (saturated?"at least ":"")+std::to_string(needed)+" logical bytes, "+
+           std::to_string(remaining)+" remaining";
+}
+
 // A site has one kind. For lists the sample describes a new slot buffer.
 // For Text/Bytes it describes the capacity backing the result, including
 // shared and inline storage. Never sum capacities across overlapping views.
@@ -41,6 +66,8 @@ constexpr const char* cost_mode(CostKind kind) {
     case CostKind::Reuse:return "reuse";
     case CostKind::Shift:return "shift";
     case CostKind::Detach:return "detach";
+    case CostKind::DetachShared:return "detach shared";
+    case CostKind::DetachNonlocal:return "detach nonlocal";
     case CostKind::Compare:return "compare";
     case CostKind::Workers:return "group total";
     default:return "unknown";

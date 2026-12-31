@@ -1,9 +1,11 @@
 #pragma once
 #include <unordered_set>
 #include "lang/mir.hpp"
+#include "lang/data_profile.hpp"
 
 namespace lang::detail {
 std::unordered_set<Reg> growing_copies(const Function& fn);
+WorkOperation work_operation(Op op);
 std::string_view list_operation(Op op);
 bool collection_update(const Instruction& inst);
 

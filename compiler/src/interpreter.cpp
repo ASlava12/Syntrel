@@ -189,11 +189,9 @@ struct Budget {
                 auto total=amount.list;
                 total+=std::min(amount.bigint,SIZE_MAX-total);
                 total+=std::min(amount.blob,SIZE_MAX-total);
-                auto needed=(total==SIZE_MAX?"at least ":"")+std::to_string(total);
-                auto detail=": "+std::string(detail::list_operation(inst.op))+" ("+std::string(mode)+") needs "+
-                    needed+" logical bytes, "+std::to_string(list_work)+" remaining";
+                auto explanation=detail::work_error(detail::work_operation(inst.op),mode,total,list_work,total==SIZE_MAX);
                 throw Diagnostic("E_LIMIT","List work budget exhausted",inst.span,
-                                 {{std::move(detail),inst.span,RelatedSpan::Kind::RuntimeDetail}});
+                                 {{std::move(explanation),inst.span,RelatedSpan::Kind::RuntimeDetail}});
             }
             remaining-=n;
         }

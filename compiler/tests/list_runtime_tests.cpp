@@ -1,4 +1,5 @@
 #include "lang/list_runtime.h"
+#include "lang/data_profile.hpp"
 #include "lang/bigint_runtime.h"
 #include "lang/blob_runtime.h"
 #include <array>
@@ -66,6 +67,10 @@ void owned_append() {
     check(!syntrel_list_append_owned(c.get(),a,bytes(n)) && syntrel_list_status(c.get())==SYNTREL_INTERNAL,"reject nonexclusive append");
     release(c.get(),r);
     check(!syntrel_list_append_owned(c.get(),a,bytes(n)) && syntrel_list_status(c.get())==SYNTREL_LIST_WORK,"enforce work budget");
+    uint64_t needed=0,remaining=0;
+    auto mode=syntrel_list_work_error(c.get(),&needed,&remaining);
+    check(mode==static_cast<uint32_t>(lang::detail::CostKind::Reuse) && needed==36 && remaining==0,
+          "rejected Reuse reports the full charge and unspent credit");
     check(syntrel_list_length(a)==5 && syntrel_list_live(c.get())==212 && syntrel_list_work(c.get())==212,"failure preserves original");
     release(c.get(),r);
     check(!syntrel_list_physical(c.get()) && !syntrel_list_live(c.get()),"release capacity");
@@ -91,6 +96,10 @@ void cow_append() {
         check(syntrel_list_length(a)==1 && load<uint32_t>(a,0)==7,"snapshot survives detach");
         if (work==171) {
             check(!b && syntrel_list_status(c.get())==SYNTREL_LIST_WORK,"charge detach before copying");
+            uint64_t needed=0,remaining=0;
+            auto mode=syntrel_list_work_error(c.get(),&needed,&remaining);
+            check(mode==static_cast<uint32_t>(lang::detail::CostKind::DetachShared) && needed==104 && remaining==103,
+                  "rejected DetachShared reports the full charge and unspent credit");
             check(syntrel_list_live(c.get())==136 && syntrel_list_work(c.get())==68 &&
                   syntrel_list_physical(c.get())==4,"failed detach preserves both owners and counters");
             release(c.get(),r);
@@ -320,6 +329,19 @@ void limits() {
     auto app=context(1ull<<40,UINT64_MAX,UINT64_MAX);
     check(app && !syntrel_list_create(app.get(),&enormous,&byte,1ull<<40,1) &&
           syntrel_list_status(app.get())==SYNTREL_LIST_PHYSICAL,"stride overflow before reading");
+    // Two references to one tiny allocation can exceed the logical counter.
+    auto heavy=d;
+    heavy.logical_slot=1ull<<63;
+    auto* value=syntrel_list_create(app.get(),&heavy,&byte,1,0);
+    check(value!=nullptr,"large logical slot with one byte of storage");
+    const syntrel_payload_ref pair[]{ref(value),ref(value)};
+    check(syntrel_list_compare_work(app.get(),pair,2)==SYNTREL_LIST_WORK,"saturated work fails closed");
+    uint64_t needed=0,remaining=0;
+    auto mode=syntrel_list_work_error(app.get(),&needed,&remaining);
+    check(mode==static_cast<uint32_t>(lang::detail::CostKind::Compare) &&
+          needed==UINT64_MAX && remaining==UINT64_MAX && !syntrel_list_work(app.get()),
+          "comparison reports saturated work without wrapping or spending it");
+    release(app.get(),ref(value));
     const syntrel_list_descriptor wide{1024,1056,0,nullptr,[](const uint8_t*)->uint64_t{return 1024;}};
     auto* builder=syntrel_list_begin(app.get(),&wide,65537,nullptr);
     check(builder && syntrel_list_physical(app.get())>64*1024*1024,"grow past former physical quota");

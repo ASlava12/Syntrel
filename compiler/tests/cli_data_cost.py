@@ -61,13 +61,52 @@ for example, limit, work, position in ((lesson, 392, 352, ":6:5"),
     out, err = run("start-jit", "--data-cost", "--list-work-bytes", str(limit), example, error="E_LIMIT")
     assert not out and "Data cost (partial) | JIT totals" in err and f"list work: {work} |" in err, err
     assert "called from:" in err and example.name + position in err, err
-    assert "append (materialize)" not in err and "append (reuse)" in err, err
+    completed, diagnostic = err.split("error[E_LIMIT]", 1)
+    assert "append (materialize)" not in completed and "append (reuse)" in completed, err
+    assert "logical bytes," in diagnostic, err
     if example == lesson:
         assert err.count("new slot buffers:") == 2 and "old slots copied 56 bytes" in err, err
         assert "new slot buffers: 0 | reserved 0 bytes" in err, err
 
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "main.lsyn"
+    # Match the entire first error, including the denied operation and
+    # exact remaining credit. No profiling flag is needed.
+    def check_credit(limit, expected, flags=()):
+        options = [*flags, "--list-work-bytes", str(limit)]
+        reports = [run(mode, *options, source, error="E_LIMIT")[1] for mode in ("start", "start-jit")]
+        app = Path(work) / "denied"
+        run("build", *options, source, app)
+        result = subprocess.run([app], capture_output=True, text=True, timeout=15)
+        assert result.returncode == 1, result
+        reports.append(result.stderr)
+        for report in reports:
+            errors = [line for line in report.splitlines() if line.startswith("error[")]
+            assert errors == ["error[E_LIMIT]: List work budget exhausted: " + expected], report
+        return reports
+
+    source.write_text(lesson.read_text())
+    check_credit(392, "append (materialize) needs 392 logical bytes, 40 remaining")
+    for body, limit, detail in [
+        ("var a = [1, 2]\na.insert(0, 9)\nignore a", 215, "insert (shift) needs 104 logical bytes, 103 remaining"),
+        ("var a = [1, 2]\nignore a.remove_at(0)", 175, "remove (shift) needs 64 logical bytes, 63 remaining"),
+        ("var a = [1, 2]\na[0] = 9\nignore a", 151, "index update (reuse) needs 40 logical bytes, 39 remaining"),
+        ("val a = [1, 2]\nignore a.try_slice(0, 2)", 223, "list/array slice (materialize) needs 112 logical bytes, 111 remaining"),
+        ("val a = [1, 2]\nassert a == a", 335, "list equality (compare) needs 224 logical bytes, 223 remaining"),
+        ('val a = ["🌱", "я"]\nignore a', 1, "list literal (materialize) needs 102 logical bytes, 1 remaining"),
+        ("val a: Array[UInt[8], 4096] = array.fill(97, 4096)\nignore a", 1, "array (materialize) needs 135200 logical bytes, 1 remaining"),
+        ("function make() -> List[Int]:\n    return [1, 2]\nvar a = make()\na.append(3)\nignore a",
+         150, "append (detach nonlocal) needs 152 logical bytes, 38 remaining"),
+    ]:
+        source.write_text(body + "\n")
+        check_credit(limit, detail)
+    for statement, limit, detail in [
+        ("a.append(3)", 430, "append (detach shared) needs 152 logical bytes, 142 remaining"),
+        ("a.insert(1, 3)", 430, "insert (detach shared) needs 152 logical bytes, 142 remaining"),
+        ("ignore a.remove_at(0)", 330, "remove (detach shared) needs 72 logical bytes, 42 remaining"),
+    ]:
+        source.write_text(f"var a = [1, 2]\nval b = [a]\n{statement}\nassert b[0].length() == 2\n")
+        check_credit(limit, detail)
     source.write_text('ignore stdout.write_line("once")\nvar a = [1]\na.append(2)\nassert a.length() == 2\n')
     out, totals = run("start-jit", "--data-cost", source)
     assert out == "once\n" and totals.count("JIT totals") == 1, (out, totals)
@@ -201,7 +240,7 @@ probe(b"abcd", 1)
     source.write_text(f"function at(i: UInt[128]):\n    val a = [1]\n    ignore a[i]\nat({upper})\n")
     obj = Path(work) / "raw.o"
     run("emit-process", source, obj)
-    assert b"syntrel_index_failure" not in obj.read_bytes()
+    assert b"syntrel_process_failure" not in obj.read_bytes()
     session = subprocess.run([cli, "build", "--session", source, app], input="\n:quit\n",
                              text=True, capture_output=True, timeout=15, check=True)
     assert "AOT object reused" in session.stdout + session.stderr, session
@@ -474,10 +513,11 @@ assert fork() == 4
     assert "append" not in tasks and "list literal" not in tasks, tasks
     # Worker one spends 72 of 90 before failure. The parent cannot refund
     # the unobserved second worker's reserved share of 90.
-    for driver in ("start", "start-jit"):
-        failed = run(driver, "--data-cost", "--list-work-bytes", "180", source, error="E_LIMIT")[1]
+    for failed in check_credit(180, "append (reuse) needs 40 logical bytes, 18 remaining", ["--data-cost"]):
         assert "list work: 162 |" in failed and " | 162 bytes |" in failed, failed
-        assert "without a completed site" not in failed and "a.append(n)" in failed, failed
+        assert "without a completed site" not in failed and "main.lsyn:3:5" in failed, failed
+        if "AOT totals" not in failed:
+            assert "a.append(n)" in failed, failed
 
     source.write_text("""val b: Array[UInt[8], 4096] = array.fill(97, 4096)
 val raw = b.to_bytes()

@@ -199,7 +199,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
     add("bzero",&zero_memory);
     add("syntrel_profile_cost",&CostScope::record);
     add("syntrel_profile_caller",&CostScope::exchange);
-    add("syntrel_index_failure",&detail::IndexFailure::record);
+    add("syntrel_process_failure",&detail::ProcessFailure::record);
     add("syntrel_trace_exchange",&detail::CallTrace::exchange);
     add("syntrel_stack_floor",&detail::stack_floor);
     add("syntrel_trace_join",&detail::CallTrace::join);
@@ -317,6 +317,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_list_live);
         REGISTER(syntrel_list_peak);
         REGISTER(syntrel_list_work);
+        REGISTER(syntrel_list_work_error);
         REGISTER(syntrel_list_slot_bytes);
         REGISTER(syntrel_list_physical);
         REGISTER(syntrel_list_length);
@@ -556,7 +557,7 @@ syntrel_process_outcome JitProgram::execute_process(std::span<const uint8_t> pac
     if (!impl_->process) throw Diagnostic("E_JIT","ordinary JIT has no process entry",info.span);
     uint32_t site=0;
     detail::CallTrace trace;
-    detail::IndexFailure index(&site);
+    detail::ProcessFailure failure_details(&site);
     syntrel_process_outcome outcome{};
     uint64_t big=0,blob=0,list=0,work=0,written=0;
     auto status=impl_->process(packed_args.data(),packed_args.size(),&outcome,&site,sink,

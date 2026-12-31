@@ -1,5 +1,6 @@
 #pragma once
 #include "lang/list_runtime.h"
+#include "lang/data_profile.hpp"
 
 struct syntrel_list_context {
     uint64_t maximum,work_limit,work{},physical{};
@@ -8,5 +9,7 @@ struct syntrel_list_context {
     int32_t status{SYNTREL_OK};
     syntrel_list* head{};
     syntrel_list_builder* builders{};
+    uint64_t rejected_work{};
+    lang::detail::CostKind rejected_mode{};
     uint64_t physical_limit{64u*1024*1024};
 };

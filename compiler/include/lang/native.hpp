@@ -20,7 +20,7 @@ struct NativeOptions {
     ExecutionLimits process_limits{};
     // Only the JIT process host and executable launcher supply this hook.
     // Raw process objects must link without a diagnostic runtime.
-    bool index_details{};
+    bool failure_details{};
     friend bool operator==(const NativeOptions&,const NativeOptions&)=default;
 };
 struct NativeSite {

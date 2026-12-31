@@ -43,6 +43,7 @@ namespace {
 constexpr uint64_t maximum_physical=64u*1024*1024;
 constexpr uint64_t maximum=std::numeric_limits<uint64_t>::max();
 using Charge=syntrel_payload_charge;
+using CostKind=lang::detail::CostKind;
 using Ref=syntrel_payload_ref;
 uint64_t sat_add(uint64_t a,uint64_t b) {return b>maximum-a?maximum:a+b;}
 uint64_t sat_mul(uint64_t a,uint64_t b) {return a && b>maximum/a?maximum:a*b;}
@@ -197,12 +198,16 @@ int32_t transfer_mixed(syntrel_list_context* c,void* big,void* x,void* y,syntrel
     commit(c,post);
     return c->status=SYNTREL_OK;
 }
-bool work_fits(syntrel_list_context* c,Charge amount,uint64_t& work) {
+bool work_fits(syntrel_list_context* c,Charge amount,uint64_t& work,CostKind mode=CostKind::Materialize) {
     work=0;
     if (!amount.list) return true;
     auto remaining=c->work_limit-c->work;
     for (auto n:{amount.list,amount.bigint,amount.blob}) {
-        if (n==maximum || n>remaining) return false;
+        if (n==maximum || n>remaining) {
+            c->rejected_work=sat_add(amount.list,sat_add(amount.bigint,amount.blob));
+            c->rejected_mode=mode;
+            return false;
+        }
         remaining-=n;work+=n;
     }
     return true;
@@ -318,6 +323,11 @@ int32_t syntrel_list_status(const syntrel_list_context* c) {return c->status;}
 uint64_t syntrel_list_live(const syntrel_list_context* c) {return c->account.live;}
 uint64_t syntrel_list_peak(const syntrel_list_context* c) {return c->account.peak;}
 uint64_t syntrel_list_work(const syntrel_list_context* c) {return c->work;}
+uint32_t syntrel_list_work_error(const syntrel_list_context* c,uint64_t* needed,uint64_t* remaining) {
+    *needed=c->rejected_work;
+    *remaining=c->work_limit-c->work;
+    return static_cast<uint32_t>(c->rejected_mode);
+}
 uint64_t syntrel_list_physical(const syntrel_list_context* c) {return c->physical;}
 uint64_t syntrel_list_slot_bytes(const syntrel_list* v,uint32_t used_only) {
     return used_only?v->count*v->descriptor->stride:v->slots.size();
@@ -462,7 +472,12 @@ static syntrel_list* extend_consuming(syntrel_list_context* c,syntrel_list* a,co
     auto cost=delta;
     if (detach) add(cost,a->charge);
     else if (shift) add(cost,{0,0,sat_mul(shift,d->logical_slot)});
-    if (!work_fits(c,cost,work)) return fail(c,SYNTREL_LIST_WORK);
+    if (!work_fits(c,cost,work)) {
+        if (mode==AppendMode::Detach && !a->written) c->rejected_mode=CostKind::DetachNonlocal;
+        else if (detach) c->rejected_mode=CostKind::DetachShared;
+        else c->rejected_mode=shift?CostKind::Shift:CostKind::Reuse;
+        return fail(c,SYNTREL_LIST_WORK);
+    }
     if (a->count+count>c->physical_limit/d->stride) return fail(c,SYNTREL_LIST_PHYSICAL);
     const auto offset=a->count*d->stride;
     const auto bytes=count*d->stride;
@@ -508,6 +523,13 @@ static syntrel_list* extend_consuming(syntrel_list_context* c,syntrel_list* a,co
     } catch (const std::bad_alloc&) {return fail(c,SYNTREL_LIST_MEMORY);}
       catch (const std::length_error&) {return fail(c,SYNTREL_LIST_MEMORY);}
 }
+static syntrel_list* detached(syntrel_list_context* c,bool nonlocal,syntrel_list* out) {
+    // Successful builders may already have consumed the original handle.
+    if (out) out->written=true;
+    else if (c->status==SYNTREL_LIST_WORK)
+        c->rejected_mode=nonlocal?CostKind::DetachNonlocal:CostKind::DetachShared;
+    return out;
+}
 static syntrel_list* remove_copy(syntrel_list_context* c,const syntrel_list* a,uint64_t pos,syntrel_list* consumed) {
     return build(c,a->descriptor,a->count-1,true,[&](uint64_t i){
         return at(a,i+(i>=pos));
@@ -522,10 +544,10 @@ syntrel_list* syntrel_list_remove_at_cow(syntrel_list_context* c,syntrel_list* a
     if (!a || a->identity || !a->pins) return fail(c,SYNTREL_INTERNAL);
     if (index<0 || static_cast<uint64_t>(index)>=a->count) return fail(c,SYNTREL_INDEX);
     const auto pos=static_cast<uint64_t>(index);
-    if ((!local && !a->written) || a->pins!=1) {
+    const bool nonlocal=!local && !a->written;
+    if (nonlocal || a->pins!=1) {
         auto* out=remove_copy(c,a,pos,a);
-        if (out) out->written=true;
-        return out;
+        return detached(c,nonlocal,out);
     }
     const auto* d=a->descriptor;
     auto* old=a->slots.data()+pos*d->stride;
@@ -533,7 +555,7 @@ syntrel_list* syntrel_list_remove_at_cow(syntrel_list_context* c,syntrel_list* a
     if (!measure_slot(c,d,old,removed)) return fail(c,SYNTREL_INTERNAL);
     if (auto code=preflight(c,{},removed,post);code!=SYNTREL_OK) return fail(c,code);
     uint64_t work=0;
-    if (!work_fits(c,{0,0,sat_mul(a->count-pos,d->logical_slot)},work)) return fail(c,SYNTREL_LIST_WORK);
+    if (!work_fits(c,{0,0,sat_mul(a->count-pos,d->logical_slot)},work,CostKind::Shift)) return fail(c,SYNTREL_LIST_WORK);
 
     // Saturation is not invertible. Recalculate before releasing any child.
     if (a->wire_bytes==maximum) {
@@ -578,10 +600,10 @@ syntrel_list* syntrel_list_insert_cow(syntrel_list_context* c,syntrel_list* a,in
     if (!a || a->identity || !a->pins || !slot) return fail(c,SYNTREL_INTERNAL);
     if (index<0 || static_cast<uint64_t>(index)>a->count) return fail(c,SYNTREL_INDEX);
     const auto pos=static_cast<uint64_t>(index);
-    if ((!local && !a->written) || a->pins!=1) {
+    const bool nonlocal=!local && !a->written;
+    if (nonlocal || a->pins!=1) {
         auto* out=insert_copy(c,a,pos,slot,a);
-        if (out) out->written=true;
-        return out;
+        return detached(c,nonlocal,out);
     }
     const auto shift=a->count-pos;
     // Append first: checks and allocation precede the non-throwing move.
@@ -609,10 +631,10 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     if (index<0 || static_cast<uint64_t>(index)>=a->count) return fail(c,SYNTREL_INDEX);
     const auto pos=static_cast<uint64_t>(index);
     const auto* d=a->descriptor;
-    if ((!local && !a->written) || a->pins!=1) {
+    const bool nonlocal=!local && !a->written;
+    if (nonlocal || a->pins!=1) {
         auto* out=build(c,d,a->count,true,[&](uint64_t i){return i==pos?slot:at(a,i);},false,a);
-        if (out) out->written=true;
-        return out;
+        return detached(c,nonlocal,out);
     }
 
     auto* old=a->slots.data()+pos*d->stride;
@@ -623,7 +645,7 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     if (auto code=preflight(c,after,before,post);code!=SYNTREL_OK) return fail(c,code);
     auto cost=after;
     add(cost,Charge{0,0,d->logical_slot});
-    if (!work_fits(c,cost,work)) return fail(c,SYNTREL_LIST_WORK);
+    if (!work_fits(c,cost,work,CostKind::Reuse)) return fail(c,SYNTREL_LIST_WORK);
 
     if (!a->summary.nodes.empty() || a->wire_bytes==maximum) {
         const auto previous=a->summary.nodes.size();
@@ -753,7 +775,7 @@ int32_t syntrel_list_compare_work(syntrel_list_context* c,const Ref* operands,ui
         add(total,measure(c,operands[i]));
     }
     uint64_t work;
-    if (!work_fits(c,total,work)) return c->status=SYNTREL_LIST_WORK;
+    if (!work_fits(c,total,work,CostKind::Compare)) return c->status=SYNTREL_LIST_WORK;
     c->work+=work;
     return c->status=SYNTREL_OK;
 }

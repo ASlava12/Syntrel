@@ -1,4 +1,5 @@
 #pragma once
+#include "lang/data_profile.hpp"
 #include <algorithm>
 #include <cstdint>
 #include <utility>
@@ -7,21 +8,21 @@
 namespace lang::detail {
 // The hosted wrapper publishes only the selected failure after all joins.
 // Nested host invocations restore the enclosing diagnostic on exit.
-struct IndexFailure {
+struct ProcessFailure {
 #if defined(__GNUC__)
     __attribute__((visibility("hidden")))
 #endif
-    inline static thread_local IndexFailure* current=nullptr;
-    IndexFailure* previous;
+    inline static thread_local ProcessFailure* current=nullptr;
+    ProcessFailure* previous;
     const std::uint32_t* slot;
     std::uint64_t low{},high{},length{};
-    enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16 };
+    enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16, ListWork=32, ModeShift=8 };
     std::uint32_t flags{};
     bool present{};
-    explicit IndexFailure(const std::uint32_t* site):previous(std::exchange(current,this)),slot(site) {}
-    ~IndexFailure() { current=previous; }
-    IndexFailure(const IndexFailure&)=delete;
-    IndexFailure& operator=(const IndexFailure&)=delete;
+    explicit ProcessFailure(const std::uint32_t* site):previous(std::exchange(current,this)),slot(site) {}
+    ~ProcessFailure() { current=previous; }
+    ProcessFailure(const ProcessFailure&)=delete;
+    ProcessFailure& operator=(const ProcessFailure&)=delete;
     static void record(const std::uint32_t* site,std::uint64_t lo,std::uint64_t hi,
                        std::uint64_t size,std::uint32_t mode) noexcept {
         if (!current || current->slot!=site) return;
@@ -52,6 +53,12 @@ struct IndexFailure {
     }
     static std::string describe() {
         if (!current || !current->present) return {};
+        // The same fixed record transports either index magnitude and
+        // length, or required work, operation and remaining credit.
+        if (current->flags&ListWork)
+            return work_error(static_cast<WorkOperation>(current->high),
+                              cost_mode(static_cast<CostKind>(current->flags>>ModeShift)),
+                              current->low,current->length,current->low==UINT64_MAX);
         auto size=std::to_string(current->length);
         auto result=" (index "+current->position()+", length "+size;
         if (current->flags&Text) result+=" Unicode scalars";
