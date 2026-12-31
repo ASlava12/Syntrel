@@ -1,0 +1,15 @@
+function add(value: Int, inout items: List[Int]):
+    items.append(value)
+
+function relay(inout xs: List[Int], value: Int):
+    add(value, inout xs)
+
+function push(value: Int, inout target: List[Int]):
+    relay(inout target, value)
+
+var small = [1]
+var large = [1, 2, 3, 4]
+push(2, inout small)
+push(5, inout large)
+assert small.length() == 2
+assert large.length() == 5

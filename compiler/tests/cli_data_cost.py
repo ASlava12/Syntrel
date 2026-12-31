@@ -249,6 +249,24 @@ change({flag})
     indirect = parameters.replace("var small", "val apply: (Int, inout List[Int]) -> Unit effects [mutate] = add\nvar small")
     indirect = indirect.replace("\nadd(", "\napply(")
     denied_parameter = "append (detach nonlocal) needs 232 logical bytes, 24 remaining"
+    forwarded = lesson.with_name("data_cost_forward.lsyn").read_text()
+    source.write_text(forwarded)
+    plan = run("check", "--data-cost", source)[1]
+    assert plan.count("possible caller") == 4, plan
+    for arg, param, line in [(2, 1, 5), (1, 2, 8)]:
+        label = f"possible caller (argument {arg}), forwarded from parameter {param}:"
+        assert any(label in row and row.endswith(f"main.lsyn:{line}:5") for row in plan.splitlines()), plan
+    assert "main.lsyn:12:1" in plan and "main.lsyn:13:1" in plan, plan
+    for report in check_credit(400, denied_parameter, ["--trace"]):
+        assert all(f"main.lsyn:{pos}" in report for pos in ("2:5", "5:5", "8:5", "13:1")), report
+        assert "main.lsyn:12:1" not in report, report
+
+    # A local replacement breaks the chain even when a list parameter exists.
+    source.write_text(forwarded.replace("    add(value, inout xs)",
+                                        "    var local = [value]\n    add(value, inout local)\n    xs = local"))
+    plan = run("check", "--data-cost", source)[1]
+    assert plan.count("possible caller") == 1 and "forwarded from" not in plan, plan
+
     for program, line in [(parameters, 7), (indirect, 8)]:
         source.write_text(program)
         plan = run("check", "--data-cost", source)[1]

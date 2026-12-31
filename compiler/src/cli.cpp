@@ -152,17 +152,18 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
-    struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners;};
+    struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0;};
     std::map<Key,Site> sites;
     // A plan has no execution history. Show a bounded set of direct callers
     // and leave dynamic dispatch to the runtime profile.
-    std::unordered_map<std::string_view,std::vector<const Span*>> callers;
+    struct Call {const Function* fn; const Instruction* inst;};
+    std::unordered_map<std::string_view,std::vector<Call>> callers;
     for (const auto& fn:module.get().functions)
         for (const auto& block:fn.blocks)
             for (const auto& inst:block.instructions)
                 if (inst.op==Op::Call && !inst.span.file.empty() && inst.span.file.front()!='<') {
                     auto& calls=callers[inst.callee];
-                    if (calls.size()<3) calls.push_back(&inst.span);
+                    if (calls.size()<3) calls.push_back({&fn,&inst});
                 }
     for (const auto& fn:module.get().functions) {
         auto copies=detail::growing_copies(fn);
@@ -183,9 +184,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
                         notes=owner.notes;
                         for (const auto& note:owner.nonlocal)
                             notes.push_back({note.label+" (possible nonlocal input)",note.span});
-                        if (owner.parameter)
-                            for (auto* span:callers[fn.name])
-                                notes.push_back({"possible caller (argument "+std::to_string(owner.parameter)+")",*span});
+                        it->second.parameter=owner.parameter;
                     }
                 };
                 if (detail::collection_update(inst)) {
@@ -238,6 +237,30 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
                 std::cerr<<"each append can copy the growing list. Check uses of the previous value\n";
         }
         for (const auto& note:site.owners) show(note.span,note.label);
+        // Follow unchanged arguments breadth first so one deep chain cannot
+        // hide the other immediate callers. A recursive edge can permute inputs.
+        if (site.parameter) {
+            using Input=std::pair<const Function*,std::size_t>;
+            std::vector<Input> pending{{site.fn,site.parameter}};
+            unsigned remaining=6;
+            for (std::size_t i=0;i<pending.size() && remaining;++i) {
+                auto [fn,arg]=pending[i];
+                for (auto [outer,call]:callers[fn->name]) {
+                    if (arg>call->operands.size()) continue;
+                    auto label="possible caller (argument "+std::to_string(arg)+")";
+                    for (std::size_t j=0;j<outer->visible_parameter_count();++j) {
+                        if (outer->parameters[j].id!=call->operands[arg-1]) continue;
+                        label+=", forwarded from parameter "+std::to_string(j+1);
+                        Input next{outer,j+1};
+                        if (std::find(pending.begin(),pending.end(),next)==pending.end())
+                            pending.push_back(next);
+                        break;
+                    }
+                    show(call->span,label);
+                    if (!--remaining) break;
+                }
+            }
+        }
         // Trace only displayed updates, never every instruction in a large module.
         for (const auto& note:detail::previous_value_uses(module,*site.fn,site.block,site.pc))
             show(note.span,note.label);
