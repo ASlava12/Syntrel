@@ -61,7 +61,7 @@ ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std:
 using BlobPlan=std::unordered_map<Reg,std::string>;
 struct BlobReservation {std::uint64_t seed,capacity;bool prepend;};
 using BlobReservations=std::unordered_map<Reg,BlobReservation>;
-BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit,
+BlobPlan blob_work_plan(const VerifiedModule& module,const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit,
                         BlobReservations* reservations,bool suggest=false);
 using ListPlans=std::unordered_map<const Function*,ListWorkPlan>;
 struct EntryEstimate {

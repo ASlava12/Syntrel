@@ -1783,6 +1783,121 @@ assert pack(a, 6).byte_length() == 19
         assert "Bytes join (output) | 39 bytes | calls 3 | max 19" in report, report
         assert "Bytes concat (output) | 24 bytes | calls 3 | max 14" in report, report
 
+    def check_call_sizes():
+        # Extracting fields and joining them in separate functions preserves
+        # bounds, without treating a returned payload as an extra allocation.
+        packet_calls = """function field(borrow block: Array[UInt[8], 32], used: UInt[64]) -> Bytes:
+    return b"F" + block.to_bytes(used)
+
+function assemble(borrow parts: List[Bytes], borrow sep: Bytes) -> Bytes:
+    return sep.join(parts)
+
+function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires n <= 6
+    val item = field(block, 1 + 2 * n)
+    return assemble([b"ID", item, b"!"], b"|")
+
+val a = array.fill(65 as UInt[8], 32)
+val x = pack(a, 3) + b"."
+val y = pack(a, 6) + b"."
+assert x.byte_length() == 14
+assert y.byte_length() == 20
+"""
+        report = plan_for(packet_calls, "--blob-bytes", "16")
+        for row in ("return size: 2 to 14 bytes", "return size: 7 to 19 bytes | upper bound above --blob-bytes limit 16",
+                    "return size: 13 bytes", "return size: 19 bytes | result above --blob-bytes limit 16",
+                    "payload copied: 14 bytes", "needs 20 bytes, limit 16"):
+            assert row in report, report
+        assert report.count("payload copied:") == 1, report
+        for report in profiles():
+            assert "Bytes join (output) | 32 bytes | calls 2 | max 19" in report, report
+            if "measured Text/Bytes" in report:
+                assert "sites 5 | copied 108 bytes" in report, report
+
+        text_lengths = plan_for("""function parts(borrow text: Text) -> List[Text]:
+    return [text, "я"]
+
+function label(borrow text: Text) -> Text:
+    return ":".join(parts(text))
+
+function payload(borrow buf: Array[UInt[8], 16], borrow text: Text) -> Bytes:
+    return buf.to_bytes(text.byte_length())
+
+val buf = array.fill(65 as UInt[8], 16)
+val name = label("й")
+val result = payload(buf, name)
+assert (result + b"!").byte_length() == 6
+""")
+        assert text_lengths.count("return size: 5 bytes") == 2, text_lengths
+        assert "payload copied: 6 bytes" in text_lengths, text_lengths
+        for report in profiles():
+            assert "Text join (output) | 5 bytes" in report and "Bytes from array (output) | 5 bytes" in report, report
+        for depth in (8, 9):
+            chain = "function f0(borrow x: Bytes) -> Bytes:\n    return x\n\n"
+            for i in range(1, depth):
+                chain += f"function f{i}(borrow x: Bytes) -> Bytes:\n    return f{i-1}(x)\n\n"
+            report = plan_for(chain + f'val data = f{depth-1}(b"abc") + b"!"\nassert data.byte_length() == 4\n')
+            assert ("payload copied: 4 bytes" in report) == (depth == 8), report
+
+        exits = """function choose(borrow data: Bytes, cond: Bool) -> Bytes:
+    if cond:
+        return data
+    return b"!" + data
+
+function pad(borrow data: Bytes, cond: Bool) -> Bytes:
+    return choose(data, cond) + b".."
+
+val a = pad(b"abc", true)
+val b = pad(b"x", false)
+assert a.byte_length() == 5
+assert b.byte_length() == 4
+"""
+        report = plan_for(exits)
+        assert "return size: 5 to 6 bytes" in report and "return size: 3 to 4 bytes" in report, report
+        # Unknown slice on one return path prevents using the other as an exact summary.
+        unknown = plan_for(exits.replace('return b"!" + data', 'return data[1:]'))
+        assert "return size:" not in unknown, unknown
+        recursive = plan_for("""function grow(n: UInt[64]) -> Bytes:
+    if n == 0:
+        return b"x"
+    return grow(n - 1) + b"."
+assert (grow(2) + b"!").byte_length() == 4
+""")
+        assert "return size:" not in recursive and "payload copied:" not in recursive, recursive
+
+        fixed = """function expand(borrow data: Bytes) -> Bytes:
+    var out = b""
+    for i in range(3):
+        out = out + data
+    return out
+
+function unit() -> Bytes:
+    return b"ab"
+var result = b""
+for j in range(3):
+    result = result + unit()
+assert result == expand(b"ab")
+val composite = expand(b"xy") + b"."
+assert composite.byte_length() == 7
+"""
+        report = plan_for(fixed, "--optimize-data")
+        assert "with exclusive reserve: 6 bytes copied" in report and "payload copied: 7 bytes" in report, report
+        assert report.count("return size: 6 bytes") == 2, report
+        actual = run("start-jit", "--data-cost", "--optimize-data", source)[1]
+        assert "payload copied: 6 bytes | shared 6 bytes" in actual, actual
+        run("build", "--optimize-data", "--data-cost", source, app)
+        assert "payload copied: 6 bytes | shared 6 bytes" in execute(app)[1]
+        carried = plan_for("""function echo(borrow x: Bytes) -> Bytes:
+    return x
+var x = b"x"
+for i in range(4):
+    x = x + echo(x)
+assert x.byte_length() == 16
+""", "--optimize-data")
+        assert "exclusive reserve" not in carried and "return size:" not in carried, carried
+
+    check_call_sizes()
+
     variable_join = """function frame(borrow a: Array[UInt[8], 32], flag: Bool, n: UInt[64]) -> Bytes:
     requires n <= 3
     val parts = if flag:

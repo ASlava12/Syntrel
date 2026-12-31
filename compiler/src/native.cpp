@@ -3938,7 +3938,7 @@ class Generator {
         blob_reservations_.clear();
         if ((reserve_list_growth_ || reserve_blob_growth_) && f.blocks.size()>=3 && code_.module) {
             auto plan=detail::list_work_plan(*code_.module,f,{});
-            if (reserve_blob_growth_) detail::blob_work_plan(f,plan,{},&blob_reservations_);
+            if (reserve_blob_growth_) detail::blob_work_plan(*code_.module,f,plan,{},&blob_reservations_);
             if (reserve_list_growth_) for (const auto& [reg,loop]:plan.buffers) {
                 auto capacity=detail::range_reservation(loop);
                 if (capacity && capacity<=SYNTREL_LIST_RESERVE_BYTES/slot_stride(loop.appends.front()->result.type.elements.front()))

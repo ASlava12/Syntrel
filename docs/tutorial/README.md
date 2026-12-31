@@ -3921,6 +3921,41 @@ syntrel start-jit --data-cost frame.lsyn
 покажет от 7 до 19 байтов и отметит строку с `join`. При `n = 3`
 профиль покажет 13 байтов в строке `Bytes join`.
 
+### Как проверить размер результата функции
+
+Разделите сборку пакета на функции и сохраните пример в `calls.lsyn`.
+
+```lsyn
+function field(borrow block: Array[UInt[8], 32], used: UInt[64]) -> Bytes:
+    requires used <= 13
+    return b"F" + block.to_bytes(used)
+
+function assemble(borrow parts: List[Bytes], borrow sep: Bytes) -> Bytes:
+    return sep.join(parts)
+
+function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires n <= 6
+    val item = field(block, 1 + 2 * n)
+    return assemble([b"ID", item, b"!"], b"|")
+
+val block = array.fill(65 as UInt[8], 32)
+val small = pack(block, 3)
+val large = pack(block, 6)
+assert small.byte_length() == 13
+assert large.byte_length() == 19
+```
+
+```sh
+syntrel check --data-cost --blob-bytes 16 calls.lsyn
+syntrel start-jit --data-cost calls.lsyn
+```
+
+Внутри `pack` для `assemble` известен диапазон от 7 до 19 байтов.
+У двух вызовов `pack` строка [`return size`](../implementation.md#размер-результата-прямого-вызова-adr-1295)
+покажет 13 и 19 байтов. Второй пакет выходит за лимит 16 байтов.
+При запуске без лимита `Bytes join` покажет суммарно 32 байта за два
+вызова. Возврат готового пакета из `pack` не требует ещё одной склейки.
+
 ### Как извлечь часть пакета
 
 В заголовке пакета часто указана длина данных. Когда начало уже

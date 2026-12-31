@@ -216,6 +216,8 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                     } else {
                         report(1,"reuse if local and unique, otherwise detach");
                     }
+                } else if (inst.op==Op::Call && inst.result.type.is_blob()) {
+                    report(4,"direct call");
                 } else if (inst.op==Op::Add && inst.result.type.is_blob()) {
                     report(2,"concat: output is the sum of both byte lengths");
                 } else if (inst.op==Op::TextJoin || inst.op==Op::JoinList) {
@@ -260,6 +262,17 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         detail::BlobReservations reservations;
     };
     std::unordered_map<const Function*,BlobCosts> blobs;
+    auto costs_for=[&](const Function* fn)->const BlobCosts& {
+        auto [entry,fresh]=blobs.try_emplace(fn);
+        auto& costs=entry->second;
+        if (fresh) {
+            auto [it,missing]=estimates.try_emplace(fn);
+            if (missing) it->second=detail::list_work_plan(module,*fn,budget);
+            costs.reports=detail::blob_work_plan(module,*fn,it->second,blob_limit,
+                                                 &costs.reservations,!reserve_blobs);
+        }
+        return costs;
+    };
     auto show=[&](const Span& span,std::string_view note) {
         auto src=project.sources().find(span.file);
         if (src==project.sources().end()) location(span,{},{},note);
@@ -273,8 +286,20 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
     for (const auto& note:entry.notes) show(note.span,note.label);
     unsigned count=0;
     for (const auto& [key,site]:sites) {
-        if (count++==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
+        if (count==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
         const auto& [priority,file,begin,end,label]=key;
+        const auto& block=site.fn->blocks[site.block];
+        const auto& inst=block.instructions[site.pc];
+        if (inst.op==Op::Call && site.lengths.empty()) {
+            const auto& reports=costs_for(site.fn).reports;
+            if (auto note=reports.find(inst.result.id);note!=reports.end()) {
+                show({file,begin,end},label);
+                std::cerr<<"    "<<note->second<<"\n";
+                ++count;
+            }
+            continue;
+        }
+        ++count;
         show({file,begin,end},label);
         if (!site.lengths.empty()) {
             std::set<std::tuple<std::string_view,uint64_t,uint64_t>> sources;
@@ -293,19 +318,10 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             }
             continue;
         }
-        const auto& block=site.fn->blocks[site.block];
-        const auto& inst=block.instructions[site.pc];
         bool reserved_concat=false;
         if (inst.result.type.is_blob() && (inst.op==Op::Add || inst.op==Op::TextJoin || inst.op==Op::JoinList ||
             inst.op==Op::ArrayToBytes || inst.op==Op::WriteBE || inst.op==Op::WriteLE)) {
-            auto [entry,fresh]=blobs.try_emplace(site.fn);
-            auto& costs=entry->second;
-            if (fresh) {
-                auto [it,missing]=estimates.try_emplace(site.fn);
-                if (missing) it->second=detail::list_work_plan(module,*site.fn,budget);
-                costs.reports=detail::blob_work_plan(*site.fn,it->second,blob_limit,
-                                                     &costs.reservations,!reserve_blobs);
-            }
+            const auto& costs=costs_for(site.fn);
             reserved_concat=reserve_blobs && costs.reservations.contains(inst.result.id);
             if (auto note=costs.reports.find(inst.result.id);note!=costs.reports.end())
                 std::cerr<<"    "<<note->second<<"\n";
