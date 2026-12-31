@@ -20,6 +20,8 @@ struct syntrel_blob_context {
     syntrel_payload_account account;
     syntrel_payload_domain domain{};
     std::int32_t status{SYNTREL_OK};
+    std::uint64_t denied{};
+    bool minimum{};
     syntrel_blob* head{};
     // Only the live chain moves to a parent when a task publishes its result.
     // Spare nodes belong to this context and never retain large buffers.
@@ -35,8 +37,13 @@ namespace {
 using lang::maximum_blob_bytes;
 uint64_t charge(uint64_t size) { return std::max<uint64_t>(1,size); }
 syntrel_blob* fail(syntrel_blob_context* c,int32_t status) { c->status=status;return nullptr; }
+syntrel_blob* deny_bytes(syntrel_blob_context* c,uint64_t size,bool minimum=false) {
+    c->denied=size;
+    c->minimum=minimum;
+    return fail(c,SYNTREL_BLOB_BYTES);
+}
 bool fits(syntrel_blob_context* c,uint64_t size) {
-    if (size>c->maximum) { fail(c,SYNTREL_BLOB_BYTES);return false; }
+    if (size>c->maximum) { deny_bytes(c,size);return false; }
     if (charge(size)>c->account.limit-c->account.live) { fail(c,SYNTREL_BLOB_MEMORY);return false; }
     return true;
 }
@@ -164,13 +171,18 @@ void syntrel_blob_context_destroy(syntrel_blob_context* c) {
 }
 const syntrel_payload_domain* syntrel_blob_domain(syntrel_blob_context* c) {return &c->domain;}
 int32_t syntrel_blob_status(const syntrel_blob_context* c) {return c->status;}
+void syntrel_blob_byte_error(const syntrel_blob_context* c,uint64_t* needed,uint64_t* minimum,uint64_t* limit) {
+    *needed=c->denied;
+    *minimum=c->minimum;
+    *limit=c->maximum;
+}
 uint64_t syntrel_blob_live(const syntrel_blob_context* c) {return c->account.live;}
 uint64_t syntrel_blob_peak(const syntrel_blob_context* c) {return c->account.peak;}
 uint64_t syntrel_blob_payload(const syntrel_blob* v) {return v?charge(v->view().size()):0;}
 uint64_t syntrel_blob_encoded_size(const syntrel_blob* v) {return 8+v->view().size();}
 syntrel_blob* syntrel_blob_from_bytes(syntrel_blob_context* c,const uint8_t* bytes,uint64_t size,int32_t text) {
     if (size && !bytes) return fail(c,SYNTREL_BAD_ARGUMENT);
-    if (size>maximum_blob_bytes) return fail(c,SYNTREL_BLOB_BYTES);
+    if (size>maximum_blob_bytes) return deny_bytes(c,size);
     auto view=size?std::string_view(reinterpret_cast<const char*>(bytes),static_cast<std::size_t>(size)):std::string_view{};
     uint64_t scalars=UINT64_MAX;
     if (text) {
@@ -205,7 +217,7 @@ syntrel_blob* syntrel_blob_join_list(syntrel_blob_context* c,const syntrel_blob*
         std::memcpy(&value,slots+index*sizeof(value),sizeof(value));
         return value->view();
     };
-    auto size=lang::sequence::join_size(count,separator->view(),c->maximum,part);
+    auto size=lang::sequence::join_size(count,separator->view(),c->maximum,part,&c->denied,&c->minimum);
     if (!size) return fail(c,SYNTREL_BLOB_BYTES);
     return create(c,*size,[&](std::string& data) {
         lang::sequence::append_join(data,*size,count,separator->view(),part);
@@ -214,7 +226,7 @@ syntrel_blob* syntrel_blob_join_list(syntrel_blob_context* c,const syntrel_blob*
 syntrel_blob* syntrel_blob_join(syntrel_blob_context* c,syntrel_blob* const* parts,uint64_t count) {
     if (!parts || count<2 || count>lang::maximum_text_join_parts) return fail(c,SYNTREL_INTERNAL);
     auto part=[&](std::size_t index)->std::string_view {return parts[index]->view();};
-    auto size=lang::sequence::join_size(count,{},c->maximum,part);
+    auto size=lang::sequence::join_size(count,{},c->maximum,part,&c->denied,&c->minimum);
     if (!size) return fail(c,SYNTREL_BLOB_BYTES);
     return create(c,*size,[&](std::string& data) {
         lang::sequence::append_join(data,*size,count,{},part);
@@ -231,7 +243,7 @@ syntrel_blob* syntrel_blob_from_integer(syntrel_blob_context* c,const uint8_t* b
     }
 }
 syntrel_blob* syntrel_blob_concat(syntrel_blob_context* c,const syntrel_blob* a,const syntrel_blob* b) {
-    if (a->view().size()>c->maximum || b->view().size()>c->maximum-a->view().size()) return fail(c,SYNTREL_BLOB_BYTES);
+    // Both inputs are individually bounded by PTRDIFF_MAX-1.
     auto size=a->view().size()+b->view().size();
     return create(c,size,[&](std::string& data){data.reserve(size);data.append(a->view());data.append(b->view());});
 }

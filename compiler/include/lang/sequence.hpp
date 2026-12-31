@@ -73,15 +73,23 @@ inline bool eq_ignore_ascii_case(std::string_view left,std::string_view right,
 // Check the complete output before allocating it, including separators between empty parts.
 template<class Part>
 inline std::optional<std::size_t> join_size(std::size_t count,std::string_view separator,
-                                            std::size_t limit,const Part& part) {
+                                            std::size_t limit,const Part& part,
+                                            std::uint64_t* denied=nullptr,bool* minimum=nullptr) {
     std::size_t size=0;
+    auto reject=[&](std::size_t bytes,bool more)->std::optional<std::size_t> {
+        // Each operand fits PTRDIFF_MAX. Keep the first rejected prefix
+        // without walking the rest of a potentially very large list.
+        if (denied) *denied=std::uint64_t(size)+bytes;
+        if (minimum) *minimum=more;
+        return {};
+    };
     for (std::size_t i=0;i<count;++i) {
         if (i) {
-            if (separator.size()>limit-size) return {};
+            if (separator.size()>limit-size) return reject(separator.size(),true);
             size+=separator.size();
         }
         auto bytes=part(i).size();
-        if (bytes>limit-size) return {};
+        if (bytes>limit-size) return reject(bytes,i+1<count);
         size+=bytes;
     }
     return size;

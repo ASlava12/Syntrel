@@ -173,6 +173,10 @@ Charge charge(const Value& value) {
 struct Budget {
     unsigned bits;
     std::size_t blob_bytes,list_elements,list_work;
+    [[noreturn]] void deny_blob(std::uint64_t needed,const Span& at,bool minimum=false) const {
+        throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",at,
+                         {{detail::blob_detail(needed,blob_bytes,minimum),at,RelatedSpan::Kind::RuntimeDetail}});
+    }
     Charge limit,used{};
     ExecutionMetrics* metrics;
     DataCosts* costs;
@@ -191,7 +195,7 @@ struct Budget {
         if (r.max_bits>bits)
             throw Diagnostic("E_LIMIT","arbitrary Int exceeds bit budget",span);
         if (r.max_blob>blob_bytes)
-            throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",span);
+            deny_blob(r.max_blob,span);
 
     }
     void ensure(Charge amount,Charge remaining,const Span& span) const {
@@ -840,7 +844,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             } else if (inst.op==Op::WriteLE || inst.op==Op::WriteBE) {
                 const auto& value=*args[0];
                 unsigned count=(value.type.bits+7)/8;
-                if (count>budget.blob_bytes) throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                if (count>budget.blob_bytes) budget.deny_blob(count,inst.span);
                 budget.ensure({0,count},budget.used,inst.span);
                 auto bits=value.type.is_signed()?value.bits.sextOrTrunc(count*8):value.bits.zextOrTrunc(count*8);
                 std::string bytes(count,0);
@@ -849,7 +853,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 bind(frame,inst.result.id,Value::blob(Type::bytes(),std::move(bytes)),budget,inst.span);
             } else if (inst.op==Op::ArrayToBytes) {
                 auto count=args[0]->items().size();
-                if (count>budget.blob_bytes) throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                if (count>budget.blob_bytes) budget.deny_blob(count,inst.span);
                 budget.ensure({0,std::max<std::size_t>(1,count)},budget.used,inst.span);
                 std::string bytes;
                 bytes.reserve(count);
@@ -987,8 +991,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 catch (const std::bad_alloc&) {
                     throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
                 }
-                if (text.size()>budget.blob_bytes)
-                    throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                if (text.size()>budget.blob_bytes) budget.deny_blob(text.size(),inst.span);
                 budget.ensure({0,text.size()},budget.used,inst.span);
                 bind(frame,inst.result.id,Value::blob(Type::text(),std::move(text)),budget,inst.span);
             } else if (inst.op==Op::IntegerText) {
@@ -999,19 +1002,18 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 } catch (const std::bad_alloc&) {
                     throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
                 }
-                if (text.size()>budget.blob_bytes)
-                    throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                if (text.size()>budget.blob_bytes) budget.deny_blob(text.size(),inst.span);
                 budget.ensure({0,text.size()},budget.used,inst.span);
                 bind(frame,inst.result.id,Value::blob(Type::text(),std::move(text)),budget,inst.span);
             } else if (inst.op==Op::VariantText) {
                 const auto& name=args[0]->type.fields.at(args[0]->bits.getZExtValue());
-                if (name.size()>budget.blob_bytes) throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                if (name.size()>budget.blob_bytes) budget.deny_blob(name.size(),inst.span);
                 budget.ensure({0,name.size()},budget.used,inst.span);
                 bind(frame,inst.result.id,Value::blob(Type::text(),name),budget,inst.span);
             } else if (inst.op==Op::CharText) {
                 auto scalar=static_cast<std::uint32_t>(args[0]->bits.getZExtValue());
                 auto size=scalar<0x80?1u:scalar<0x800?2u:scalar<0x10000?3u:4u;
-                if (size>budget.blob_bytes) throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                if (size>budget.blob_bytes) budget.deny_blob(size,inst.span);
                 budget.ensure({0,size},budget.used,inst.span);
                 std::string text;utf8::append_scalar(text,scalar);
                 bind(frame,inst.result.id,Value::blob(Type::text(),std::move(text)),budget,inst.span);
@@ -1327,8 +1329,10 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     auto part=[&](std::size_t i)->std::string_view {
                         return from_list?items[i].data:args[i]->data;
                     };
-                    auto size=sequence::join_size(count,separator,budget.blob_bytes,part);
-                    if (!size) throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                    std::uint64_t needed=0;
+                    bool minimum=false;
+                    auto size=sequence::join_size(count,separator,budget.blob_bytes,part,&needed,&minimum);
+                    if (!size) budget.deny_blob(needed,inst.span,minimum);
                     budget.ensure({0,std::max<std::size_t>(1,*size)},budget.used,inst.span);
                     std::string output;
                     try {
@@ -1343,7 +1347,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 case Op::Add: {
                     const auto& b=*args[1];
                     if (a.data.size()>budget.blob_bytes || b.data.size()>budget.blob_bytes-a.data.size())
-                        throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                        budget.deny_blob(std::uint64_t(a.data.size())+b.data.size(),inst.span);
                     budget.ensure({0,std::max<std::size_t>(1,a.data.size()+b.data.size())},budget.used,inst.span);
                     if (costs) budget.record(inst.span,a.type.is_text()?"Text concat":"Bytes concat","output",a.data.size()+b.data.size());
                     bind(frame,inst.result.id,Value::blob(a.type,a.data.bytes()+b.data.bytes()),budget,inst.span);break;
@@ -1377,7 +1381,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         bind(frame,inst.result.id,Value::variant(inst.result.type,1,{std::move(error)}),budget,inst.span);
                     } else {
                         auto size=sequence::output_size(a.data,unicode,p);
-                        if (size>budget.blob_bytes) throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                        if (size>budget.blob_bytes) budget.deny_blob(size,inst.span);
                         budget.ensure({0,std::max<std::size_t>(1,size)},budget.used,inst.span);
                         std::string data;data.reserve(size);
                         sequence::walk(a.data,unicode,p,[&](auto piece){data.append(piece);});
@@ -1546,7 +1550,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         break;
                     }
                     auto size=quote?json_string::quote(a.data):token->bytes;
-                    if (size>budget.blob_bytes) throw Diagnostic("E_LIMIT","Text/Bytes value exceeds byte budget",inst.span);
+                    if (size>budget.blob_bytes) budget.deny_blob(size,inst.span);
                     budget.ensure({0,std::max<std::size_t>(1,size)},budget.used,inst.span);
                     std::string output;
                     try {

@@ -1269,6 +1269,43 @@ assert window.length() == 5
     for mode in ("start", "start-jit"):
         error = run(mode, "--blob-bytes", "63", loop, error="E_LIMIT")[1]
         assert "data_cost_loop.lsyn:5:21" in error, error
+        assert "(needs 64 bytes, --blob-bytes limit 63)" in error, error
+
+    # Byte limits count UTF-8 bytes. Compare source and size across all
+    # hosted paths, including task teardown and early join termination.
+    def denied_bytes(program, limit, required, line, flags=()):
+        source.write_text(program)
+        options = [*flags, "--blob-bytes", str(limit), source]
+        messages = [run(mode, *options, error="E_LIMIT")[1] for mode in ("start", "start-jit")]
+        binary = Path(work) / "denied-bytes"
+        run("build", *options, binary)
+        result = subprocess.run([binary], text=True, capture_output=True, timeout=15)
+        assert result.returncode and "E_LIMIT" in result.stderr, result
+        for message in [*messages, result.stderr]:
+            assert f"main.lsyn:{line}:" in message, message
+            assert f"(needs {required} bytes, --blob-bytes limit {limit})" in message, message
+
+    for literal in ('"я"', 'b"ab"'):
+        program = f'var a = {literal}\nfor i in range(2):\n    a = a + {literal}\nassert a.byte_length() == 6\n'
+        denied_bytes(program, 5, "6", 3, ("--optimize-data",))
+        for mode in ("start", "start-jit"):
+            run(mode, "--blob-bytes", "6", source)
+    denied_bytes('val parts = ["я", "ab", "c"]\nval text = "-".join(parts)\n', 4, "at least 5", 2)
+    denied_bytes('val parts = [b"a", b"b"]\nval x = b"--".join(parts)\n', 2, "at least 3", 2)
+    denied_bytes('val parts = ["a", "я"]\nval text = "-".join(parts)\n', 3, "4", 2)
+    denied_bytes("""function count(x: Text) -> UInt[64]:
+    return (x + x).byte_length()
+
+function fork() -> UInt[64]:
+    effects [suspend]
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => count("я"))
+        val last = group.spawn(() => count("abc"))
+        (group.join(first), group.join(last))
+    return a + b
+
+assert fork() == 10
+""", 3, "4", 2)
     huge = 2**64 - 2
     source.write_text(loop.read_text().replace("range(64)", f"range({huge})"))
     assert f"range payload copied: {huge*(huge+1)} bytes" in run("check", "--data-cost", source)[1]

@@ -248,7 +248,7 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
     Span span=detail?detail->span:Span{};
     auto text=native_status_text(status,detail && detail->arithmetic?detail->arithmetic->str():std::string{},
         detail?std::string_view(detail->diagnostic):std::string_view{});
-    if (status==SYNTREL_INDEX || status==SYNTREL_LIST_WORK) text.message+=lang::detail::ProcessFailure::describe();
+    if (status==SYNTREL_INDEX || status==SYNTREL_LIST_WORK || status==SYNTREL_BLOB_BYTES) text.message+=lang::detail::ProcessFailure::describe();
     if (text.location==NativeLocation::Entry || (text.location==NativeLocation::SiteOrEntry && !detail)) span=entry.span;
     if (text.location==NativeLocation::None) span={};
     std::vector<RelatedSpan> related;

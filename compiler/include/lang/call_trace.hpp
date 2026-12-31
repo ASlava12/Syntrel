@@ -20,6 +20,11 @@ inline std::string index_detail(const std::string& position,std::uint64_t length
     return result;
 }
 
+inline std::string blob_detail(std::uint64_t needed,std::uint64_t limit,bool minimum) {
+    return std::string(" (needs ")+(minimum?"at least ":"")+std::to_string(needed)+
+           " bytes, --blob-bytes limit "+std::to_string(limit)+")";
+}
+
 // The hosted wrapper publishes only the selected failure after all joins.
 // Nested host invocations restore the enclosing diagnostic on exit.
 struct ProcessFailure {
@@ -30,7 +35,7 @@ struct ProcessFailure {
     ProcessFailure* previous;
     const std::uint32_t* slot;
     std::uint64_t low{},high{},length{};
-    enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16, ListWork=32, Computed=64, ModeShift=8 };
+    enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16, ListWork=32, Computed=64, BlobBytes=128, ModeShift=8 };
     std::uint32_t flags{},caller{};
     bool present{};
     explicit ProcessFailure(const std::uint32_t* site):previous(std::exchange(current,this)),slot(site) {}
@@ -81,8 +86,9 @@ struct ProcessFailure {
     }
     static std::string describe() {
         if (!current || !current->present) return {};
-        // The same fixed record transports either index magnitude and
-        // length, or required work, operation and remaining credit.
+        // The flags select the interpretation of the three payload words.
+        if (current->flags&BlobBytes)
+            return blob_detail(current->low,current->length,current->high!=0);
         if (current->flags&ListWork)
             return work_error(static_cast<WorkOperation>(static_cast<std::uint32_t>(current->high)),
                               cost_mode(static_cast<CostKind>(current->flags>>ModeShift)),

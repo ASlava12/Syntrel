@@ -1198,6 +1198,24 @@ class Generator {
         auto* bad=llvm::BasicBlock::Create(context_,"failure",f);
         b_.CreateCondBr(condition,ok,bad);
         b_.SetInsertPoint(bad);
+        // Blob guards defer the status lookup until the null/error edge.
+        if (!failure) {
+            failure=blob_status();
+            if (failure_details_) {
+                auto* bytes=llvm::BasicBlock::Create(context_,"blob.denied",f);
+                auto* done=llvm::BasicBlock::Create(context_,"blob.done",f);
+                b_.CreateCondBr(b_.CreateICmpEQ(failure,status(SYNTREL_BLOB_BYTES)),bytes,done);
+                b_.SetInsertPoint(bytes);
+                runtime("syntrel_blob_byte_error",b_.getVoidTy(),{ptr(),ptr(),ptr(),ptr()},
+                        {blob_context_,failure_field(steps_site_ptr,2),failure_field(steps_site_ptr,3),
+                         failure_field(steps_site_ptr,4)});
+                b_.CreateStore(b_.getInt32(detail::ProcessFailure::BlobBytes),failure_field(steps_site_ptr,1));
+                b_.CreateStore(b_.getInt32(0),failure_field(steps_site_ptr,5));
+                b_.CreateStore(b_.getInt32(0),failure_field(steps_site_ptr,6));
+                b_.CreateBr(done);
+                b_.SetInsertPoint(done);
+            }
+        }
         if (failure_details_ && work_op) {
             // Snapshot the denied charge in the leaf, before the worker
             // context disappears or the parent refunds unused credits.
@@ -1420,7 +1438,7 @@ class Generator {
     }
     llvm::Value* blob_status() {return runtime("syntrel_blob_status",i32(),{ptr()},{blob_context_});}
     llvm::Value* checked_blob(llvm::Value* value,llvm::Value* error_site,std::uint32_t location,Type result) {
-        guard_code(b_.CreateIsNotNull(value),error_site,location,blob_status(),result);
+        guard_code(b_.CreateIsNotNull(value),error_site,location,nullptr,result);
         return value;
     }
     void setup_scratch(const Function& f,const std::vector<bool>& reached) {
@@ -3174,7 +3192,7 @@ class Generator {
             auto* code=blob_status();
             auto* is_bounds=b_.CreateICmpEQ(code,status(SYNTREL_SLICE_BOUNDS));
             auto* is_step=b_.CreateICmpEQ(code,status(SYNTREL_SLICE_STEP));
-            guard_code(b_.CreateOr(is_bounds,is_step),error_site,location,code,return_type);
+            guard_code(b_.CreateOr(is_bounds,is_step),error_site,location,nullptr,return_type);
             auto* err=result_error(inst.result.type,b_.CreateSelect(is_bounds,b_.getInt32(0),b_.getInt32(1)));
             auto* failure=b_.GetInsertBlock();b_.CreateBr(join);
             b_.SetInsertPoint(good);
@@ -3320,7 +3338,7 @@ class Generator {
             auto* text=runtime("syntrel_blob_json_read",ptr(),{ptr(),ptr(),i64(),ptr()},
                                {blob_context_,value,args[1],next});
             auto* code=blob_status();
-            guard_code(b_.CreateICmpEQ(code,status(SYNTREL_OK)),error_site,location,code,return_type);
+            guard_code(b_.CreateICmpEQ(code,status(SYNTREL_OK)),error_site,location,nullptr,return_type);
             auto* none=zero(inst.result.type);
             auto* some=b_.CreateInsertValue(none,b_.getInt32(1),{0});
             some=b_.CreateInsertValue(some,text,{2,0,0});

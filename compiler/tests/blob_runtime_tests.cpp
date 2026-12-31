@@ -31,6 +31,9 @@ void integer_text() {
     check(!syntrel_blob_from_integer(small.get(),minimum,64,1) &&
           syntrel_blob_status(small.get())==SYNTREL_BLOB_BYTES && !syntrel_blob_live(small.get()),
           "decimal byte budget");
+    uint64_t needed=0,prefix=1,limit=0;
+    syntrel_blob_byte_error(small.get(),&needed,&prefix,&limit);
+    check(needed==20 && !prefix && limit==19,"decimal byte denial details");
     auto limited=context(20,19);
     check(!syntrel_blob_from_integer(limited.get(),minimum,64,1) &&
           syntrel_blob_status(limited.get())==SYNTREL_BLOB_MEMORY && !syntrel_blob_live(limited.get()),

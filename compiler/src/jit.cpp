@@ -254,6 +254,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_blob_context_create_v2);
         REGISTER(syntrel_blob_context_destroy);
         REGISTER(syntrel_blob_status);
+        REGISTER(syntrel_blob_byte_error);
         REGISTER(syntrel_blob_live);
         REGISTER(syntrel_blob_peak);
         REGISTER(syntrel_blob_payload);
