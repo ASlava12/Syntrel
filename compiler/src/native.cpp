@@ -332,6 +332,7 @@ std::vector<bool> reachable_blocks(const Function& f) {
     return seen;
 }
 struct NativeGraph {
+    const VerifiedModule* module{};
     std::unordered_map<std::string_view,const Function*> definitions;
     std::unordered_map<std::string_view,std::vector<bool>> blocks;
     std::unordered_set<std::string_view> workers;
@@ -351,6 +352,7 @@ struct NativeGraph {
 };
 NativeGraph native_graph(const VerifiedModule& input,std::span<const Function* const> roots) {
     NativeGraph graph;
+    graph.module=&input;
     for (const auto& f:input.get().functions) graph.definitions.emplace(f.name,&f);
     auto visit=[&](const Function& fn,std::size_t parent) {
         graph.parents.push_back(parent);
@@ -549,8 +551,12 @@ std::optional<Type> arithmetic_site(const Instruction& inst) {
 // site. Store the library's checked counter type and range assertion here
 // so a relocated site keeps its explanation, including on object reuse.
 template<class IsText>
-NativeSite instruction_site(const NativeGraph& code,const Function& fn,const Instruction& inst,IsText is_text) {
+NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId block,std::size_t pc,
+                            bool explain_work,IsText is_text) {
+    const auto& inst=fn.blocks[block].instructions[pc];
     NativeSite result{inst.span,fn.name,arithmetic_site(inst),inst.diagnostic};
+    if (explain_work && inst.transferred.empty() && detail::collection_update(inst))
+        result.previous_uses=detail::previous_value_uses(*code.module,fn,block,pc);
     if ((inst.op==Op::Index || inst.op==Op::Slice) && is_text(inst.operands.front()))
         result.diagnostic=text_bounds_site;
     else if (inst.op==Op::CallIndirect && inst.result.type.nominal=="Range") {
@@ -575,7 +581,7 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,const Ins
 // Replay the site order of Generator::function with today's spans and
 // messages. Only extra callee locations depend on the lowering decisions.
 void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObject& unit,
-                  std::vector<NativeSite>& sites) {
+                  std::vector<NativeSite>& sites,bool explain_work) {
     const auto& reached=code.blocks.at(fn.name);
     const auto start=sites.size();
     auto extra=unit.callee_sites.begin();
@@ -586,8 +592,9 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
     for (std::size_t n=0;n<fn.blocks.size();++n) if (reached[n]) {
         const auto& block=fn.blocks[n];
         for (const auto& p:block.parameters) if (p.type.is_text()) text.insert(p.id);
-        for (const auto& inst:block.instructions) {
-            sites.push_back(instruction_site(code,fn,inst,[&](Reg r){return text.contains(r);}));
+        for (std::size_t pc=0;pc<block.instructions.size();++pc) {
+            const auto& inst=block.instructions[pc];
+            sites.push_back(instruction_site(code,fn,n,pc,explain_work,[&](Reg r){return text.contains(r);}));
             if (inst.result.type.is_text()) text.insert(inst.result.id);
             if (extra!=unit.callee_sites.end() && *extra==sites.size()-start) {
                 const auto& target=*code.definitions.at(inst.callee);
@@ -633,7 +640,7 @@ class Generator {
     bool compact_sites() const {
         return process_ && artifact_source_ && !partition_ && process_limits_.steps==UINT64_MAX;
     }
-    using ProcessSiteKey=std::tuple<std::string,uint64_t,std::string,std::string>;
+    using ProcessSiteKey=std::tuple<std::string,uint64_t,std::string,std::string,uint32_t>;
     std::map<ProcessSiteKey,uint32_t> process_ids_;
     std::vector<uint32_t> process_sites_;
     llvm::Value* site_number(uint32_t number) {
@@ -642,7 +649,9 @@ class Generator {
             // The process ABI exposes file, offset, derived line/column,
             // arithmetic type and diagnostic. Zero denotes the wrapper.
             ProcessSiteKey key{site.span.file,site.span.begin,
-                site.arithmetic?site.arithmetic->str():std::string{},site.diagnostic};
+                site.arithmetic?site.arithmetic->str():std::string{},site.diagnostic,
+                // Identical source positions can retain different registers.
+                site.previous_uses.empty()?0:number};
             auto [it,added]=process_ids_.try_emplace(std::move(key),process_sites_.size()+1);
             if (added) process_sites_.push_back(number-1);
             number=it->second;
@@ -3753,8 +3762,10 @@ class Generator {
             for (const auto& inst:block.instructions) types.emplace(inst.result.id,inst.result.type);
             for (std::size_t pos=0;pos<block.instructions.size();++pos) {
                 const auto& inst=block.instructions[pos];
-                auto info=instruction_site(code_,f,inst,[&](Reg r){return types.at(r).is_text();});
+                auto info=instruction_site(code_,f,n,pos,failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX,
+                                           [&](Reg r){return types.at(r).is_text();});
                 auto location=site(inst.span,f.name,std::move(info.arithmetic),std::move(info.diagnostic));
+                entry_.sites.back().previous_uses=std::move(info.previous_uses);
                 if (release_it!=block.releases.end() && release_it->first==pos) {
                     Handles dropped;
                     do {
@@ -4786,8 +4797,21 @@ class Generator {
         if (!process_ && entry_.sites.size()>detail::component_site_limit)
             throw Diagnostic("E_LIMIT","component diagnostic site budget exhausted",root_.span);
         sites.reserve(entry_.sites.size());
-        for (const auto& site:entry_.sites)
-            sites.push_back(make_site(site.span,site.arithmetic?site.arithmetic->str():std::string{},site.diagnostic));
+        for (const auto& site:entry_.sites) {
+            // List updates have no assertion text. Their diagnostic field
+            // can hold ready-to-print notes without changing the process ABI.
+            std::string notes;
+            for (const auto& use:site.previous_uses) {
+                if (use.span.file.empty()) continue;
+                auto [line,column]=locations.at(use.span.file,use.span.begin);
+                if (notes.empty()) notes=list_uses_tag;
+                notes+="  "+use.label+": "+use.span.file+":";
+                notes+=line?std::to_string(line)+":"+std::to_string(column):std::to_string(use.span.begin);
+                notes+='\n';
+            }
+            sites.push_back(make_site(site.span,site.arithmetic?site.arithmetic->str():std::string{},
+                                      notes.empty()?site.diagnostic:notes));
+        }
         auto* all_sites=metadata_array(site_type,sites,"artifact.sites");
         auto* entry_site=make_site(entry_.span,{}, {});
         if (!process_) {
@@ -6065,7 +6089,7 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
             const auto& unit=*found->second;
             for (const auto& type:unit.descriptors)
                 plan.descriptors.try_emplace(Partition::descriptor(type),type);
-            replay_sites(code,*fn,unit,merged.sites);
+            replay_sites(code,*fn,unit,merged.sites,options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX);
             units.push_back(found->second);
             ++reused;
         } else {
@@ -6251,7 +6275,11 @@ ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,Nati
     charge.objects<Entry::Location>(generated.entry.sites.size());
     charge.add(sizeof(Entry::Location)); // entry span used for launcher diagnostics
     charge.string(generated.entry.span.file);
-    for (const auto& site:generated.entry.sites) charge.string(site.span.file);
+    for (const auto& site:generated.entry.sites) {
+        charge.string(site.span.file);
+        charge.objects<Entry::Location>(site.previous_uses.size());
+        for (const auto& use:site.previous_uses) charge.string(use.span.file);
+    }
     for (const auto* fn:code.ordered) {
         if (charge.total()>byte_budget_) return {std::move(artifact),false};
         charge.function(*fn);
@@ -6269,7 +6297,10 @@ ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,Nati
     auto remember=[&](const Span& span) {
         candidate->locations.push_back({span.file,span.begin,locations.at(span.file,span.begin)});
     };
-    for (const auto& site:generated.entry.sites) remember(site.span);
+    for (const auto& site:generated.entry.sites) {
+        remember(site.span);
+        for (const auto& use:site.previous_uses) remember(use.span);
+    }
     remember(generated.entry.span);
     candidate->bytes=candidate->charge(byte_budget_);
     if (candidate->bytes>byte_budget_) return {std::move(artifact),false};

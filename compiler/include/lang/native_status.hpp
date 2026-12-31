@@ -27,6 +27,7 @@ inline std::string assertion_description(std::string_view message) {
 }
 // A site tag, not a new ABI status. Old objects without metadata keep
 // the generic bounds message. Only a failing bounds check uses this hint.
+inline constexpr std::string_view list_uses_tag="list-uses-v1\n";
 inline constexpr std::string_view text_bounds_site="Text";
 inline std::string sequence_bounds_message(bool slice,bool text) {
     std::string message=slice?"slice bound is out of bounds":"sequence index is out of bounds";

@@ -130,13 +130,16 @@ Use first_read(const Function& fn,BlockId start,std::size_t after,Reg source) {
         if (fn.parameters[i].id==source && !fn.entry_local(i)) global=true;
     std::unordered_map<BlockId,Index> blocks;
     std::deque<Position> pending;
-    auto scan=[&](BlockId id,std::size_t begin,Index& index) {
+    auto scan=[&](BlockId id,std::size_t begin,Index& index,bool source_only=false) {
         const auto& block=fn.blocks[id];
         for (auto i=begin;i<block.instructions.size();++i) {
             const auto& inst=block.instructions[i];
-            for (std::size_t j=0;j<inst.operands.size();++j)
+            for (std::size_t j=0;j<inst.operands.size();++j) {
+                if (source_only && inst.operands[j]!=source) continue;
                 index.reads.try_emplace(inst.operands[j],Use{&inst.span,inst.op==Op::Call?&inst:nullptr,
                                                             j,inst.op==Op::ListLength});
+                if (source_only) return;
+            }
         }
         if (block.exit.value) index.reads.try_emplace(*block.exit.value,Use{&block.exit.span});
         for (const auto& edge:block.exit.edges) {
@@ -155,7 +158,8 @@ Use first_read(const Function& fn,BlockId start,std::size_t after,Reg source) {
     };
     // A back edge may re-enter the starting block before the update.
     Index tail;
-    scan(start,after,tail);
+    // Only the original register can be queried in this suffix.
+    scan(start,after,tail,true);
     if (auto use=visit(tail,source);use.span) return use;
     while (!pending.empty()) {
         auto [block,reg]=pending.front();

@@ -86,7 +86,8 @@ with tempfile.TemporaryDirectory() as work:
         return reports
 
     source.write_text(lesson.read_text())
-    check_credit(392, "append (materialize) needs 392 logical bytes, 40 remaining")
+    for report in check_credit(392, "append (materialize) needs 392 logical bytes, 40 remaining"):
+        assert report.count("previous value used here") == 1 and "main.lsyn:7:12" in report, report
     for body, limit, detail in [
         ("var a = [1, 2]\na.insert(0, 9)\nignore a", 215, "insert (shift) needs 104 logical bytes, 103 remaining"),
         ("var a = [1, 2]\nignore a.remove_at(0)", 175, "remove (shift) needs 64 logical bytes, 63 remaining"),
@@ -106,7 +107,8 @@ with tempfile.TemporaryDirectory() as work:
         ("ignore a.remove_at(0)", 330, "remove (detach shared) needs 72 logical bytes, 42 remaining"),
     ]:
         source.write_text(f"var a = [1, 2]\nval b = [a]\n{statement}\nassert b[0].length() == 2\n")
-        check_credit(limit, detail)
+        for report in check_credit(limit, detail):
+            assert "previous value" not in report, report
     source.write_text('ignore stdout.write_line("once")\nvar a = [1]\na.append(2)\nassert a.length() == 2\n')
     out, totals = run("start-jit", "--data-cost", source)
     assert out == "once\n" and totals.count("JIT totals") == 1, (out, totals)
@@ -253,14 +255,18 @@ probe(b"abcd", 1)
     assert "showing 10 of 25 sites" in run("start-jit", "--data-cost", source)[1]
 
     branch = lesson.with_name("data_cost_branch.lsyn")
-    for report in (run("check", "--data-cost", branch)[1],
-                   run("start", "--list-work-bytes", "152", branch, error="E_LIMIT")[1]):
+    source.write_text(branch.read_text())
+    denied = "append (materialize) needs 152 logical bytes, 40 remaining"
+    for report in [run("check", "--data-cost", branch)[1], *check_credit(152, denied),
+                   *check_credit(152, denied, ("--trace", "--steps", "10000"))]:
         for marker in (":7:5", ":9:16", ":2:12", "previous value may be used here",
                        "parameter used here", "save length()"):
             assert report.count(marker) == 1, report
     run("start", branch)
     source.write_text(branch.read_text().replace("change(true)", "change(false)"))
     run("start", source)
+    for report in check_credit(152, denied):
+        assert "previous value may be used here" in report, report
 
     source.write_text(branch.read_text().replace("val before = xs", "val before = xs.length()")
                       .replace("read_size(before)", "before"))
@@ -580,6 +586,38 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     _, report = execute(app)
     assert "showing 10 of 25" in report and report.count("  at: ") == 10, report
     assert "without a completed site" not in report, report
+
+    # Move only the read in the callee, keeping the caller at the same offset.
+    branch = lesson.with_name("data_cost_branch.lsyn").read_text()
+    source.write_text(branch)
+    with subprocess.Popen([cli, "build", "--list-work-bytes", "152", "--session", source, app],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as session:
+        try:
+            for i in range(3):
+                if i:
+                    if i == 1:
+                        source.write_text(branch.replace("length()\n\n", "length()\n").replace("    return snapshot", "\n    return snapshot"))
+                    session.stdin.write("\n")
+                    session.stdin.flush()
+                log = []
+                for line in session.stdout:
+                    log.append(line)
+                    assert "error[" not in line, log
+                    if line.startswith("OK:"):
+                        break
+                assert log and log[-1].startswith("OK:"), log
+                if i == 2:
+                    assert "AOT object reused" in "".join(log), log
+                    source.unlink()
+                _, report = execute(app, status=1)
+                assert "main.lsyn:9:16" in report and "main.lsyn:7:5" in report, report
+                assert ("main.lsyn:3:12" if i else "main.lsyn:2:12") in report, report
+                assert report.count("parameter used here") == 1, report
+        finally:
+            session.stdin.write(":quit\n")
+            session.stdin.flush()
+            session.wait(timeout=15)
+        assert session.returncode == 0
 
     # A cached body must still get new source coordinates from the rebuilt wrapper.
     source.write_text(calls.read_text())

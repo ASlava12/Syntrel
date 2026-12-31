@@ -29,6 +29,8 @@ struct NativeSite {
     // Arithmetic failure sites carry the operand's fixed-width type.
     std::optional<Type> arithmetic;
     std::string diagnostic{};
+    // Only list updates that retain the old value under a finite work limit.
+    std::vector<RelatedSpan> previous_uses{};
     friend bool operator==(const NativeSite&, const NativeSite&) = default;
 };
 struct NativeEntry {

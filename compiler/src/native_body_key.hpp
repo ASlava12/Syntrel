@@ -89,7 +89,11 @@ public:
         position(entry.span);
         for (const auto& site:entry.sites) {
             position(site.span);
-            fields(site.function,site.arithmetic,site.diagnostic);
+            fields(site.function,site.arithmetic,site.diagnostic,site.previous_uses.size());
+            for (const auto& use:site.previous_uses) {
+                fields(use.label);
+                position(use.span);
+            }
         }
         return hash_.final();
     }
