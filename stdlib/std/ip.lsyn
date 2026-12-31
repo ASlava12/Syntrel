@@ -12,7 +12,7 @@ public function parse_ipv4_range(borrow raw: Bytes[:]) -> Option[UInt[32]]:
         return None
     var packed: UInt[32] = 0
     var start: UInt[64] = 0
-    for i in range(0, 4):
+    for i in range(0 as UInt[64], 4):
         val stop = if i == 3:
             end
         else:
@@ -100,37 +100,77 @@ public function parse_ipv6_range(borrow raw: Bytes[:]) -> Option[UInt[128]]:
 
 const HEX = b"0123456789abcdef"
 
-function hex_word(value: UInt[16]) -> Text:
-    var n = value
-    var digits = b""
-    while n != 0:
-        val i = (n % 16) as UInt[64]
-        digits = HEX[i:i + 1] + digits
-        n = n // 16
-    return digits.decode_utf8().ok().value_or("")
+# Eight four-digit groups, seven colons and optional URI brackets.
+function render(address: UInt[128], brackets: Bool) -> Text:
+    var output = array.fill(0 as UInt[8], 41)
+    var used: UInt[64] = 0
+    if brackets:
+        output[0] = 91
+        used = 1
+    if (address >> 32) == 65535:
+        for byte in b"::ffff:":
+            output[used] = byte
+            used += 1
+        for i in range(0 as UInt[8], 4):
+            if i != 0:
+                output[used] = 46
+                used += 1
+            val n = ((address >> ((3 - i) * 8)) & 255).try_as::[UInt[8]]().value_or(0)
+            if n >= 100:
+                output[used] = 48 + n // 100
+                used += 1
+            if n >= 10:
+                output[used] = 48 + (n // 10) % 10
+                used += 1
+            output[used] = 48 + n % 10
+            used += 1
+    else:
+        var groups = array.fill(0 as UInt[16], 8)
+        var best: UInt[8] = 0
+        var width: UInt[8] = 1
+        var run: UInt[8] = 0
+        var i: UInt[8] = 0
+        while i < 8:
+            val n = ((address >> ((7 - i) * 16)) & 65535).try_as::[UInt[16]]().value_or(0)
+            groups[i] = n
+            if n == 0:
+                run += 1
+                if run > width:
+                    best = i + 1 - run
+                    width = run
+            else:
+                run = 0
+            i += 1
+        i = 0
+        while i < 8:
+            if width > 1 and i == best:
+                output[used] = 58
+                output[used + 1] = 58
+                used += 2
+                i += width
+            else:
+                if i != 0 and (width == 1 or i != best + width):
+                    output[used] = 58
+                    used += 1
+                val n = groups[i]
+                var divisor: UInt[16] = 4096
+                while divisor > n and divisor > 1:
+                    divisor = divisor // 16
+                while divisor != 0:
+                    val digit = ((n // divisor) % 16) as UInt[64]
+                    output[used] = HEX[digit]
+                    used += 1
+                    divisor = divisor // 16
+                i += 1
+    if brackets:
+        output[used] = 93
+        used += 1
+    return output.to_bytes(used).decode_utf8().value_or("")
 
 ## RFC 5952. Compress the first longest run of at least two zero words.
 public function format_ipv6(address: UInt[128]) -> Text:
-    val raw = address.to_be_bytes()
-    if raw.starts_with(b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff"):
-        return "::ffff:" + format_ipv4(raw[12:].read_be::[UInt[32]]().value_or(0))
-    var fields: List[Text] = []
-    var best: UInt[64] = 0
-    var width: UInt[64] = 1
-    var run: UInt[64] = 0
-    var i: UInt[64] = 0
-    while i < 8:
-        val n = raw[i * 2:i * 2 + 2].read_be::[UInt[16]]().value_or(0)
-        if n == 0:
-            fields.append("0")
-            run += 1
-            if run > width:
-                best = i + 1 - run
-                width = run
-        else:
-            fields.append(hex_word(n))
-            run = 0
-        i += 1
-    if width == 1:
-        return ":".join(fields)
-    return ":".join(fields[:best]) + "::" + ":".join(fields[best + width:])
+    return render(address, false)
+
+## Canonical IPv6 host including square brackets, without a port.
+public function format_ipv6_host(address: UInt[128]) -> Text:
+    return render(address, true)

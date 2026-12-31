@@ -3711,6 +3711,7 @@ class Generator {
             if (!type.is_list()) return K::None;
             break;
         case Op::DecodeRange:return K::Text;
+        case Op::ArrayToBytes: case Op::WriteBE: case Op::WriteLE:return K::Bytes;
         case Op::TrySlice: case Op::Slice:
             if (source->is_blob()) return source->is_text()?K::Text:K::Bytes;
             return K::Materialize;
@@ -3752,6 +3753,9 @@ class Generator {
                 bool text=kind==K::Text;
                 label=op==Op::Add?(text?"Text concat":"Bytes concat"):
                     op==Op::DecodeRange?"Text decode":
+                    op==Op::ArrayToBytes?"Bytes from array":
+                    op==Op::WriteBE?"Bytes big endian":
+                    op==Op::WriteLE?"Bytes little endian":
                     op==Op::Slice || op==Op::TrySlice?(text?"Text slice":"Bytes slice"):
                     (text?"Text join":"Bytes join");
             }
@@ -4315,9 +4319,13 @@ class Generator {
                 }
                 else if (inst.op==Op::ArrayToBytes) {
                     const auto& array=types.at(inst.operands[0]);
+                    auto* extent=b_.getInt64(array.extent);
+                    auto* count=args.size()==2?args[1]:extent;
+                    if (args.size()==2)
+                        guard(b_.CreateICmpULE(count,extent),error_site,location,SYNTREL_INDEX,f.result);
                     auto* data=array.indirect_array()?list_address(args[0],b_.getInt64(0)):element_slot(array,args[0]);
                     value=checked_blob(runtime("syntrel_blob_from_bytes",ptr(),{ptr(),ptr(),i64(),i32()},
-                        {blob_context_,data,b_.getInt64(array.extent),b_.getInt32(0)}),error_site,location,f.result);
+                        {blob_context_,data,count,b_.getInt32(0)}),error_site,location,f.result);
                 }
                 else if (inst.op==Op::ArrayLength)
                     value=b_.getInt64(types.at(inst.operands[0]).extent);

@@ -52,7 +52,7 @@ function authority(borrow raw: Bytes) -> Option[(Text, UInt[16], Bool)]:
         val close = raw.find(b"]", 1)?
         val inner = borrow raw[1:close]
         val address = ip.parse_ipv6_range(inner)?
-        host = "[" + ip.format_ipv6(address) + "]"
+        host = ip.format_ipv6_host(address)
         end = close + 1
     else:
         end = raw.skip_any(HOST, 0)

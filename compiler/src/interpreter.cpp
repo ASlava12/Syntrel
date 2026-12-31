@@ -855,18 +855,23 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 unsigned count=(value.type.bits+7)/8;
                 if (count>budget.blob_bytes) budget.deny_blob(count,inst.span);
                 budget.ensure({0,count},budget.used,inst.span);
+                if (costs) budget.record(inst.span,inst.op==Op::WriteBE?"Bytes big endian":"Bytes little endian","output",count);
                 auto bits=value.type.is_signed()?value.bits.sextOrTrunc(count*8):value.bits.zextOrTrunc(count*8);
                 std::string bytes(count,0);
                 for (unsigned i=0;i<count;++i)
                     bytes[inst.op==Op::WriteLE?i:count-1-i]=static_cast<char>(bits.extractBitsAsZExtValue(8,i*8));
                 bind(frame,inst.result.id,Value::blob(Type::bytes(),std::move(bytes)),budget,inst.span);
             } else if (inst.op==Op::ArrayToBytes) {
-                auto count=args[0]->items().size();
+                const auto& items=args[0]->items();
+                const auto count=args.size()==2?args[1]->bits.getZExtValue():items.size();
+                if (count>items.size())
+                    throw Diagnostic("E_INDEX","sequence index is out of bounds",inst.span);
                 if (count>budget.blob_bytes) budget.deny_blob(count,inst.span);
                 budget.ensure({0,std::max<std::size_t>(1,count)},budget.used,inst.span);
                 std::string bytes;
                 bytes.reserve(count);
-                for (const auto& item:args[0]->items()) bytes.push_back(static_cast<char>(item.bits.getZExtValue()));
+                if (costs) budget.record(inst.span,"Bytes from array","output",count);
+                for (std::size_t i=0;i<count;++i) bytes.push_back(static_cast<char>(items[i].bits.getZExtValue()));
                 bind(frame,inst.result.id,Value::blob(Type::bytes(),std::move(bytes)),budget,inst.span);
             } else if (inst.op==Op::BytesToArray) {
                 const auto& data=args[0]->data;

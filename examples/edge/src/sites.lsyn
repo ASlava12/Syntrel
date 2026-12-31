@@ -117,7 +117,7 @@ public function stage(manifest: Text, grant: Header, table: RouteTable, inout dr
             return Err(LoadError(ExitStatus(3), f"{manifest}: invalid IPv6 host"))
         val inner = borrow raw[1:raw.byte_length() - 1]
         val address = ip.parse_ipv6_range(inner).ok_or(LoadError(ExitStatus(3), f"{manifest}: invalid IPv6 host"))?
-        host = "[" + ip.format_ipv6(address) + "]"
+        host = ip.format_ipv6_host(address)
     if case Some(proof) = grant.proof:
         if not valid_answer(proof.token, proof.answer):
             return Err(LoadError(ExitStatus(7), f"{manifest}: invalid proof for {grant.host}"))

@@ -108,7 +108,7 @@ public function percent_decode(borrow raw: Bytes) -> Option[Bytes]:
             chunks.append(block.to_bytes())
             used = 0
     if used > 0:
-        chunks.append(block.to_bytes()[:used])
+        chunks.append(block.to_bytes(used))
     return Some(b"".join(chunks))
 
 ## Encode one component, retaining only unreserved bytes.
@@ -122,7 +122,7 @@ public function percent_encode(borrow raw: Bytes) -> Bytes:
     while i < raw.byte_length():
         val c = raw[i]
         if used > 253:
-            chunks.append(block.to_bytes()[:used])
+            chunks.append(block.to_bytes(used))
             used = 0
         if (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 45 or c == 46 or c == 95 or c == 126:
             block[used] = c
@@ -133,7 +133,7 @@ public function percent_encode(borrow raw: Bytes) -> Bytes:
             block[used + 2] = HEX[c % 16]
             used += 3
         i += 1
-    chunks.append(block.to_bytes()[:used])
+    chunks.append(block.to_bytes(used))
     return b"".join(chunks)
 
 # RFC 3986 generic syntax. Keep delimiters out of component values.

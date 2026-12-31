@@ -3041,7 +3041,11 @@ class Induction:Ring {
                 need(a.kind==Kind::Array);
                 if (op==Op::BytesToArray)
                     need(same_position(a.value,constant(Int(width,inst.result.type.extent)),phase,guard));
-                put(a);
+                if (op==Op::ArrayToBytes && inst.operands.size()==2) {
+                    auto count=integer(get(state,inst.operands[1]));
+                    need(nonnegative(count,phase,guard) && nonnegative(sub(a.value,count),phase,guard));
+                    put(slice({{a.version,a.value,number(0),number(1)},count,number(1)},true,phase==Phase::Entry));
+                } else put(a);
             } else if (op==Op::Add && inst.result.type.kind==TypeKind::Bytes) {
                 put(concatenate(a,get(state,inst.operands[1]),phase,guard));
             } else if (op==Op::ArrayLength || op==Op::ByteLength) {

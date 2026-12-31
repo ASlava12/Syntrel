@@ -575,6 +575,15 @@ function snapshot(borrow data: Bytes) -> Bytes:
     a[0] = 7
     return before
 """
+    prefix_array = """function prefix(a: Array[UInt[8], 6], count: UInt[64]) -> Bytes:
+    requires count <= 6
+    ensures result == a.to_bytes()[:count]
+    return a.to_bytes(count)
+"""
+    check(prefix_array, "prefix", "PROVED")
+    check(prefix_array.replace("count <= 6", "count <= 7").replace(
+        "result == a.to_bytes()[:count]", "result.byte_length() == count"),
+        "prefix", "E_COUNTEREXAMPLE", "E_INDEX")
     for name in ("exact", "test", "snapshot"):
         check(arrays, name, "PROVED")
     check(arrays, "swapped", "E_COUNTEREXAMPLE", "E_POSTCONDITION")

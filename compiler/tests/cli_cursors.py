@@ -291,6 +291,9 @@ function main():
     match raw.to_array(256):
         case Some(items):
             assert items.to_bytes() == raw
+            assert items.to_bytes(0) == b""
+            assert items.to_bytes(256) == raw
+            assert items.to_bytes(129) == raw[:129]
             for i in range(256):
                 assert (items[i] as Int) == i
         case None:
@@ -304,8 +307,23 @@ function main():
     ignore items.to_bytes()
 """, b"E_NAME")
     reject("""function bad(items: Array[UInt[8], 2]):
-    ignore items.to_bytes(1)
+    ignore items.to_bytes(1, 2)
 """, b"E_ARGUMENT")
+    reject("""function bad(items: Array[UInt[8], 2], n: Int):
+    ignore items.to_bytes(n)
+""", b"E_TYPE")
+    for count in (3, 18446744073709551615):
+        source.write_text(f"""val data = array.fill(0 as UInt[8], 2)
+ignore data.to_bytes({count})
+""")
+        execute(source, b"", b"E_INDEX")
+    source.write_text("""var block = array.fill(65 as UInt[8], 5000)
+val prefix = block.to_bytes(3)
+block[0] = 90
+assert prefix == b"AAA"
+assert block.to_bytes(1) == b"Z"
+""")
+    execute(source, b"", flags=("--blob-live-bytes", "12"))
     reject("""function bad(data: Bytes, n: Int):
     ignore data.to_array(n)
 """, b"E_TYPE")

@@ -6973,9 +6973,16 @@ private:
             return {ExprKind::SharedGet,std::move(type),{std::move(receiver)}, {},{}, {},input.span};
         }
         if (!method && receiver.type.is_array() && receiver.type.sequence_element()==Type::natural(8) && input.name=="to_bytes") {
-            if (input.args.size()!=1 || !input.specialization.empty() || !input.owner_specialization.empty())
-                fail("E_ARGUMENT","Array.to_bytes takes no arguments or type parameters",input.span);
-            return {ExprKind::ArrayToBytes,Type::bytes(),{std::move(receiver)},{},{},{},input.span};
+            if (input.args.size()>2 || !input.labels.empty() || !input.specialization.empty() || !input.owner_specialization.empty() ||
+                (input.args.size()==2 && input.args[1].argument_mode!=ParameterMode::Value))
+                fail("E_ARGUMENT","Array.to_bytes takes an optional positional UInt[64] length",input.span);
+            Expression out{ExprKind::ArrayToBytes,Type::bytes(),{std::move(receiver)},{},{},{},input.span};
+            if (input.args.size()==2) {
+                auto length=Type::natural(64);
+                out.args.push_back(expr(input.args[1],nesting+1,&length));
+                expect(out.args.back().type,length,out.args.back().span);
+            }
+            return out;
         }
         if (!method && (receiver.type.is_list() || receiver.type==Type::bytes()) && input.name=="to_array") {
             const bool bytes=receiver.type==Type::bytes();

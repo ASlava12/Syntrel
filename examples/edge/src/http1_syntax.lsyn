@@ -29,7 +29,7 @@ function site(borrow endpoint: Bytes[:], borrow target_host: Option[Text]) -> Op
         val address = ip.parse_ipv6_range(inner)?
         if target_host.is_some():
             return target_host
-        return Some("[" + ip.format_ipv6(address) + "]")
+        return Some(ip.format_ipv6_host(address))
     val host = borrow endpoint[:host_end]
     if host.skip_any(HOST) != host_end:
         return None

@@ -1153,7 +1153,8 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(inst.result.type,Type::bytes(),s);
         break;
     case Op::ArrayToBytes:
-        arity(1);
+        if (args.size()==2) expect(args[1],Type::natural(64),s);
+        else arity(1);
         if (!args[0].is_array()) fail("to_bytes requires Array input",s);
         expect(args[0].sequence_element(),Type::natural(8),s);
         expect(inst.result.type,Type::bytes(),s);

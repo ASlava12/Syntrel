@@ -181,7 +181,7 @@ public function base64_encode(borrow data: Bytes) -> Bytes:
                     block[j + 2] = BASE64[((b & 15) << 2) | (c >> 6)]
                     block[j + 3] = BASE64[c & 63]
             j += 4
-        chunks.append(block.to_bytes()[:j])
+        chunks.append(block.to_bytes(j))
     return b"".join(chunks)
 
 function base64_digit(c: UInt[8]) -> Option[UInt[8]]:
@@ -227,7 +227,7 @@ public function base64_decode(borrow data: Bytes) -> Option[Bytes]:
                     block[j] = ((c & 3) << 6) | d
                     j += 1
             i += 4
-        chunks.append(block.to_bytes()[:j])
+        chunks.append(block.to_bytes(j))
     return Some(b"".join(chunks))
 
 ## Incremental UTF-8 validation without retaining the input. A valid prefix

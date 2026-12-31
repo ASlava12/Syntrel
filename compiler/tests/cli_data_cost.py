@@ -1716,6 +1716,15 @@ with tempfile.TemporaryDirectory() as work:
                                       if not line.startswith("   |")], built
         return interpreted, native, built
 
+    source.write_text("""val block = array.fill(65 as UInt[8], 41)
+assert block.to_bytes(3) == b"AAA"
+val n: UInt[16] = 257
+assert n.to_be_bytes() == n.to_le_bytes()
+""")
+    for report in profiles():
+        for label, count in (("from array", 3), ("big endian", 2), ("little endian", 2)):
+            assert f"Bytes {label} (output) | {count} bytes | calls 1" in report, report
+
     for program, line in [(parameters, 7), (indirect, 8), (forwarded, 13), (indirect_relay, 14)]:
         source.write_text(program)
         for report in profiles():

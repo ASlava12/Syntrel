@@ -3828,6 +3828,21 @@ syntrel start pack.lsyn
 фиксирует содержимое массива на момент вызова. Если позже изменить
 массив, полученные байты сохранятся.
 
+Если нужен только [заполненный префикс](../implementation.md#префикс-байтового-массива-и-форматирование-ipv6-adr-1291),
+передайте число записанных байтов. Так не придётся копировать хвост.
+
+```lsyn
+var block = array.fill(0 as UInt[8], 256)
+block[0] = 79
+block[1] = 75
+val saved = block.to_bytes(2)
+block[0] = 0
+assert saved == b"OK"
+assert block.to_bytes(0) == b""
+```
+
+Длина больше размера массива вызывает `E_INDEX`.
+
 Замените `array.fill(0)` на `array.fill(255)` и повторите проверку.
 Для пустого входа `b""` цикл ничего не копирует. Весь результат
 заполнен байтом 255, и `prove` покажет нарушение третьего постусловия.
@@ -6746,6 +6761,8 @@ val endpoint = b"[::ffff:192.0.2.1]:443"
 if case Some(close) = endpoint.find(b"]", 1):
     val host = borrow endpoint[1:close]
     assert ip.parse_ipv6_range(host) == ip.parse_ipv6(b"::ffff:c000:201")
+    if case Some(address) = ip.parse_ipv6_range(host):
+        assert ip.format_ipv6_host(address) == "[::ffff:192.0.2.1]"
     val tail = borrow host[7:]
     assert ip.parse_ipv4_range(tail) == Some(3221225985 as UInt[32])
 ```
