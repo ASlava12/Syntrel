@@ -14,7 +14,6 @@ IndexOrigins index_origins(const Function& fn) {
     for (const auto& block:fn.blocks)
         for (const auto& param:block.parameters)
             if (param.type.is_integer()) inputs.insert(param.id);
-    if (inputs.empty()) return {};
 
     IndexOrigins definitions,origins;
     for (std::size_t i=0;i<fn.visible_parameter_count();++i)
@@ -23,6 +22,7 @@ IndexOrigins index_origins(const Function& fn) {
         for (const auto& inst:block.instructions)
             if (index_calculation(inst)) definitions.emplace(inst.result.id,IndexOrigin{&inst,0});
 
+    if (inputs.empty()) return definitions;
     std::unordered_map<Reg,std::vector<Reg>> users;
     std::deque<Reg> pending;
     auto merge=[&](Reg target,IndexOrigin incoming) {
@@ -39,7 +39,7 @@ IndexOrigins index_origins(const Function& fn) {
             if (!params[i].type.is_integer()) continue;
             auto source=edge.arguments[i];
             if (inputs.contains(source)) users[source].push_back(params[i].id);
-            else merge(params[i].id,joined_index(definitions,source));
+            else merge(params[i].id,index_source(definitions,source));
         }
     }
     // A loop may carry its initial definition unchanged. Each input can
@@ -51,7 +51,8 @@ IndexOrigins index_origins(const Function& fn) {
         if (auto it=users.find(source);it!=users.end())
             for (auto target:it->second) merge(target,origin);
     }
-    return origins;
+    definitions.merge(origins);
+    return definitions;
 }
 
 WorkOperation work_operation(Op op) {

@@ -254,8 +254,12 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
     std::vector<RelatedSpan> related;
     if (status==SYNTREL_INDEX && detail) {
         auto caller=detail::ProcessFailure::index_origin();
-        if (caller && caller<=entry.sites.size())
-            related.push_back({lang::detail::ProcessFailure::index_label(),entry.sites[caller-1].span});
+        if (caller && caller<=entry.sites.size()) {
+            const auto& site=entry.sites[caller-1];
+            related.push_back({lang::detail::ProcessFailure::index_label(),site.span});
+            if (site.diagnostic==index_calculation_tag)
+                related.insert(related.end(),site.list_notes.begin(),site.list_notes.end());
+        }
     }
     if (status==SYNTREL_LIST_WORK && detail) {
         auto mode=detail::ProcessFailure::work_mode();

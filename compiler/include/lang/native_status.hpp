@@ -30,6 +30,7 @@ inline std::string assertion_description(std::string_view message) {
 }
 // A site tag, not a new ABI status. Old objects without metadata keep
 // the generic bounds message. Only a failing bounds check uses this hint.
+inline constexpr std::string_view index_calculation_tag="index-calculation-v1\n";
 inline constexpr std::string_view list_owner_tag="list-owner-v1\n";
 inline constexpr std::string_view list_uses_tag="list-uses-v1\n";
 // One source operation may detach for either reason on successive calls.

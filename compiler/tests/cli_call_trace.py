@@ -188,6 +188,28 @@ with tempfile.TemporaryDirectory() as work:
         "val apply: (Int, Int, List[List[Int]]) -> Int effects [] = read_cell\nassert apply(1, 1, rows)")
     check_bounds(indirect_index, ["2:19", "5:12", "9:8"], "(index 1, length 1)", ["--trace"], "9:14")
 
+    caller = example.with_name("index_caller.lsyn").read_text().replace("next_cell(0, true)", "next_cell(0, false)")
+    for flags in ([], ["--trace"], ["--data-cost"], ["--trace", "--steps", "10000"]):
+        check_bounds(caller, ["2:17", "5:12", "12:12", "14:8"], "(index 1, length 1)", flags, "12:42", "8:17")
+    # Equal computed values, distinct definitions and an indirect call.
+    two_inputs = """function at(rows: List[List[Int]], r: Int, c: Int) -> Int:
+    return rows[r][c]
+
+function lookup(n: Int) -> Int:
+    val row = n + 1
+    val column = n + 1
+    val apply: (List[List[Int]], Int, Int) -> Int effects [] = at
+    return apply([[1, 2], [3]], row, column)
+
+ignore lookup(0)
+"""
+    check_bounds(two_inputs, ["2:19"], "(index 1, length 1)", origin="8:38", computed="6:20")
+    ambiguous = caller.replace("val pos", "var pos").replace("row = [1, 2]", "pos = c + 2")
+    check_bounds(ambiguous, ["2:17"], "(index 1, length 1)", origin="12:42")
+    local = caller.replace(
+        "    if long_row:\n        row = [1, 2]\n", "")
+    check_bounds(local, ["2:17"], "(index 1, length 1)", origin="10:42", computed="8:17")
+
     branch = example.with_name("index_branch.lsyn").read_text().replace("lookup(0, true)", "lookup(0, false)")
     for flags in ([], ["--trace"], ["--data-cost"], ["--trace", "--steps", "10000"]):
         check_bounds(branch, ["6:15", "8:8"], "(index 1, length 1)", flags, "", "2:17")

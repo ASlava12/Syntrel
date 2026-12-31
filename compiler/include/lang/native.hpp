@@ -29,7 +29,7 @@ struct NativeSite {
     // Arithmetic failure sites carry the operand's fixed-width type.
     std::optional<Type> arithmetic;
     std::string diagnostic{};
-    // Source hints for profiled updates and finite list work limits.
+    // Source hints for list updates and computed index arguments.
     std::vector<RelatedSpan> list_notes{};
     std::size_t nonlocal_count{};
     std::span<const RelatedSpan> list_hints(bool nonlocal) const {

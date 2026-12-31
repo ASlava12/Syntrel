@@ -597,6 +597,15 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
     return result;
 }
 
+// Keep the calculation with its argument so ordinary call unwinding
+// selects both positions, including in a relocated cached body.
+void argument_hint(NativeSite& site,const detail::IndexOrigins& origins,const Instruction& call,std::size_t i) {
+    if (auto* span=detail::argument_calculation(origins,call,i)) {
+        site.diagnostic=index_calculation_tag;
+        site.list_notes.push_back({"index computed here",*span});
+    }
+}
+
 // Replay the site order of Generator::function with today's spans and
 // messages. Only extra callee locations depend on the lowering decisions.
 void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObject& unit,
@@ -617,10 +626,13 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
             const auto& inst=block.instructions[pc];
             sites.push_back(instruction_site(code,fn,n,pc,profile,explain_work,owners,[&](Reg r){return text.contains(r);}));
             if (auto input=detail::index_operand(inst))
-                if (auto* calc=detail::joined_index(origins,*input).calculation)
+                if (auto* calc=detail::index_source(origins,*input).calculation;calc && calc->result.id!=*input)
                     sites.push_back({calc->span,fn.name,{},{}});
             if (failures || (profile && inst.multiple_lists))
-                for (const auto& span:inst.argument_sites) sites.push_back({span,fn.name,{},{}});
+                for (std::size_t i=0;i<inst.argument_sites.size();++i) {
+                    sites.push_back({inst.argument_sites[i],fn.name,{},{}});
+                    argument_hint(sites.back(),origins,inst,i);
+                }
             if (inst.result.type.is_text()) text.insert(inst.result.id);
             if (extra!=unit.callee_sites.end() && *extra==sites.size()-start) {
                 const auto& target=*code.definitions.at(inst.callee);
@@ -1153,7 +1165,7 @@ class Generator {
             auto offset=call_argument_offset(call->op);
             for (std::size_t i=1;i+offset<=call->operands.size();++i) {
                 auto param=detail::forwarded_parameter(*outer,*call,i);
-                if (!param) param=detail::joined_index(index_origins_,call->operands[offset+i-1]).parameter;
+                if (!param) param=detail::index_source(index_origins_,call->operands[offset+i-1]).parameter;
                 if (param) next=b_.CreateSelect(b_.CreateICmpEQ(arg,b_.getInt32(i)),b_.getInt32(param),next);
             }
         }
@@ -3874,20 +3886,21 @@ class Generator {
                 index_parameter_=index_calculation_=0;
                 if (failure_details_) {
                     if (auto input=detail::index_operand(inst)) {
-                        index_parameter_=detail::index_parameter(f,*input);
-                        if (!index_parameter_) {
-                            auto joined=detail::joined_index(index_origins_,*input);
-                            index_parameter_=joined.parameter;
-                            // Block order need not match dominance order. Emit
-                            // the position locally and repeat it in replay_sites.
-                            index_calculation_=joined.calculation?site(joined.calculation->span,f.name):
-                                                calculations.lookup(*input);
-                        }
+                        auto source=detail::index_source(index_origins_,*input);
+                        index_parameter_=source.parameter;
+                        // Block order need not match dominance order. Emit
+                        // cross-block positions locally as in replay_sites.
+                        if (auto* calc=source.calculation)
+                            index_calculation_=calc->result.id==*input?calculations.lookup(*input):
+                                                site(calc->span,f.name);
                     }
                     if (detail::index_calculation(inst)) calculations[inst.result.id]=location;
                 }
                 if ((failure_details_ || (profile_costs_ && inst.multiple_lists)) && !inst.argument_sites.empty()) {
-                    for (const auto& span:inst.argument_sites) site(span,f.name);
+                    for (std::size_t i=0;i<inst.argument_sites.size();++i) {
+                        site(inst.argument_sites[i],f.name);
+                        argument_hint(entry_.sites.back(),index_origins_,inst,i);
+                    }
                     if (compact_sites()) argument_counts_[location]=inst.argument_sites.size();
                 }
                 if (release_it!=block.releases.end() && release_it->first==pos) {
@@ -4947,8 +4960,9 @@ class Generator {
                 notes=std::string(list_origin_tag)+std::to_string(notes.size())+"\n"+notes;
             }
             if (!site.list_hints(false).empty()) {
-                notes+=site.diagnostic==list_owner_tag || site.diagnostic.starts_with(list_parameter_tag)?
-                       list_owner_tag:list_uses_tag;
+                if (site.diagnostic==index_calculation_tag) notes+=index_calculation_tag;
+                else notes+=site.diagnostic==list_owner_tag || site.diagnostic.starts_with(list_parameter_tag)?
+                            list_owner_tag:list_uses_tag;
                 append_notes(false);
             }
             if (site.diagnostic.starts_with(list_parameter_tag)) notes.insert(0,site.diagnostic);

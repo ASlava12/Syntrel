@@ -40,7 +40,13 @@ int critical(const syntrel_process_metadata& info,int32_t status,uint32_t site) 
     else if (detail && text.location!=lang::NativeLocation::None) location(*detail);
     if (status==SYNTREL_INDEX && detail) {
         auto caller=lang::detail::ProcessFailure::index_origin();
-        if (caller && caller<=info.site_count) location(info.sites[caller-1],lang::detail::ProcessFailure::index_label());
+        if (caller && caller<=info.site_count) {
+            const auto& origin=info.sites[caller-1];
+            location(origin,lang::detail::ProcessFailure::index_label());
+            auto notes=view(origin.diagnostic);
+            if (notes.starts_with(lang::index_calculation_tag))
+                std::cerr<<notes.substr(lang::index_calculation_tag.size());
+        }
     }
     if (status==SYNTREL_LIST_WORK && detail) {
         auto raw=view(detail->diagnostic);

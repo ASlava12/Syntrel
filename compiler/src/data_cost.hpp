@@ -32,11 +32,6 @@ inline std::optional<Reg> index_operand(const Instruction& inst) {
 
 // Follow only an exact register identity. An arithmetic result is a
 // separate origin, even when it happens to equal a function argument.
-inline std::size_t index_parameter(const Function& fn,Reg index) {
-    for (std::size_t j=0;j<fn.visible_parameter_count();++j)
-        if (fn.parameters[j].id==index) return j+1;
-    return 0;
-}
 inline bool index_calculation(const Instruction& inst) {
     switch (inst.op) {
     case Op::Add: case Op::Sub: case Op::Mul: case Op::Neg:
@@ -47,7 +42,7 @@ inline bool index_calculation(const Instruction& inst) {
     }
 }
 
-// Only block inputs whose incoming values have one common definition.
+// Direct definitions and block inputs with one unambiguous definition.
 struct IndexOrigin {
     const Instruction* calculation{};
     std::size_t parameter{};
@@ -55,9 +50,20 @@ struct IndexOrigin {
 };
 using IndexOrigins=std::unordered_map<Reg,IndexOrigin>;
 IndexOrigins index_origins(const Function& fn);
-inline IndexOrigin joined_index(const IndexOrigins& origins,Reg input) {
+inline IndexOrigin index_source(const IndexOrigins& origins,Reg input) {
     auto it=origins.find(input);
     return it==origins.end()?IndexOrigin{}:it->second;
+}
+
+// Only add a second position for an argument computed separately.
+// A calculation written directly in the call already has a source hint.
+inline const Span* argument_calculation(const IndexOrigins& origins,const Instruction& call,std::size_t i) {
+    auto operand=call_argument_offset(call.op)+i;
+    if (i>=call.argument_sites.size() || operand>=call.operands.size()) return nullptr;
+    auto* calc=index_source(origins,call.operands[operand]).calculation;
+    if (!calc) return nullptr;
+    const auto& at=call.argument_sites[i];
+    return calc->span.file==at.file && calc->span.begin==at.begin?nullptr:&calc->span;
 }
 
 // Keyed by the update's unique result register across the function.

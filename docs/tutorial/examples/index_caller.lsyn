@@ -1,0 +1,14 @@
+function at(items: List[Int], pos: Int) -> Int:
+    return items[pos]
+
+function read_cell(column: Int, row: List[Int]) -> Int:
+    return at(row, column)
+
+function next_cell(c: Int, long_row: Bool) -> Int:
+    val pos = c + 1
+    var row = [1]
+    if long_row:
+        row = [1, 2]
+    return read_cell(row = row, column = pos)
+
+assert next_cell(0, true) == 2

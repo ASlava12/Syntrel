@@ -1018,10 +1018,13 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("index_argument.lsyn", None, ("2:19", "8:8"), "index passed here", "column = 1", "8:36"),
         ("index_calculation.lsyn", None, ("4:19", "7:8"), "index computed here", "    val pos", "2:17"),
         ("index_branch.lsyn", None, ("7:15", "9:8"), "index computed here", "    val pos", "2:17"),
+        ("index_caller.lsyn", None, ("2:17", "13:42"), "index computed here", "    val pos", "8:17"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "index_argument.lsyn":
             branch = branch.replace("column = 0", "column = 1")
+        if example == "index_caller.lsyn":
+            branch = branch.replace("next_cell(0, true)", "next_cell(0, false)").replace("    var row", "\n    var row")
         if example == "index_branch.lsyn":
             branch = branch.replace("lookup(0, true)", "lookup(0, false)").replace("    return", "\n    return")
         if example == "index_calculation.lsyn":
@@ -1045,6 +1048,9 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                             base = branch if example == "data_cost_forward.lsyn" else branch.replace("\n\n", "\n", 1)
                             if example == "index_argument.lsyn":
                                 source.write_text(branch.replace(moved, "\n" + " " * 26 + moved))
+                            elif example == "index_caller.lsyn":
+                                # Only the producer moves, not the argument or the failing access.
+                                source.write_text(branch.replace("\n\n    var row", "\n    var row").replace(moved, "\n" + moved))
                             elif example == "data_cost_arguments.lsyn":
                                 # Only the argument moves. The enclosing call stays on line 10.
                                 source.write_text(branch.replace(moved, "\n     " + moved, 1))

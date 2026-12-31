@@ -1899,31 +1899,27 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
             const auto& leaf=stack.back();
             const auto& inst=leaf.function->blocks[leaf.block].instructions.at(leaf.pc-1);
             auto input=detail::index_operand(inst);
-            auto arg=input?detail::index_parameter(*leaf.function,*input):0;
-            if (input && !arg && inst.span==primary) {
-                auto joined=detail::joined_index(detail::index_origins(*leaf.function),*input);
-                arg=joined.parameter;
-                const auto* calculation=joined.calculation;
-                const auto& instructions=leaf.function->blocks[leaf.block].instructions;
-                for (auto i=leaf.pc-1;i>0;--i) {
-                    const auto& producer=instructions[i-1];
-                    if (producer.result.id!=*input) continue;
-                    if (detail::index_calculation(producer)) calculation=&producer;
-                    break;
-                }
-                if (calculation) related.push_back({"index computed here",calculation->span});
-            }
+            auto source=input?detail::index_source(detail::index_origins(*leaf.function),*input):detail::IndexOrigin{};
+            auto arg=source.parameter;
+            const Span* calculation=source.calculation?&source.calculation->span:nullptr;
             const Span* origin=nullptr;
             for (auto it=std::next(stack.rbegin());arg && it!=stack.rend() && it->pc;++it) {
                 const auto& call=it->function->blocks[it->block].instructions.at(it->pc-1);
                 if (!is_call(call.op) || library_site(call.span)) break;
                 origin=arg<=call.argument_sites.size()?&call.argument_site(arg,true):nullptr;
                 auto operand=call_argument_offset(call.op)+arg-1;
-                arg=detail::forwarded_parameter(*it->function,call,arg);
-                if (!arg && operand<call.operands.size())
-                    arg=detail::joined_index(detail::index_origins(*it->function),call.operands[operand]).parameter;
+                auto next=detail::forwarded_parameter(*it->function,call,arg);
+                if (!next && operand<call.operands.size()) {
+                    auto origins=detail::index_origins(*it->function);
+                    next=detail::index_source(origins,call.operands[operand]).parameter;
+                    calculation=detail::argument_calculation(origins,call,arg-1);
+                }
+                arg=next;
             }
-            if (origin && inst.span==primary) related.push_back({"index passed here",*origin});
+            if (inst.span==primary) {
+                if (origin) related.push_back({"index passed here",*origin});
+                if (calculation) related.push_back({"index computed here",*calculation});
+            }
         }
         if (failure.code=="E_LIMIT" && !stack.empty() && stack.back().pc) {
             const auto& frame=stack.back();
