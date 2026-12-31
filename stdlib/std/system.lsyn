@@ -7,6 +7,16 @@ function exchange(data: Bytes, operation: UInt[64], token: UInt[64]) -> (UInt[64
     effects [io]
     return tcp_exchange(data, operation, token)
 
+## Create or open a persistent lock file. Run the callback only after a
+## nonblocking exclusive lock succeeds and release it on scope exit.
+public function with_file_lock[T](path: Text, callback: () -> T effects [io]) -> Result[T, Error]:
+    val (status, token, _) = exchange(path.encode_utf8(), 47, 0)
+    if status != 0:
+        return Err(Error.Unavailable)
+    defer:
+        ignore exchange(b"", 48, token)
+    return Ok(callback())
+
 ## Create one directory with owner-only access. False means it already
 ## exists. Existing permissions are not changed. The parent must exist.
 public function create_private_directory(path: Text) -> Result[Bool, Error]:

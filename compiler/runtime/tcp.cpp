@@ -31,6 +31,7 @@
 #include <fcntl.h>
 #include <dirent.h>
 #include <termios.h>
+#include <sys/file.h>
 #include <time.h>
 #ifdef __APPLE__
 #include <libproc.h>
@@ -557,7 +558,47 @@ Socket accept_client(int fd,bool async) {
 }
 #endif
 }
+// Separate from data-file commit locks. Keep the same sidecar inode
+// across replacements, and never unlink it on unlock.
+struct ExclusiveLock {
+#ifdef _WIN32
+    files::win::Handle file;
+    bool acquire(std::string_view path) {
+        auto name=files::win::local_path(path);
+        files::win::PrivateFile security;
+        if (name.empty() || !security.prepare()) return false;
+        file.value=CreateFileW(name.c_str(),GENERIC_READ|GENERIC_WRITE,FILE_SHARE_READ|FILE_SHARE_WRITE,
+            &security.attributes,OPEN_ALWAYS,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (file.value==INVALID_HANDLE_VALUE || !GetFileInformationByHandle(file.value,&info) ||
+            info.nNumberOfLinks!=1 || (info.dwFileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)))
+            return false;
+        OVERLAPPED range{};
+        return LockFileEx(file.value,LOCKFILE_EXCLUSIVE_LOCK|LOCKFILE_FAIL_IMMEDIATELY,0,
+                          MAXDWORD,MAXDWORD,&range)!=0;
+    }
+#else
+    int fd=-1;
+    ~ExclusiveLock() {
+        if (fd>=0) {
+            if (held) ::flock(fd,LOCK_UN);
+            ::close(fd);
+        }
+    }
+    bool held=false;
+    bool acquire(std::string_view path) {
+        if (path.empty() || path.find('\0')!=path.npos) return false;
+        fd=::open(std::string(path).c_str(),O_RDWR|O_CREAT|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK,0600);
+        struct stat st{};
+        if (fd<0 || ::fstat(fd,&st) || !S_ISREG(st.st_mode) || st.st_nlink!=1) return false;
+        held=::flock(fd,LOCK_EX|LOCK_NB)==0;
+        return held;
+    }
+#endif
+};
 struct Registry {
+    std::map<uint64_t,std::unique_ptr<ExclusiveLock>> locks;
+    uint64_t next_lock=1;
     using Sockets=std::map<uint64_t,Socket>;
     Sockets sockets;
     // The usual read -> queue response -> wait path alternates between
@@ -1174,6 +1215,19 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
     if (op==44) return environment_value(bytes);
     if (op==45) return create_private_directory(bytes);
     if (op==46) return hidden_line();
+    if (op==47) {
+        if (!ctx) ctx=std::make_shared<Registry>();
+        if (ctx->locks.size()>=256 || !ctx->next_lock) return {2};
+        auto lock=std::make_unique<ExclusiveLock>();
+        if (!lock->acquire(bytes)) return {2};
+        auto id=ctx->next_lock++;
+        ctx->locks.emplace(id,std::move(lock));
+        return {0,id};
+    }
+    if (op==48) {
+        if (!ctx || !ctx->locks.erase(token)) return {2};
+        return {0};
+    }
     if (op==40) {
         auto now=std::chrono::system_clock::now().time_since_epoch();
         auto millis=std::chrono::duration_cast<std::chrono::milliseconds>(now).count();

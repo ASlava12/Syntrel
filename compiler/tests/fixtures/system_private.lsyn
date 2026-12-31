@@ -1,11 +1,21 @@
 from std import system
 
+function unexpected() -> Bool:
+    assert false
+    return false
+
+function held() -> Bool:
+    return system.with_file_lock("private/store.lock", unexpected).is_err()
+
 @entry
 function main() -> Result[ExitStatus]:
     if not system.stdin_is_terminal():
         assert system.read_hidden_line().is_err()
         assert system.create_private_directory("private")?
         assert not system.create_private_directory("private")?
+        assert system.with_file_lock("private/store.lock", held)?
+        assert system.with_file_lock("private/store.lock", held)?
+        assert system.with_file_lock("private", unexpected).is_err()
         assert system.create_private_directory("ordinary").is_err()
         assert system.create_private_directory("absent/child").is_err()
         return Ok(ExitStatus(0))
