@@ -1327,6 +1327,12 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::CharText:
         arity(1);expect(args[0],Type::character(),s);expect(inst.result.type,Type::text(),s);break;
+    case Op::SearchBound:
+        arity(3);for (const auto& t:args) expect(t,Type::natural(64),s);
+        expect(inst.result.type,Type::natural(64),s);break;
+    case Op::RelativeHit:
+        arity(2);expect(args[0],Type::option(Type::natural(64)),s);expect(args[1],Type::natural(64),s);
+        expect(inst.result.type,args[0],s);break;
     case Op::ClampOffset:
         arity(2);expect(args[0],Type::natural(64),s);expect(args[1],Type::natural(64),s);
         expect(inst.result.type,Type::natural(64),s);break;

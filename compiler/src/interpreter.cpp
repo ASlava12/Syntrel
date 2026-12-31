@@ -920,6 +920,18 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 bind(frame,inst.result.id,Value::array(inst.result.type,std::vector<Value>(count,*args[0])),budget,inst.span);
             } else if (inst.op==Op::ArrayLength) {
                 bind(frame,inst.result.id,Value::integer(Type::natural(64),llvm::APInt(64,args[0]->type.extent)),budget,inst.span);
+            } else if (inst.op==Op::SearchBound) {
+                auto base=args[0]->bits.getZExtValue(),length=args[1]->bits.getZExtValue(),offset=args[2]->bits.getZExtValue();
+                auto absolute=offset<=length && offset<=UINT64_MAX-base?base+offset:UINT64_MAX;
+                bind(frame,inst.result.id,Value::integer(inst.result.type,llvm::APInt(64,absolute)),budget,inst.span);
+            } else if (inst.op==Op::RelativeHit) {
+                auto hit=*args[0];
+                if (!hit.bits.isZero()) {
+                    auto& offset=hit.elements[0].bits;
+                    if (offset.ult(args[1]->bits)) hit=Value::variant(inst.result.type,0,{});
+                    else offset-=args[1]->bits;
+                }
+                bind(frame,inst.result.id,std::move(hit),budget,inst.span);
             } else if (inst.op==Op::ClampOffset) {
                 auto offset=std::min(args[0]->bits.getZExtValue(),args[1]->bits.getZExtValue());
                 bind(frame,inst.result.id,Value::integer(inst.result.type,llvm::APInt(64,offset)),budget,inst.span);

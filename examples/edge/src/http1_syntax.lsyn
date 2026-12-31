@@ -6,58 +6,69 @@ const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz012345
 
 const HOST = HEADER_NAME + b"._"
 
-public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Text]:
-    # std.fields guarantees printable ASCII and HTAB up to CR or EOF.
-    val start = raw.skip_any(b" \t", begin)
-    val stop = raw.find_any(b" \t/@#?\r", start).value_or(end)
-    if stop == start or raw.skip_any(b" \t", stop) != end:
+# Both Host and absolute-form use the same local authority profile.
+# Whitespace is allowed only around the header value.
+function site(borrow endpoint: Bytes[:], borrow target_host: Option[Text]) -> Option[Text]:
+    if endpoint.is_empty():
         return None
-    val literal = raw[start] == 91
+    val literal = endpoint[0] == 91
     val host_end = if literal:
-        raw.find(b"]", start, stop)? + 1
+        endpoint.find(b"]", 1)? + 1
     else:
-        raw.find(b":", start, stop).value_or(stop)
-    if host_end != stop:
-        # Accept one to five decimal digits, including leading zeroes.
-        if raw[host_end] != 58:
+        endpoint.find(b":").value_or(endpoint.byte_length())
+    if host_end == 0:
+        return None
+    if host_end != endpoint.byte_length():
+        if endpoint[host_end] != 58:
             return None
-        val port = borrow raw[host_end + 1:stop]
+        val port = borrow endpoint[host_end + 1:]
         if port.byte_length() > 5 or fields.decimal_digits(port)? > 65535:
             return None
     if literal:
-        val address = ip.parse_ipv6(raw[start + 1:host_end - 1])?
+        val inner = borrow endpoint[1:host_end - 1]
+        if inner.byte_length() > 45:
+            return None
+        val address = ip.parse_ipv6(inner.to_bytes())?
+        if target_host.is_some():
+            return target_host
         return Some("[" + ip.format_ipv6(address) + "]")
-    if raw.skip_any(HOST, start) != host_end:
+    val host = borrow endpoint[:host_end]
+    if host.skip_any(HOST) != host_end:
         return None
-    val host = borrow raw[start:host_end]
+    if target_host.is_some():
+        return target_host
     return Some(host.decode_utf8().ok()?.ascii_lower())
 
-# Absolute-form requests on this cleartext origin server never open an upstream connection.
-function absolute(borrow target: Bytes) -> Option[(Text, Text)]:
-    val ref = uri.parse_absolute(target)?
-    val scheme = ref.scheme?
-    if not scheme.eq_ignore_ascii_case(b"http", 0, scheme.byte_length()):
+public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[Text]:
+    return routing_host(raw, begin, end, None)
+
+# Absolute-form still requires a valid Host field, but routes by the target.
+public function routing_host(borrow raw: Bytes, begin: UInt[64], end: UInt[64], borrow target_host: Option[Text]) -> Option[Text]:
+    if begin >= end or end > raw.byte_length():
         return None
-    val site = ref.authority?
-    if site.userinfo.is_some() or site.host.is_empty():
+    val field = borrow raw[begin:end]
+    val start = field.skip_any(b" \t")
+    val stop = field.find_any(b" \t", start).value_or(field.byte_length())
+    if field.skip_any(b" \t", stop) != field.byte_length():
         return None
-    if case Some(port) = site.port:
-        if port.is_empty() or port.byte_length() > 5:
-            return None
-        ignore port.parse_int::[UInt[16]]().ok()?
-    val name = authority(site.host, 0, site.host.byte_length())?
-    val path = if ref.path.is_empty():
-        "/"
-    else:
-        ref.path.decode_utf8().ok()?
-    return Some((name, path))
+    val endpoint = borrow field[start:stop]
+    return site(endpoint, target_host)
 
 public function request_target(borrow raw: Bytes, begin: UInt[64], end: UInt[64], allow_absolute: Bool) -> Option[(Text, Option[Text])]:
     if begin >= end or end > raw.byte_length():
         return None
     if allow_absolute and raw[begin] != 47:
-        val (name, path) = absolute(raw[begin:end])?
-        return Some((path, Some(name)))
+        # This cleartext server accepts only http:// and never opens an upstream connection.
+        if end - begin < 7 or not raw.eq_ignore_ascii_case(b"http://", begin, begin + 7):
+            return None
+        val tail = borrow raw[begin + 7:end]
+        val (first, stop) = uri.authority_path_bounds(tail)?
+        val endpoint = borrow tail[:first]
+        val name = site(endpoint, None)?
+        if first == stop:
+            return Some(("/", Some(name)))
+        val resource = borrow tail[first:stop]
+        return Some((resource.decode_utf8().ok()?, Some(name)))
     val target = borrow raw[begin:end]
     val path = uri.origin_path(target)?
     return Some((path, None))

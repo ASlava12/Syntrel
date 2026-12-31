@@ -411,14 +411,68 @@ assert empty.skip_any(b"ab!") == 0
     # Exercise the generated parser with a query longer than the path.
     parser = syntax.with_name("http1_request.lsyn")
     (src.parent / parser.name).write_bytes(parser.read_bytes())
-    request = "GET /a%2Fb?x=" + "x" * 4096 + " HTTP/1.1\r\nHost: example.test:00080"
-    src.write_text(f"""from http1_request import parse_head
+    for prefix in ("", "http://example.test:00080"):
+        request = "GET " + prefix + "/a%2Fb?x=" + "x" * 4096 + " HTTP/1.1\r\nHost: example.test:00080"
+        src.write_text(f"""from http1_request import parse_head
 val request = b{json.dumps(request)}
 assert parse_head(request, 0, request.byte_length()) == Some(("GET", "example.test", "/a%2Fb", false))
 """)
-    options = ("--data-cost", "--blob-live-bytes", str(len(request) + 128))
-    run(cli, "build", *options, src, app)
-    for output in (run(cli, "start", *options, src), run(cli, "start-jit", *options, src), run(app)):
-        assert "Bytes slice" not in output and "Text decode (output) | 6 bytes" in output, output
-        if "measured Text/Bytes" in output:
-            assert "copied 21 bytes" in output, output
+        options = ("--data-cost", "--blob-live-bytes", str(len(request) + 128))
+        run(cli, "build", *options, src, app)
+        for output in (run(cli, "start", *options, src), run(cli, "start-jit", *options, src), run(app)):
+            assert "Bytes slice" not in output and "Text decode (output) | 6 bytes" in output, output
+            if "measured Text/Bytes" in output:
+                assert "copied 21 bytes" in output, output
+
+    # Compare bounded searches with an isolated buffer, including empty
+    # patterns, invalid start/stop pairs and overlapping reverse matches.
+    src.write_text(r"""function probe(borrow view: Bytes[:], borrow needle: Bytes) -> Option[UInt[64]]:
+    return view.find(needle)
+
+function compare(borrow view: Bytes[:], borrow raw: Bytes):
+    for needle in [b"", b"a", b"b", b"ab", b"aba", b"aba!", b"!a", b"\x00\xff", b"anything long"]:
+        assert probe(view, needle) == raw.find(needle)
+        assert view.rfind(needle) == raw.rfind(needle)
+        assert view.find_any(needle) == raw.find_any(needle)
+        for start in range(0, raw.byte_length() + 2):
+            assert view.find(needle, start) == raw.find(needle, start)
+            assert view.rfind(needle, start) == raw.rfind(needle, start)
+            assert view.find_any(needle, start) == raw.find_any(needle, start)
+            for stop in range(0, raw.byte_length() + 2):
+                assert view.find(needle, start, stop) == raw.find(needle, start, stop)
+                assert view.rfind(needle, start, stop) == raw.rfind(needle, start, stop)
+                assert view.find_any(needle, start, stop) == raw.find_any(needle, start, stop)
+
+val parent = borrow b"!xababa!?"[1:8]
+val child = borrow parent[1:6]
+compare(child, b"ababa")
+assert child.find(b"aba") == Some(0)
+assert child.rfind(b"aba") == Some(2)
+assert child.rfind(b"aba", 4) == Some(0)
+assert child.find_any(b"!?") == None
+assert child.find_any(b"x!") == None
+assert child.find(b"aba!") == None
+assert child.find(b"a", 18446744073709551615) == None
+assert child.find_any(b"ab", 0, 18446744073709551615) == None
+assert child.rfind(b"", 18446744073709551615) == None
+val empty = borrow child[3:3]
+compare(empty, b"")
+
+function step(inout n: UInt[64]) -> UInt[64]:
+    n += 1
+    return n
+
+var n: UInt[64] = 0
+assert child.find(b"b", step(inout n), step(inout n)) == Some(1)
+assert n == 2
+assert child.find(b"", 5, 5) == Some(5)
+assert child.find_any(b"ab", 4, 3) == None
+assert child.rfind(b"aba", 1, 5) == Some(2)
+val binary = borrow b"!\x00\xff!"[1:3]
+compare(binary, b"\x00\xff")
+""")
+    run(cli, "check", "--no-blob-copy", "probe", src)
+    for mode in ("start", "start-jit"):
+        run(cli, mode, src)
+    run(cli, "build", "-O2", src, app)
+    run(app)

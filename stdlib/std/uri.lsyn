@@ -39,16 +39,30 @@ public function valid_path(borrow raw: Bytes) -> Bool:
     val path = borrow raw[:]
     return raw.starts_with(b"/") and scan(path, PATH, 1) == Some(raw.byte_length())
 
-## Validate the entire HTTP origin-form. Return the relative end of the path.
-## If a query is present, this is the position of its first unescaped '?'.
-public function origin_path_end(borrow target: Bytes[:]) -> Option[UInt[64]]:
-    if target.is_empty() or target[0] != 47:
-        return None
-    val end = scan(target, PATH, 1)?
+# Both HTTP target forms require a valid query even when only routing by path.
+function checked_path_end(borrow target: Bytes[:]) -> Option[UInt[64]]:
+    # A query-only suffix begins with '?' and a fragment must be rejected
+    # even when the path is empty. Do not assume a leading slash here.
+    val end = scan(target, PATH, 0)?
     if end != target.byte_length():
         if target[end] != 63 or scan(target, QUERY, end + 1)? != target.byte_length():
             return None
     return Some(end)
+
+## Validate HTTP origin-form and return the first unescaped '?' or the end.
+public function origin_path_end(borrow target: Bytes[:]) -> Option[UInt[64]]:
+    if target.is_empty() or target[0] != 47:
+        return None
+    return checked_path_end(target)
+
+## Split the bytes following scheme:// into authority and path boundaries.
+## The caller validates the authority according to its own host and port rules.
+## Empty paths are valid here. Fragments are not HTTP request targets.
+public function authority_path_bounds(borrow tail: Bytes[:]) -> Option[(UInt[64], UInt[64])]:
+    val first = tail.find_any(b"/?#").value_or(tail.byte_length())
+    val target = borrow tail[first:]
+    val end = checked_path_end(target)?
+    return Some((first, first + end))
 
 ## Read the escaped path for routing, without materializing the query.
 public function origin_path(borrow target: Bytes[:]) -> Option[Text]:

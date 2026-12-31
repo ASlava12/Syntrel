@@ -45,6 +45,13 @@ function main() -> Result[ExitStatus, ConsoleError]:
         assert uri.origin_path_end(target).is_none()
         assert uri.origin_path(target).is_none()
         assert uri.parse_origin_range(target).is_none()
+    val packet = b"!host:80/a%2Fb?x=1#"
+    val tail = borrow packet[1:18]
+    assert uri.authority_path_bounds(tail) == Some((7, 13))
+    val no_path = borrow packet[1:8]
+    assert uri.authority_path_bounds(no_path) == Some((7, 7))
+    val fragment = borrow packet[1:]
+    assert uri.authority_path_bounds(fragment) == None
     assert uri.parse_origin(b"/") == Some(uri.Origin(b"/", None))
     assert uri.parse_origin(b"/?") == Some(uri.Origin(b"/", Some(b"")))
     assert uri.parse_origin(b"//a/../b%2Fc?x=%3F?y/") == Some(uri.Origin(b"//a/../b%2Fc", Some(b"x=%3F?y/")))

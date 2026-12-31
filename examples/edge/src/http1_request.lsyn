@@ -1,7 +1,7 @@
 # Generated from the Edge HTTP contract. Regenerate with generate.lsyn.
 module http1_request
 from std import fields
-from http1_syntax import request_target, authority
+from http1_syntax import request_target, routing_host
 
 public struct StartLine:
     next: UInt[64]
@@ -110,7 +110,7 @@ public function parse_preconditions(borrow raw: Bytes, begin: UInt[64], end: UIn
     val (path, target_host) = request_target(raw, line.field_target.begin, line.field_target.end, true)?
     val parsed = parse_fields(raw, line.next, end)?
     val host = parsed.field_host
-    val name = authority(raw, host.begin, host.end).filter(value => not value.is_empty())?
+    val name = routing_host(raw, host.begin, host.end, target_host)?
     var selected: Option[fields.Span] = None
     var validator: Option[fields.Span] = None
     if parsed.field_range.is_some():
@@ -124,7 +124,7 @@ public function parse_preconditions(borrow raw: Bytes, begin: UInt[64], end: UIn
                     validator = Some(fields.Span(first, stop))
             case fields.Occurrence.Repeated:
                 pass
-    return Some(ParsedRequest(method, target_host.value_or(name), path, parsed.field_connection, selected, validator, parsed.field_if_match, parsed.field_if_none_match))
+    return Some(ParsedRequest(method, name, path, parsed.field_connection, selected, validator, parsed.field_if_match, parsed.field_if_none_match))
 
 public function parse_conditional(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> Option[(Text, Text, Text, Bool, Option[fields.Span], Option[fields.Span], Option[fields.QuotedList])]:
     val req = parse_preconditions(raw, begin, end)?

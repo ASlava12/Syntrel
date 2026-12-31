@@ -4272,6 +4272,17 @@ class Generator {
                     value=try_convert(inst,args[0],types.at(inst.operands[0]),error_site,location,f.result);
                 else if (inst.op==Op::TryConstruct)
                     value=try_construct(inst,args,error_site,location,f.result);
+                else if (inst.op==Op::SearchBound) {
+                    auto* absolute=b_.CreateAdd(args[0],args[2]);
+                    auto* valid=b_.CreateAnd(b_.CreateICmpULE(args[2],args[1]),b_.CreateICmpUGE(absolute,args[0]));
+                    value=b_.CreateSelect(valid,absolute,b_.getInt64(UINT64_MAX));
+                }
+                else if (inst.op==Op::RelativeHit) {
+                    auto* hit=b_.CreateExtractValue(args[0],{2,0});
+                    auto* present=b_.CreateIsNotNull(b_.CreateExtractValue(args[0],{0}));
+                    auto* relative=b_.CreateInsertValue(args[0],b_.CreateSub(hit,args[1]),{2,0});
+                    value=b_.CreateSelect(b_.CreateAnd(present,b_.CreateICmpUGE(hit,args[1])),relative,zero(inst.result.type));
+                }
                 else if (inst.op==Op::ClampOffset)
                     value=b_.CreateSelect(b_.CreateICmpULT(args[0],args[1]),args[0],args[1]);
                 else if (inst.op==Op::ViewIndex || inst.op==Op::CheckedViewIndex) {

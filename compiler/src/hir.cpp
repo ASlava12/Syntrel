@@ -6850,14 +6850,15 @@ private:
             const bool length=input.name=="length" || (bytes && input.name=="byte_length");
             const bool materialize=input.name==(bytes?"to_bytes":"to_list");
             const bool decode=bytes && input.name=="decode_utf8";
-            if (bytes && input.name=="skip_any") {
+            const bool skip=input.name=="skip_any",reverse=input.name=="rfind";
+            if (bytes && (skip || reverse || input.name=="find" || input.name=="find_any")) {
                 if (input.args.size()<2 || input.args.size()>4 || !input.labels.empty() ||
                     !input.specialization.empty() || !input.owner_specialization.empty())
-                    fail("E_ARGUMENT","skip_any takes a byte set and optional start and stop offsets",input.span);
+                    fail("E_ARGUMENT",input.name+" takes Bytes and up to two positional UInt[64] offsets",input.span);
                 auto argument=[&](std::size_t i,const Type& type) {
                     const auto& arg=input.args[i];
                     if (arg.argument_mode!=ParameterMode::Value)
-                        fail("E_ARGUMENT","skip_any requires ordinary arguments",arg.span);
+                        fail("E_ARGUMENT",input.name+" requires ordinary arguments",arg.span);
                     auto value=expr(arg,nesting+1,&type);
                     expect(value.type,type,value.span);
                     return value;
@@ -6865,8 +6866,25 @@ private:
                 auto set=argument(1,Type::bytes());
                 auto base=local_value(bounds.begin,input.span);
                 const auto u64=Type::natural(64);
-                // Clamp before adding the base, even for UINT64_MAX. Reuse
-                // the bounded scan and its literal alphabet optimization.
+                // Search rejects out-of-range bounds, while skip_any saturates.
+                // A single optional argument to rfind denotes the exclusive end.
+                if (!skip) {
+                    auto first=base;
+                    Expression stop{ExprKind::Add,u64,{base,count},{},{},{},input.span};
+                    auto bound=[&](std::size_t i) {
+                        return Expression{ExprKind::SearchBound,u64,{base,count,argument(i,u64)},{},{},{},input.span};
+                    };
+                    if (input.args.size()==3 && reverse) stop=bound(2);
+                    else {
+                        if (input.args.size()>=3) first=bound(2);
+                        if (input.args.size()==4) stop=bound(3);
+                    }
+                    const auto kind=reverse?ExprKind::RFindBytes:input.name=="find_any"?ExprKind::FindAnyByte:ExprKind::FindBytes;
+                    auto result=Type::option(u64);
+                    Expression search{kind,result,{owner,std::move(set),std::move(first),std::move(stop)},{},{},{},input.span};
+                    return {ExprKind::RelativeHit,result,{std::move(search),base},{},{},{},input.span};
+                }
+                // Clamp before adding the base, even for UINT64_MAX.
                 auto absolute=[&](std::size_t i) {
                     if (i==2 && input.args.size()==2) return base;
                     auto offset=count;

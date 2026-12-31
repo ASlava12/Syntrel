@@ -193,6 +193,12 @@ function origin_form():
 function absolute_form():
     val suffix = " HTTP/1.1\r\nHost: beta.test"
     assert parse("GET HTTP://ALPHA.test:80?x" + suffix) == Some(Request("GET", "alpha.test", "/", false))
+    for target in ["http://ALPHA.test", "http://alpha.test?", "http://alpha.test?x=/a?b", "http://alpha.test:00080/"]:
+        assert parse("GET " + target + suffix) == Some(Request("GET", "alpha.test", "/", false))
+    for target in ["http://a#", "http://a#f", "http://a?x=#f", "http://a?bad=%2", "http://a:000080/", "http://a:+0/", "http://a@b@c/", "http://[::1", "http://[::1]x/", "http://:80/"]:
+        assert parse("GET " + target + suffix) == None
+    for host in ["", ":80", "a:65536", "a@b", "[1::2::3]", "a b"]:
+        assert parse("GET http://a/ HTTP/1.1\r\nHost: " + host) == None
     assert parse("GET http://[2001:0db8::1]:8080/a%3Fb?q" + suffix) == Some(Request("GET", "[2001:db8::1]", "/a%3Fb", false))
     for target in ["http:/path", "http:///path", "http://u@a/", "http://a/#", "http://a:", "http://a:65536", "https://a/", "http://[v1.x]/", "http://a/%"]:
         assert parse("GET " + target + suffix) == None

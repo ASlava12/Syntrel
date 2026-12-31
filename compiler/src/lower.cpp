@@ -475,6 +475,8 @@ private:
         case ExprKind::RFindBytes: return Op::RFindBytes;
         case ExprKind::JsonQuote: return Op::JsonQuote;
         case ExprKind::JsonReadString: return Op::JsonReadString;
+        case ExprKind::SearchBound: return Op::SearchBound;
+        case ExprKind::RelativeHit: return Op::RelativeHit;
         case ExprKind::ClampOffset: return Op::ClampOffset;
         case ExprKind::SkipAnyByte: return Op::SkipAnyByte;
         case ExprKind::FindAnyByte: return Op::FindAnyByte;
