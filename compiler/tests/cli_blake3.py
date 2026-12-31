@@ -29,7 +29,24 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     for path in args:
         match files.read_bytes(path):
             case Ok(data):
-                stdout.write_bytes(blake3.hash(data))?
+                val expected = blake3.hash(data)
+                var state = blake3.Hasher()
+                var pos: UInt[64] = 0
+                while pos < data.byte_length():
+                    var end = pos + 513
+                    if end > data.byte_length():
+                        end = data.byte_length()
+                    blake3.update(inout state, data[pos:end])
+                    pos = end
+                blake3.update(inout state, b"")
+                assert blake3.finish(state) == expected
+                if data.byte_length() >= 1024:
+                    var aligned = blake3.Hasher()
+                    blake3.update(inout aligned, data[:1024])
+                    assert blake3.finish(aligned) == blake3.hash(data[:1024])
+                    blake3.update(inout aligned, data[1024:])
+                    assert blake3.finish(aligned) == expected
+                stdout.write_bytes(expected)?
             case Err(_):
                 return Ok(ExitStatus(1))
     return Ok(ExitStatus(0))

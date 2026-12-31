@@ -48,20 +48,14 @@ function compress(cv: Chain, block: Block, index: UInt[64], size: Word, flags: W
         result[i] = v[i] ^ v[i + 8]
     return result
 
-# Split at the largest power of two in chunks strictly below the subtree size.
-function subtree(borrow data: Bytes, offset: UInt[64], length: UInt[64], root: Word) -> Chain:
-    if length > 1024:
-        var cut: UInt[64] = 1024
-        while cut <= (length - 1) // 2:
-            cut *= 2
-        val left = subtree(data, offset, cut, 0)
-        val right = subtree(data, offset + cut, length - cut, 0)
-        var pair = array.fill(0 as Word, 16)
-        for i in range(0 as UInt[64], 8):
-            pair[i] = left[i]
-            pair[i + 8] = right[i]
-        return compress(IV, pair, 0, 64, PARENT | root)
+function parent(left: Chain, right: Chain, root: Word) -> Chain:
+    var pair = array.fill(0 as Word, 16)
+    for i in range(0 as UInt[64], 8):
+        pair[i] = left[i]
+        pair[i + 8] = right[i]
+    return compress(IV, pair, 0, 64, PARENT | root)
 
+function chunk(borrow data: Bytes, offset: UInt[64], length: UInt[64], index: UInt[64], root: Word) -> Chain:
     var cv = IV
     var pos: UInt[64] = 0
     var flags = START
@@ -69,7 +63,7 @@ function subtree(borrow data: Bytes, offset: UInt[64], length: UInt[64], root: W
         var words = array.fill(0 as Word, 16)
         for i in range(0 as UInt[64], 16):
             words[i] = data.read_le_at::[Word](offset + pos + 4 * i).value_or(0)
-        cv = compress(cv, words, offset // 1024, 64, flags)
+        cv = compress(cv, words, index, 64, flags)
         flags = 0
         pos += 64
     val size = length - pos
@@ -78,12 +72,65 @@ function subtree(borrow data: Bytes, offset: UInt[64], length: UInt[64], root: W
     var last = array.fill(0 as Word, 16)
     for i in range(0 as UInt[64], 16):
         last[i] = tail.read_le_at::[Word](4 * i).value_or(0)
-    return compress(cv, last, offset // 1024, (size & 127) as Word, flags | END | root)
+    return compress(cv, last, index, (size & 127) as Word, flags | END | root)
 
-## Return the standard unkeyed 32-byte BLAKE3 digest.
-public function hash(borrow data: Bytes) -> Bytes:
-    val words = subtree(data, 0, data.byte_length(), ROOT)
+## Incremental unkeyed hashing. Keep the final chunk until its root flag is known.
+public struct Hasher:
+    var pending: Bytes = b""
+    var chunks: UInt[64] = 0
+    var stack: List[Chain] = []
+    var depth: UInt[64] = 0
+
+function push(inout state: Hasher, cv: Chain):
+    var node = cv
+    state.chunks += 1
+    var count = state.chunks
+    while (count & 1) == 0:
+        state.depth -= 1
+        node = parent(state.stack[state.depth], node, 0)
+        count = count >> 1
+    if state.depth == state.stack.length():
+        state.stack.append(node)
+    else:
+        state.stack[state.depth] = node
+    state.depth += 1
+
+public function update(inout state: Hasher, borrow data: Bytes):
+    val length = data.byte_length()
+    var offset: UInt[64] = 0
+    if not state.pending.is_empty():
+        val needed = 1024 - state.pending.byte_length()
+        if length <= needed:
+            state.pending = state.pending + data
+            return
+        val first = state.pending + data[:needed]
+        val cv = chunk(first, 0, 1024, state.chunks, 0)
+        push(inout state, cv)
+        offset = needed
+    while length - offset > 1024:
+        val cv = chunk(data, offset, 1024, state.chunks, 0)
+        push(inout state, cv)
+        offset += 1024
+    state.pending = data[offset:]
+
+public function finish(borrow state: Hasher) -> Bytes:
+    var root: Word = 0
+    var depth = state.depth
+    if depth == 0:
+        root = ROOT
+    var words = chunk(state.pending, 0, state.pending.byte_length(), state.chunks, root)
+    while depth > 0:
+        depth -= 1
+        if depth == 0:
+            root = ROOT
+        words = parent(state.stack[depth], words, root)
     var result = b""
     for i in range(0 as UInt[64], 8):
         result = result + words[i].to_le_bytes()
     return result
+
+## Return the standard unkeyed 32-byte BLAKE3 digest.
+public function hash(borrow data: Bytes) -> Bytes:
+    var state = Hasher()
+    update(inout state, data)
+    return finish(state)
