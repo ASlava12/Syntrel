@@ -2327,6 +2327,50 @@ assert work(4).byte_length() == 13
         assert first in report and "iteration 2 | needs 7 bytes" in report, report
         assert "inside call:" not in plan_for(bounded.replace(">= 4", ">= 3"), "--blob-bytes", "6")
 
+        # Extracting a predicate must preserve the branch, including when a
+        # second helper negates it or the same predicate is called twice.
+        predicate = """function short(n: UInt[64]) -> Bool:
+    return n <= 3
+
+function long_field(n: UInt[64]) -> Bool:
+    if short(n):
+        return false
+    return true
+
+"""
+        for condition in ("short(n)", "not long_field(n)"):
+            program = predicate + twice.replace("if n <= 3:", f"if {condition}:")
+            for limit, caller, origin, needed in [(4, 17, "12:19", 5), (5, 16, "11:23", 6)]:
+                report = plan_for(program, "--blob-bytes", str(limit))
+                assert f"main.lsyn:{caller}:14" in report.splitlines()[1], report
+                assert f"main.lsyn:{origin}" in report.split("value built here:", 1)[1].splitlines()[0], report
+                for mode in ("start", "start-jit"):
+                    error = run(mode, "--blob-bytes", str(limit), source, error="E_LIMIT")[1]
+                    assert f"main.lsyn:{origin}" in error and f"needs {needed} bytes" in error, error
+
+        # A range that straddles the comparison cannot select a return.
+        indirect = predicate + bounded.replace("if n <= 3:", "if short(n):")
+        assert first in plan_for(indirect, "--blob-bytes", "6")
+        assert "inside call:" not in plan_for(indirect.replace(">= 4", ">= 3"), "--blob-bytes", "6")
+        # A predicate may still have the same answer across multiple exits.
+        agreement = """function same(flag: Bool) -> Bool:
+    if flag:
+        return flag
+    return true
+
+""" + bounded.replace("if n <= 3:", "if not same(n == 4):")
+        assert first in plan_for(agreement, "--blob-bytes", "6")
+        assert "inside call:" not in plan_for(agreement.replace("return true", "return false"), "--blob-bytes", "6")
+
+        recursive = """function small(n: UInt[64]) -> Bool:
+    if n == 0:
+        return false
+    return small(n - 1)
+
+""" + step.replace("if n <= 3:", "if small(n):") + loop
+        assert "inside call:" not in plan_for(recursive, "--blob-bytes", "6")
+        assert first in plan_for(recursive.replace("step(packet, 4)", "step(packet, 0)"), "--blob-bytes", "6")
+
         # A known comparison is passed through a Bool parameter. At the
         # merge, the unselected predecessor must not supply a payload.
         by_flag = """function choose(borrow data: Bytes, short: Bool) -> Bytes:
@@ -2346,6 +2390,8 @@ function step(borrow packet: Bytes, n: UInt[64]) -> Bytes:
             assert "called here:" in report and "value built here:" in report, report
         assert "inside call:" not in plan_for(by_flag.replace("not (3 < n)", "true") + loop, "--blob-bytes", "6")
 
+        nested_flag = predicate + by_flag.replace("not (3 < n)", "short(n)") + loop
+        assert first in plan_for(nested_flag, "--blob-bytes", "6", "--optimize-data")
         # The first visit is not proof that the flag stays true on a backedge.
         varying = by_flag + """var packet = b"H"
 var short = true
@@ -2355,6 +2401,9 @@ for i in range(4):
 assert packet.byte_length() == 11
 """
         assert "inside call:" not in plan_for(varying, "--blob-bytes", "4")
+        forwarded = "function keep(flag: Bool) -> Bool:\n    return flag\n\n" + varying.replace(
+            "choose(packet, short)", "choose(packet, keep(short))")
+        assert "inside call:" not in plan_for(forwarded, "--blob-bytes", "4")
         assert "needs 5 bytes" in run("start", "--blob-bytes", "4", source, error="E_LIMIT")[1]
 
     check_call_branches()

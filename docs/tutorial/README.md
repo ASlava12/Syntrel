@@ -4089,6 +4089,31 @@ assert packet.byte_length() == 13
 ожидается на четвёртом проходе. Проверьте это командой
 `syntrel start --blob-bytes 4 step.lsyn`.
 
+### Как вынести условие в отдельную функцию
+
+Сохраните этот вариант предыдущего примера в `predicate.lsyn`.
+
+```lsyn
+function short(n: UInt[64]) -> Bool:
+    return n <= 3
+
+function step(borrow packet: Bytes, n: UInt[64]) -> Bytes:
+    if short(n):
+        return packet + b"x"
+    return packet + b"END"
+
+var packet = b"H"
+for i in range(4):
+    packet = step(packet, 4)
+assert packet.byte_length() == 13
+```
+
+Запустите `syntrel check --data-cost --blob-bytes 4 predicate.lsyn`.
+Функция `short(4)` возвращает `false`, поэтому за проход прибавляются
+три байта. Как и в исходном примере, отчёт укажет на строку
+с `b"END"` и покажет 7 байтов на втором проходе. Проверить место
+остановки можно командой `syntrel start --blob-bytes 4 predicate.lsyn`.
+
 ### Как извлечь часть пакета
 
 В заголовке пакета часто указана длина данных. Когда начало уже

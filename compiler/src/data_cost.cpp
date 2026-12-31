@@ -1069,7 +1069,9 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
     std::vector<Incoming> inputs(fn.blocks.size());
     std::vector<unsigned> predecessors;
     const bool trace=analysis && analysis->notes;
-    const bool flags=calls && calls->trace_calls;
+    // Scalar summaries have no call-site table of their own. Keep evaluating
+    // predicates inside nested helpers under the same diagnostic budget.
+    const bool flags=trace && (!calls || calls->trace_calls);
     auto tracked=[&](const Type& type){return type==u64 || (flags && type==Type::boolean());};
     if (trace) {
         predecessors.resize(fn.blocks.size());
@@ -1083,7 +1085,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
     std::unordered_set<Reg> measured;
     for (const auto& block:fn.blocks) for (const auto& inst:block.instructions)
         if (inst.op==Op::ByteLength || inst.op==Op::ListLength ||
-            (inst.op==Op::Call && inst.result.type==u64))
+            (inst.op==Op::Call && tracked(inst.result.type)))
             measured.insert(inst.operands.begin(),inst.operands.end());
     std::deque<BlockId> pending{0};
     PrefixSummary summary;
@@ -1100,7 +1102,9 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
         std::unordered_map<Reg,const Instruction*> defs;
         auto get=[&](Reg r) {
             auto it=facts.find(r);
-            return it==facts.end()?PrefixRange{}:it->second;
+            if (it!=facts.end()) return it->second;
+            if (flags && *types.at(r)==Type::boolean()) return PrefixRange{0,1};
+            return PrefixRange{};
         };
         // Apply both sides of a comparison to a single outgoing edge.
         auto refine=[&](Reg condition,bool truth,PrefixFacts& out) {
@@ -1110,7 +1114,12 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 condition=it->second->operands.front();
                 it=defs.find(condition);
             }
-            if (flags && get(condition).single()) return get(condition).lo==truth;
+            if (flags) {
+                auto known=get(condition);
+                if (known.single()) return known.lo==truth;
+                // The selected edge also constrains a forwarded Bool parameter.
+                out[condition]={truth,truth};
+            }
             if (it==defs.end()) return true;
             const auto& test=*it->second;
             if (test.operands.size()!=2 || !tracked(*types.at(test.operands[0]))) return true;
@@ -1172,6 +1181,9 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 if (inst.op==Op::Constant) {
                     auto bit=inst.literal->bits.getZExtValue();
                     facts[r]={bit,bit};
+                } else if (inst.op==Op::Call) {
+                    const auto value=analysis->call(inst,local,facts).number;
+                    if (value.single()) facts[r]=value;
                 } else if (inst.op==Op::Not || is_ordering(inst.op) ||
                            inst.op==Op::Equal || inst.op==Op::NotEqual) {
                     // A comparison can itself be an argument of a nested call.
@@ -1207,7 +1219,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
             } else value.path=length_step(inst);
         }
         // Replace provisional exit facts if a later predecessor widens them.
-        if (fn.result==u64 && block.exit.kind==ExitKind::Return)
+        if (tracked(fn.result) && block.exit.kind==ExitKind::Return)
             exits[id]=get(*block.exit.value);
         const Edge* selected=nullptr;
         for (std::size_t k=0;k<block.exit.edges.size();++k) {
@@ -1256,7 +1268,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
         // A loop backedge can invalidate a previously unique successor.
         if (calls && !calls->selected.empty()) calls->selected[id]=selected;
     }
-    if (fn.result==u64 && !exits.empty()) {
+    if (tracked(fn.result) && !exits.empty()) {
         auto result=exits.begin()->second;
         // An edge excluded by a comparison is reconsidered on every widening.
         for (const auto& [id,range]:exits) {
@@ -1492,7 +1504,7 @@ CallResult BlobAnalysis::call(const Instruction& inst,const BlobFacts& facts,con
             inputs.emplace(param,it->second);
         if (auto it=values.find(arg);it!=values.end()) numbers.emplace(param,it->second);
     }
-    if (!trace && inst.result.type==Type::natural(64)) {
+    if (!trace && (inst.result.type==Type::natural(64) || inst.result.type==Type::boolean())) {
         active.push_back(child);
         auto result=prefix_sizes(*child,register_types(*child),numbers,inputs,nullptr,this);
         active.pop_back();
