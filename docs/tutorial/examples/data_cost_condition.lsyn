@@ -1,0 +1,12 @@
+function change(remember: Bool):
+    var items = [1, 2]
+    val other = [9, 10]
+    var history: List[List[Int]] = []
+    if remember:
+        history = [items]
+    else:
+        history = [other]
+    items.append(3)
+    assert history[0].length() == 2
+
+change(true)

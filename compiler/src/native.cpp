@@ -559,7 +559,7 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
         result.list_notes=detail::previous_value_uses(*code.module,fn,block,pc);
     else if (auto it=owners.find(inst.result.id);it!=owners.end()) {
         result.diagnostic=list_owner_tag;
-        result.list_notes=it->second;
+        result.list_notes=it->second.notes;
     }
     if ((inst.op==Op::Index || inst.op==Op::Slice) && is_text(inst.operands.front()))
         result.diagnostic=text_bounds_site;

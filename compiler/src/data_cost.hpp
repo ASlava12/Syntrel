@@ -11,7 +11,11 @@ std::string_view list_operation(Op op);
 bool collection_update(const Instruction& inst);
 
 // Keyed by the update's unique result register across the function.
-using ListOwners=std::unordered_map<Reg,std::vector<RelatedSpan>>;
+struct ListOwner {
+    std::vector<RelatedSpan> notes;
+    bool conditional{};
+};
+using ListOwners=std::unordered_map<Reg,ListOwner>;
 ListOwners list_owners(const VerifiedModule& module,const Function& fn);
 
 // A source explanation only. Never used to authorize storage reuse.

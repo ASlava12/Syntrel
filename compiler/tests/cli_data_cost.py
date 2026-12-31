@@ -137,13 +137,43 @@ with tempfile.TemporaryDirectory() as work:
 
     divergent = captured.replace("val b = keep(a)", "var b = [a]").replace(
         "assert b.length() == 1", "b = [[9]]").replace("b[0].length() == 2", "b.length() == 1")
+    possible = "possible list sharing depends on this condition"
+    yes = "if true, another list may retain this value here"
+    no = "if false, another list may retain this value here"
     source.write_text(divergent)
-    for report in [run("check", "--data-cost", source)[1],
-                   *check_credit(535, "append (reuse) needs 40 logical bytes, 39 remaining")]:
-        assert owner not in report, report
+    plan = run("check", "--data-cost", source)[1]
+    assert no in plan and yes not in plan and "possible detach" in plan, plan
+    for report in check_credit(535, "append (reuse) needs 40 logical bytes, 39 remaining"):
+        assert owner not in report and possible not in report and no not in report, report
     source.write_text(divergent.replace("change(true)", "change(false)"))
-    for report in [run("check", "--data-cost", source)[1], *check_credit(430, shared)]:
-        assert owner not in report, report
+    for report in check_credit(430, shared):
+        assert no in report and possible in report and owner not in report, report
+
+    conditional = lesson.with_name("data_cost_condition.lsyn").read_text()
+    source.write_text(conditional)
+    denied = "append (detach shared) needs 152 logical bytes, 40 remaining"
+    for report in [run("check", "--data-cost", source)[1], *check_credit(472, denied)]:
+        for marker in (possible, yes, ":5:5", ":6:19", ":9:5"):
+            assert report.count(marker) == 1, report
+        assert no not in report and owner not in report, report
+    source.write_text(conditional.replace("change(true)", "change(false)"))
+    for mode in ("start", "start-jit"):
+        run(mode, "--list-work-bytes", "472", source)
+    for report in check_credit(471, "append (reuse) needs 40 logical bytes, 39 remaining"):
+        assert possible not in report and yes not in report, report
+
+    # A different capture on each arm still guarantees sharing. The static
+    # explanation must leave both possibilities open in the built program.
+    source.write_text(conditional.replace("history = [other]", "history = [items]"))
+    for report in [run("check", "--data-cost", source)[1], *check_credit(472, denied)]:
+        assert "both branches retain" in report and "possible detach" not in report, report
+        assert yes in report and no in report and ":6:19" in report and ":8:19" in report, report
+
+    # An owner that survives both paths is a stronger explanation.
+    source.write_text(conditional.replace("    val other", "    val prior = [items]\n    val other")
+                      .replace("    assert history", "    assert prior.length() == 1\n    assert history"))
+    for report in [run("check", "--data-cost", source)[1], *check_credit(648, denied)]:
+        assert owner in report and ":3:17" in report and possible not in report, report
 
     # A returned literal of the same type need not contain the input.
     source.write_text(captured.replace("return [items]", "return [[9]]"))
@@ -151,7 +181,8 @@ with tempfile.TemporaryDirectory() as work:
                    *check_credit(359, "append (reuse) needs 40 logical bytes, 39 remaining")]:
         assert owner not in report and "returned list retains" not in report, report
     source.write_text(divergent.replace("if flag:", "for i in range(0, 2):"))
-    assert owner not in run("check", "--data-cost", source)[1]
+    plan = run("check", "--data-cost", source)[1]
+    assert owner not in plan and possible not in plan, plan
 
     # Parameter order and edge arguments must agree, even for identical types.
     for returned, swap, change, flag in product(
@@ -176,6 +207,9 @@ change({flag})
         captured_a = (returned == "second") == swap
         replaced = change.startswith(("a =", "b ="))
         assert (owner in plan) == (captured_a and not replaced), (source.read_text(), plan)
+        assert (no in plan) == (captured_a and replaced) and yes not in plan, (source.read_text(), plan)
+        if captured_a and replaced:
+            assert "if false, this call may retain the argument" in plan, plan
         assert ("(detach shared)" in observed) == (captured_a and not (replaced and flag == "true")), observed
 
     # Drop the more recent holder, leaving the first one live.
@@ -688,12 +722,16 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     assert "showing 10 of 25" in report and report.count("  at: ") == 10, report
     assert "without a completed site" not in report, report
 
-    # Move only the callee site, keeping all caller offsets unchanged.
-    for example, limit, positions, label in [
-        ("data_cost_branch.lsyn", "152", ("9:16", "7:5"), "parameter used here"),
-        ("data_cost_owner.lsyn", "430", ("6:13", "9:5"), "another list retains this value here"),
+    # Move a callee or condition while keeping the update's offset unchanged.
+    for example, limit, positions, label, moved, line in [
+        ("data_cost_branch.lsyn", "152", ("9:16", "7:5"), "parameter used here", "    return ", "2:12"),
+        ("data_cost_owner.lsyn", "430", ("6:13", "9:5"), "another list retains this value here", "    return ", "2:12"),
+        ("data_cost_condition.lsyn", "472", ("7:19", "10:5"), possible, "    if remember:", "5:5"),
     ]:
         branch = lesson.with_name(example).read_text()
+        if example == "data_cost_condition.lsyn":
+            branch = branch.replace("if remember:\n", "if remember:\n\n")
+        row, column = line.split(":")
         source.write_text(branch)
         with subprocess.Popen([cli, "build", "--list-work-bytes", limit, "--session", source, app],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as session:
@@ -701,7 +739,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                 for i in range(3):
                     if i:
                         if i == 1:
-                            source.write_text(branch.replace("\n\n", "\n", 1).replace("    return ", "\n    return ", 1))
+                            source.write_text(branch.replace("\n\n", "\n", 1).replace(moved, "\n" + moved, 1))
                         session.stdin.write("\n")
                         session.stdin.flush()
                     log = []
@@ -716,7 +754,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                         source.unlink()
                     _, report = execute(app, status=1)
                     assert all("main.lsyn:" + loc in report for loc in positions), report
-                    assert ("main.lsyn:3:12" if i else "main.lsyn:2:12") in report, report
+                    assert f"main.lsyn:{int(row) + int(i > 0)}:{column}" in report, report
                     assert report.count(label) == 1, report
             finally:
                 session.stdin.write(":quit\n")

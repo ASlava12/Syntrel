@@ -195,7 +195,7 @@ struct Budget {
                 if (shared_frame) {
                     auto owners=detail::list_owners(code->resolve(shared_frame->slot),*shared_frame->function);
                     if (auto it=owners.find(inst.result.id);it!=owners.end())
-                        notes.insert(notes.end(),it->second.begin(),it->second.end());
+                        notes.insert(notes.end(),it->second.notes.begin(),it->second.notes.end());
                 }
                 throw Diagnostic("E_LIMIT","List work budget exhausted",inst.span,std::move(notes));
             }

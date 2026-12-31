@@ -167,13 +167,15 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
                     if (at.file.empty() || at.file.front()=='<') return;
                     auto [it,added]=sites.try_emplace({growing?0:priority+1,at.file,at.begin,at.end,label},
                                                       Site{&fn,id,pc,growing,{}});
-                    if (added && owners.contains(inst.result.id)) it->second.owners=owners.at(inst.result.id);
+                    if (added && owners.contains(inst.result.id)) it->second.owners=owners.at(inst.result.id).notes;
                 };
                 if (detail::collection_update(inst)) {
                     if (inst.transferred.empty()) {
                         report(0,"materialize: work scales with the whole result");
-                    } else if (owners.contains(inst.result.id)) {
-                        report(0,"detach: another list retains the input, work scales with the result");
+                    } else if (auto owner=owners.find(inst.result.id);owner!=owners.end()) {
+                        report(0,owner->second.conditional?
+                            "possible detach: sharing depends on the branch, copying scales with the result":
+                            "detach: another list retains the input, work scales with the result");
                     } else if (inst.op==Op::ListAppend) {
                         report(3,"append: reuse, charge the added element");
                     } else if (inst.op==Op::ListInsert || inst.op==Op::ListRemove) {

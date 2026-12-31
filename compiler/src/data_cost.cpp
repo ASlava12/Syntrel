@@ -180,12 +180,76 @@ Use first_read(const Function& fn,BlockId start,std::size_t after,Reg source) {
 
 namespace {
 struct Capture {
-    const Span* span;
+    const Span* span{};
     const Span* call{};
     bool operator==(const Capture&) const=default;
 };
+struct Evidence {
+    Capture yes; // unconditional when there is no split
+    Capture no{};
+    const Span* split{};
+    bool conditional() const {return split && !(yes.span && no.span);}
+    bool operator==(const Evidence&) const=default;
+};
 // (outer list, child list) in the destination block's register space.
-using Captures=std::map<std::pair<Reg,Reg>,Capture>;
+using Captures=std::map<std::pair<Reg,Reg>,Evidence>;
+struct Flow {
+    Captures captures;
+    const Terminator* fork{};
+    bool taken{};
+};
+
+// Keep a single condition, only when both paths start at the same fork.
+// A disjoint path or another join cannot turn a possibility into a fact.
+void merge_flow(Flow& input,Flow next) {
+    auto& left=input.captures;
+    auto& right=next.captures;
+    if (input.fork && input.fork==next.fork && input.taken!=next.taken) {
+        if (!input.taken) left.swap(right);
+        const auto* split=&input.fork->span;
+        for (auto it=left.begin();it!=left.end();) {
+            auto other=right.extract(it->first);
+            if (other && it->second==other.mapped()) {++it;continue;}
+            if (it->second.split || (other && other.mapped().split)) {
+                it=left.erase(it);
+                continue;
+            }
+            it->second.split=split;
+            if (other) it->second.no=other.mapped().yes;
+            ++it;
+        }
+        for (const auto& [pair,origin]:right)
+            if (!origin.split) left.emplace(pair,Evidence{{},origin.yes,split});
+    } else {
+        std::erase_if(left,[&](const auto& item) {
+            auto it=right.find(item.first);
+            return it==right.end() || it->second!=item.second;
+        });
+    }
+    input.fork=nullptr;
+}
+
+ListOwner explain_owner(const Evidence& origin) {
+    ListOwner result;
+    auto& notes=result.notes;
+    if (!origin.split) {
+        if (origin.yes.call) notes.push_back({"returned list retains the argument here",*origin.yes.call});
+        notes.push_back({"another list retains this value here",*origin.yes.span});
+        return result;
+    }
+    result.conditional=origin.conditional();
+    notes.push_back({result.conditional?"possible list sharing depends on this condition":
+                                      "both branches retain the list at different sites",*origin.split});
+    auto explain=[&](Capture source,const char* direction) {
+        if (!source.span) return;
+        std::string prefix=std::string("if ")+direction;
+        if (source.call) notes.push_back({prefix+", this call may retain the argument",*source.call});
+        notes.push_back({prefix+", another list may retain this value here",*source.span});
+    };
+    explain(origin.yes,"true");
+    explain(origin.no,"false");
+    return result;
+}
 using Returned=std::vector<std::pair<std::size_t,const Span*>>;
 using Summaries=std::unordered_map<const Function*,Returned>;
 
@@ -208,21 +272,24 @@ Returned returned_elements(const Function& fn) {
 // One lifetime per outer list across consuming updates that preserve its
 // old elements. Carry the original capture through a series of appends.
 void analyze_block(const VerifiedModule& module,const Function& fn,const Block& block,
-                   const Captures& incoming,Summaries& summaries,ListOwners& result,
-                   std::vector<std::optional<Captures>>& inputs) {
-    struct Holder {std::size_t lifetime; Capture origin;};
+                   const Flow& incoming,Summaries& summaries,ListOwners& result,
+                   std::vector<std::optional<Flow>>& inputs) {
+    struct Holder {std::size_t lifetime; Evidence origin;};
     std::vector<std::optional<Reg>> live;
     std::unordered_map<Reg,std::size_t> lifetimes;
     std::unordered_map<Reg,std::vector<Holder>> holders;
     auto drop=[&](Reg value) {
         if (auto node=lifetimes.extract(value);node) live[node.mapped()].reset();
     };
-    auto retain=[&](Reg outer,Reg value,Capture origin) {
+    auto retain=[&](Reg outer,Reg value,Evidence origin) {
         auto [it,fresh]=lifetimes.try_emplace(outer,live.size());
         if (fresh) live.push_back(outer);
         holders[value].push_back({it->second,origin});
     };
-    for (auto& [pair,origin]:incoming) retain(pair.first,pair.second,origin);
+    // Prefer a definite owner when several live lists hold the same child.
+    for (bool conditional:{true,false})
+        for (auto& [pair,origin]:incoming.captures)
+            if (origin.conditional()==conditional) retain(pair.first,pair.second,origin);
     auto release=block.releases.begin();
     for (std::size_t pc=0;pc<block.instructions.size();++pc) {
         const auto& inst=block.instructions[pc];
@@ -234,12 +301,7 @@ void analyze_block(const VerifiedModule& module,const Function& fn,const Block& 
             if (auto it=holders.find(inst.operands.front());it!=holders.end()) {
                 auto& stack=it->second;
                 while (!stack.empty() && !live[stack.back().lifetime]) stack.pop_back();
-                if (!stack.empty()) {
-                    auto origin=stack.back().origin;
-                    auto& notes=result[inst.result.id];
-                    if (origin.call) notes.push_back({"returned list retains the argument here",*origin.call});
-                    notes.push_back({"another list retains this value here",*origin.span});
-                }
+                if (!stack.empty()) result.emplace(inst.result.id,explain_owner(stack.back().origin));
             }
         }
         const bool append=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow || inst.op==Op::ListInsert;
@@ -257,21 +319,29 @@ void analyze_block(const VerifiedModule& module,const Function& fn,const Block& 
         if (!nested) continue;
         // Mixed literals can contain expanded runs rather than direct elements.
         if (inst.op==Op::List && !inst.index) {
-            for (auto value:inst.operands) retain(inst.result.id,value,{&inst.span});
+            for (auto value:inst.operands) retain(inst.result.id,value,{{&inst.span}});
         } else if (append || inst.op==Op::ReplaceIndex) {
-            retain(inst.result.id,inst.operands.back(),{&inst.span});
+            retain(inst.result.id,inst.operands.back(),{{&inst.span}});
         } else if (inst.op==Op::Call) {
             const auto& callee=module.function(inst.callee);
             auto [it,fresh]=summaries.try_emplace(&callee);
             if (fresh) it->second=returned_elements(callee);
-            for (auto [i,span]:it->second) retain(inst.result.id,inst.operands.at(i),{span,&inst.span});
+            for (auto [i,span]:it->second) retain(inst.result.id,inst.operands.at(i),{{span,&inst.span}});
         }
     }
 
-    for (const auto& edge:block.exit.edges) {
+    for (std::size_t i=0;i<block.exit.edges.size();++i) {
+        const auto& edge=block.exit.edges[i];
         auto& input=inputs[edge.target];
-        if (input && input->empty()) continue;
-        Captures outgoing;
+        if (input && !input->fork && input->captures.empty()) continue;
+        Flow outgoing;
+        if (block.exit.kind==ExitKind::Branch) {
+            outgoing.fork=&block.exit;
+            outgoing.taken=i==0;
+        } else {
+            outgoing.fork=incoming.fork;
+            outgoing.taken=incoming.taken;
+        }
         if (!lifetimes.empty()) {
             const auto& params=fn.blocks[edge.target].parameters;
             std::unordered_map<Reg,Reg> rename;
@@ -285,16 +355,12 @@ void analyze_block(const VerifiedModule& module,const Function& fn,const Block& 
                     if (!outer) continue;
                     auto target=rename.find(*outer);
                     if (target!=rename.end())
-                        outgoing.insert_or_assign({target->second,child->second},record.origin);
+                        outgoing.captures.insert_or_assign({target->second,child->second},record.origin);
                 }
             }
         }
-        // Every predecessor must agree on both registers and the capture.
         if (!input) input=std::move(outgoing);
-        else std::erase_if(*input,[&](const auto& item) {
-            auto it=outgoing.find(item.first);
-            return it==outgoing.end() || it->second!=item.second;
-        });
+        else merge_flow(*input,std::move(outgoing));
     }
 }
 }
@@ -312,7 +378,7 @@ ListOwners list_owners(const VerifiedModule& module,const Function& fn) {
     }
     if (!nested) return result;
     Summaries summaries;
-    std::vector<std::optional<Captures>> inputs(fn.blocks.size());
+    std::vector<std::optional<Flow>> inputs(fn.blocks.size());
     // Iterative reverse postorder. A backedge supplies no proof, so even
     // the first pass through a loop cannot inherit a stale pre-loop holder.
     std::vector<unsigned char> state(fn.blocks.size());
@@ -338,7 +404,7 @@ ListOwners list_owners(const VerifiedModule& module,const Function& fn) {
     inputs[0].emplace();
     for (auto it=order.rbegin();it!=order.rend();++it) {
         analyze_block(module,fn,fn.blocks[*it],*inputs[*it],summaries,result,inputs);
-        inputs[*it]->clear(); // ignore any later backedge
+        inputs[*it].emplace(); // ignore any later backedge
     }
     return result;
 }
