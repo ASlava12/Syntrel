@@ -1,0 +1,12 @@
+function add(value: Int, inout items: List[Int]):
+    items.append(value)
+
+function both(inout a: List[Int], inout b: List[Int]):
+    add(2, inout a)
+    add(5, inout b)
+
+var small = [1]
+var large = [1, 2, 3, 4]
+both(b = inout large, a = inout small)
+assert small.length() == 2
+assert large.length() == 5

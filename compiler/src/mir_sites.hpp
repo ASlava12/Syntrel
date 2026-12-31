@@ -11,7 +11,10 @@ template<class Visitor> void visit_sites(Function& fn,const Visitor& visit) {
     for (auto& reference:fn.reference_effects) visit(reference.span);
     for (auto& block:fn.blocks) {
         visit(block.exit.span);
-        for (auto& inst:block.instructions) visit(inst.span);
+        for (auto& inst:block.instructions) {
+            visit(inst.span);
+            for (auto& site:inst.argument_sites) visit(site);
+        }
     }
 }
 }

@@ -155,9 +155,12 @@ struct Frame {
         auto* frame=this;
         for (std::size_t i=1;i<depth && frame->parent && frame->incoming;++i) {
             auto* outer=frame->parent;
-            if (!outer->incoming || !(arg=detail::forwarded_parameter(*outer->function,*frame->incoming,arg))) break;
+            auto next=detail::forwarded_parameter(*outer->function,*frame->incoming,arg);
+            if (!outer->incoming || !next) break;
+            arg=next;
             frame=outer;
         }
+        if (depth==SIZE_MAX && frame->incoming) return &frame->incoming->argument_site(arg);
         return frame->cost_caller;
     }
     Charge root_loans{}; // host-owned inputs kept alive through root return

@@ -598,7 +598,7 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
 // Replay the site order of Generator::function with today's spans and
 // messages. Only extra callee locations depend on the lowering decisions.
 void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObject& unit,
-                  std::vector<NativeSite>& sites,bool profile,bool explain_work) {
+                  std::vector<NativeSite>& sites,bool profile,bool explain_work,bool argument_sites) {
     const auto& reached=code.blocks.at(fn.name);
     const auto start=sites.size();
     auto extra=unit.callee_sites.begin();
@@ -613,6 +613,8 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
         for (std::size_t pc=0;pc<block.instructions.size();++pc) {
             const auto& inst=block.instructions[pc];
             sites.push_back(instruction_site(code,fn,n,pc,profile,explain_work,owners,[&](Reg r){return text.contains(r);}));
+            if (argument_sites)
+                for (const auto& span:inst.argument_sites) sites.push_back({span,fn.name,{},{}});
             if (inst.result.type.is_text()) text.insert(inst.result.id);
             if (extra!=unit.callee_sites.end() && *extra==sites.size()-start) {
                 const auto& target=*code.definitions.at(inst.callee);
@@ -1138,7 +1140,12 @@ class Generator {
                 if (auto param=detail::forwarded_parameter(*outer,*call,i))
                     next=b_.CreateSelect(b_.CreateICmpEQ(arg,b_.getInt32(i)),b_.getInt32(param),next);
         }
-        auto* caller=b_.CreateShl(b_.CreateZExt(site_number(location),i64()),Info::CallerShift);
+        llvm::Value* selected=site_number(location);
+        if (call) {
+            for (std::size_t i=1;i<=call->argument_sites.size();++i)
+                selected=b_.CreateSelect(b_.CreateICmpEQ(arg,b_.getInt32(i)),site_number(location+i),selected);
+        }
+        auto* caller=b_.CreateShl(b_.CreateZExt(selected,i64()),Info::CallerShift);
         auto* op=b_.CreateAnd(word,b_.getInt64(UINT32_MAX));
         b_.CreateStore(b_.CreateSelect(advance,b_.CreateOr(op,caller),word),field);
         b_.CreateStore(next,input);
@@ -3835,6 +3842,10 @@ class Generator {
                 auto location=site(inst.span,f.name,std::move(info.arithmetic),std::move(info.diagnostic));
                 entry_.sites.back().list_notes=std::move(info.list_notes);
                 entry_.sites.back().nonlocal_count=info.nonlocal_count;
+                // Keep parameter order adjacent to the call for work_caller
+                // and replay_sites. Calls end any prepaid run of steps.
+                if (failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX && !process_limits_.trace_calls)
+                    for (const auto& span:inst.argument_sites) site(span,f.name);
                 if (release_it!=block.releases.end() && release_it->first==pos) {
                     Handles dropped;
                     do {
@@ -6177,8 +6188,9 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
             const auto& unit=*found->second;
             for (const auto& type:unit.descriptors)
                 plan.descriptors.try_emplace(Partition::descriptor(type),type);
-            replay_sites(code,*fn,unit,merged.sites,profile,profile ||
-                         (options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX));
+            bool limited=options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX;
+            replay_sites(code,*fn,unit,merged.sites,profile,profile || limited,
+                         limited && !options.process_limits.trace_calls);
             units.push_back(found->second);
             ++reused;
         } else {

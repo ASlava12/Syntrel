@@ -294,7 +294,28 @@ assert large.length() == 5
     for limit, error in [(300, "append (detach nonlocal) needs 112 logical bytes, 36 remaining"),
                          (400, denied_parameter)]:
         for report in check_credit(limit, error):
-            assert report.count("argument passed here") == 1 and f"main.lsyn:{outer}:1" in report, report
+            column = 12 if limit == 300 else 25
+            assert report.count("argument passed here") == 1 and f"main.lsyn:{outer}:{column}" in report, report
+
+    # Source order is reversed. Only underline the list passed to the denied append.
+    named = lesson.with_name("data_cost_arguments.lsyn").read_text()
+    indirect_lists = named.replace("both(b = inout large, a = inout small)",
+        "val apply: (inout List[Int], inout List[Int]) -> Unit effects [mutate] = both\n"
+        "apply(inout small, inout large)")
+    for program, line, small, large in [(named, 10, 33, 16), (indirect_lists, 11, 13, 26)]:
+        source.write_text(program)
+        if program == named:
+            plan = run("check", "--data-cost", source)[1]
+            assert all(f"main.lsyn:{line}:{col}" in plan for col in (small, large)), plan
+        for limit, error, col in [(300, "append (detach nonlocal) needs 112 logical bytes, 36 remaining", small),
+                                  (400, denied_parameter, large)]:
+            for report in check_credit(limit, error):
+                location = report.split("argument passed here: ", 1)[1].splitlines()
+                assert location[0].endswith(f"main.lsyn:{line}:{col}"), report
+                if len(location) > 2:
+                    assert location[2].strip() == "|"+(" " * col)+"^^^^^", report
+        for report in check_credit(400, denied_parameter, ["--trace"]):
+            assert f"main.lsyn:{line}:1" in report and "argument passed here" not in report, report
 
     indirect_relay = forwarded.replace("    add(value, inout xs)",
         "    val apply: (Int, inout List[Int]) -> Unit effects [mutate] = add\n    apply(value, inout xs)")
@@ -955,6 +976,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_parameter.lsyn", "400", ("2:5", "1:1"), "argument passed here", "add(5,", "7:1"),
         ("data_cost_forward.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "push(5,", "13:1"),
         ("data_cost_forward.lsyn", "400", ("2:5", "1:1"), "argument passed here", "push(5,", "13:1"),
+        ("data_cost_arguments.lsyn", "400", ("2:5", "1:1"), "argument passed here", "b = inout", "10:16"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "data_cost_condition.lsyn":
@@ -972,7 +994,11 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                     if i:
                         if i == 1:
                             base = branch if example == "data_cost_forward.lsyn" else branch.replace("\n\n", "\n", 1)
-                            source.write_text(base.replace(moved, "\n" + moved, 1))
+                            if example == "data_cost_arguments.lsyn":
+                                # Only the argument moves. The enclosing call stays on line 10.
+                                source.write_text(branch.replace(moved, "\n     " + moved, 1))
+                            else:
+                                source.write_text(base.replace(moved, "\n" + moved, 1))
                         session.stdin.write("\n")
                         session.stdin.flush()
                     log = []

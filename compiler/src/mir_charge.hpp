@@ -65,6 +65,8 @@ public:
         }
     }
     void instruction_data(const auto& inst) {
+        capacity(inst.argument_sites);
+        for (const auto& site:inst.argument_sites) span(site);
         capacity(inst.task_callees);
         for (const auto& target:inst.task_callees) string(target);
         capacity(inst.operands); capacity(inst.transferred); string(inst.callee); string(inst.diagnostic); span(inst.span);

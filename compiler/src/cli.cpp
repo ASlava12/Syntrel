@@ -254,7 +254,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
                         if (std::find(pending.begin(),pending.end(),next)==pending.end())
                             pending.push_back(next);
                     }
-                    show(call->span,label);
+                    show(call->argument_site(arg),label);
                     if (!--remaining) break;
                 }
             }

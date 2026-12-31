@@ -1907,6 +1907,11 @@ private:
         auto invoke=[&](Type type) {
             auto value=operation(e.kind==ExprKind::IndirectCall?Op::CallIndirect:Op::Call,std::move(type),args,e.span,e.callee);
             auto& inst=output_.blocks.at(state_.block).instructions.back();
+            const auto first=order.begin()+call_argument_offset(inst.op);
+            if (std::count_if(first,order.end(),[&](auto i){return e.args[i].type.is_list();})>1) {
+                inst.argument_sites.reserve(order.end()-first);
+                for (auto it=first;it!=order.end();++it) inst.argument_sites.push_back(e.args[*it].span);
+            }
             // Value parameters already own their input. Reuse an existing owner
             // only if the liveness pass proves this occurrence is the last one.
             for (std::uint32_t position=call_argument_offset(inst.op);position<order.size();++position) {
