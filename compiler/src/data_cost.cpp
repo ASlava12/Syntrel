@@ -885,12 +885,29 @@ ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std:
 }
 
 namespace {
-// A fact holds the byte sum of a blob or of the parts in a List[Text/Bytes].
-// Inside a straight range it may depend on one loop-carried value, once.
+// Byte sums and list lengths are nonnegative. Keep both endpoints through
+// joins and discard an estimate if it cannot be represented without overflow.
+struct PayloadBounds {
+    std::uint64_t lo,hi;
+    PayloadBounds(std::uint64_t value=0):lo(value),hi(value) {}
+    PayloadBounds(std::uint64_t low,std::uint64_t high):lo(low),hi(high) {}
+    bool exact() const { return lo==hi; }
+    void include(PayloadBounds other) {
+        lo=std::min(lo,other.lo);
+        hi=std::max(hi,other.hi);
+    }
+    bool add(PayloadBounds value,PayloadBounds times=1) {
+        if (times.hi && value.hi>(UINT64_MAX-hi)/times.hi) return false;
+        lo+=value.lo*times.lo;
+        hi+=value.hi*times.hi;
+        return true;
+    }
+};
+
+// A straight range may depend on one loop-carried value, once.
 struct BlobSize {
-    std::uint64_t bytes{},parts{1};
+    PayloadBounds bytes{},parts{1};
     std::optional<Reg> root{};
-    bool operator==(const BlobSize&) const=default;
 };
 using BlobFacts=std::unordered_map<Reg,BlobSize>;
 
@@ -1078,10 +1095,13 @@ std::optional<BlobSize> blob_result(const Instruction& inst,const BlobFacts& fac
     if (inst.op==Op::Constant && type.is_blob()) return BlobSize{inst.literal->data.size()};
     if (inst.op==Op::JoinList) {
         auto sep=facts.find(args[0]),list=facts.find(args[1]);
-        if (sep==facts.end() || list==facts.end() || sep->second.root || list->second.root) return {};
-        auto [bytes,parts,root]=list->second;
-        if (parts>1 && sep->second.bytes>(UINT64_MAX-bytes)/(parts-1)) return {};
-        return BlobSize{bytes+(parts?parts-1:0)*sep->second.bytes};
+        if (list==facts.end() || list->second.root) return {};
+        auto bytes=list->second.bytes;
+        const auto parts=list->second.parts;
+        if (parts.hi<=1) return BlobSize{bytes};
+        if (sep==facts.end() || sep->second.root) return {};
+        if (!bytes.add(sep->second.bytes,{parts.lo?parts.lo-1:0,parts.hi-1})) return {};
+        return BlobSize{bytes};
     }
     if (inst.op!=Op::Add && inst.op!=Op::TextJoin && inst.op!=Op::List &&
         inst.op!=Op::ListAppend && inst.op!=Op::ListAppendCow) return {};
@@ -1095,15 +1115,13 @@ std::optional<BlobSize> blob_result(const Instruction& inst,const BlobFacts& fac
             if (result.root || (type.is_list() && (inst.op==Op::List || r!=args.front()))) return {};
             result.root=part.root;
         }
-        if (part.bytes>UINT64_MAX-result.bytes || part.parts>UINT64_MAX-result.parts) return {};
-        result.bytes+=part.bytes;
-        result.parts+=part.parts;
+        if (!result.bytes.add(part.bytes) || !result.parts.add(part.parts)) return {};
     }
     if (type.is_blob()) result.parts=1;
     return result;
 }
 
-std::string blob_report(std::uint64_t first,std::uint64_t step,std::uint64_t trips,
+std::string blob_report(PayloadBounds first,PayloadBounds step,std::uint64_t trips,
                         bool loop,std::optional<std::size_t> limit) {
     if (!trips) return "range payload copied: 0 bytes | 0 iterations";
     // Count output at this source site, not live memory or allocation capacity.
@@ -1112,17 +1130,44 @@ std::string blob_report(std::uint64_t first,std::uint64_t step,std::uint64_t tri
         n.toStringUnsigned(s);
         return s.str().str();
     };
-    llvm::APInt last=llvm::APInt(192,step)*(trips-1)+first;
-    if (limit && last.ugt(*limit)) {
-        auto i=first>*limit?0:(*limit-first)/step+1;
-        auto text=std::string("exceeds --blob-bytes if reached: ");
-        if (loop) text+="iteration "+std::to_string(i+1)+" | ";
-        return text+"needs "+decimal(llvm::APInt(192,step)*i+first)+" bytes, limit "+std::to_string(*limit);
+    auto last=[&](auto base,auto increment){return llvm::APInt(192,increment)*(trips-1)+base;};
+    auto low=last(first.lo,step.lo),high=last(first.hi,step.hi);
+    auto crossing=[&](std::uint64_t base,std::uint64_t increment) {
+        return base>*limit?0:(*limit-base)/increment+1;
+    };
+    if (first.exact() && step.exact()) {
+        if (limit && low.ugt(*limit)) {
+            auto i=crossing(first.lo,step.lo);
+            auto text=std::string("exceeds --blob-bytes if reached: ");
+            if (loop) text+="iteration "+std::to_string(i+1)+" | ";
+            return text+"needs "+decimal(llvm::APInt(192,step.lo)*i+first.lo)+" bytes, limit "+std::to_string(*limit);
+        }
+        if (!loop) return "payload copied: "+std::to_string(first.lo)+" bytes";
+        auto total=((low+first.lo)*trips).lshr(1);
+        return "range payload copied: "+decimal(total)+" bytes | "+std::to_string(trips)+
+               " iterations | last output "+decimal(low)+" bytes";
     }
-    if (!loop) return "payload copied: "+std::to_string(first)+" bytes";
-    auto total=((last+first)*trips).lshr(1);
-    return "range payload copied: "+decimal(total)+" bytes | "+std::to_string(trips)+
-           " iterations | last output "+decimal(last)+" bytes";
+    auto note=std::string("output size: ")+decimal(low)+" to "+decimal(high)+" bytes";
+    if (loop) {
+        auto least=((low+first.lo)*trips).lshr(1),most=((high+first.hi)*trips).lshr(1);
+        note="range output: "+decimal(least)+" to "+decimal(most)+" bytes | "+std::to_string(trips)+
+             " iterations | last "+note;
+    }
+    if (limit && high.ugt(*limit)) {
+        const auto possible=crossing(first.hi,step.hi);
+        const auto certain=low.ugt(*limit)?crossing(first.lo,step.lo):trips;
+        if (possible<certain) {
+            note+=" | may exceed --blob-bytes limit "+std::to_string(*limit);
+            if (loop) note+=" from iteration "+std::to_string(possible+1);
+        }
+        if (certain<trips) {
+            note+=" | exceeds --blob-bytes if reached: ";
+            if (loop) note+="iteration "+std::to_string(certain+1)+" | ";
+            auto needed=llvm::APInt(192,step.lo)*certain+first.lo;
+            note+="needs at least "+decimal(needed)+" bytes, limit "+std::to_string(*limit);
+        }
+    }
+    return note;
 }
 }
 
@@ -1145,8 +1190,13 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
             auto source=facts.find(edge.arguments[i]);
             auto target=params[i].id;
             if (merge) {
-                if (source==facts.end() || (facts.contains(target) && facts.at(target)!=source->second))
-                    facts.erase(target);
+                auto dest=facts.find(target);
+                if (dest==facts.end()) continue;
+                if (source==facts.end() || dest->second.root!=source->second.root) facts.erase(dest);
+                else {
+                    dest->second.bytes.include(source->second.bytes);
+                    dest->second.parts.include(source->second.parts);
+                }
             } else if (source!=facts.end()) facts.emplace(target,source->second);
         }
     };
@@ -1160,8 +1210,13 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
             std::optional<BlobSize> size;
             if (auto it=conversions.find(inst.result.id);it!=conversions.end()) {
                 const auto& conversion=it->second;
-                if (!conversion.exact()) continue;
-                size=BlobSize{conversion.range.lo};
+                if (conversion.range.lo>conversion.capacity) continue;
+                size=BlobSize{{conversion.range.lo,std::min(conversion.range.hi,conversion.capacity)}};
+                if (!conversion.exact()) {
+                    // Forward the interval while preserving the prefix diagnostic below.
+                    facts.emplace(inst.result.id,*size);
+                    continue;
+                }
             } else size=blob_result(inst,facts);
             if (!size) continue;
             facts.emplace(inst.result.id,*size);
@@ -1217,11 +1272,15 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
             auto seed=it->second;
             auto back=facts.find(edge->arguments[i]);
             if (back==facts.end() || back->second.root!=r) {facts.erase(it);continue;}
-            auto bytes=back->second.bytes-seed.bytes,parts=back->second.parts-seed.parts;
+            // The root occurs once, additively. Subtract the same endpoint
+            // of the seed to isolate the per-iteration contribution.
+            auto growth=[](PayloadBounds end,PayloadBounds start) {
+                return PayloadBounds{end.lo-start.lo,end.hi-start.hi};
+            };
+            auto bytes=growth(back->second.bytes,seed.bytes),parts=growth(back->second.parts,seed.parts);
             steps.emplace(r,BlobSize{bytes,parts});
-            if (bytes>(UINT64_MAX-seed.bytes)/loop.trips || parts>(UINT64_MAX-seed.parts)/loop.trips)
-                facts.erase(it);
-            else it->second={seed.bytes+bytes*loop.trips,seed.parts+parts*loop.trips};
+            if (!seed.bytes.add(bytes,loop.trips) || !seed.parts.add(parts,loop.trips)) facts.erase(it);
+            else it->second={seed.bytes,seed.parts};
         }
         // A single concat must read the header value directly and feed
         // its result back to that same parameter. Keep operand order.
@@ -1247,11 +1306,12 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
                 auto root=facts.at(id).root;
                 if (!root || !steps.contains(*root) || !facts.contains(*root) || carried.at(*root)!=id) continue;
                 if (escapes.contains(*root) || escapes.contains(id) || returned.contains(*root)) continue;
-                auto step=steps.at(*root).bytes,capacity=facts.at(*root).bytes;
+                if (!steps.at(*root).bytes.exact() || !facts.at(*root).bytes.exact()) continue;
+                auto step=steps.at(*root).bytes.lo,capacity=facts.at(*root).bytes.lo;
                 bool prepend=origin(inst.operands[1])==*root;
                 if (!prepend && origin(inst.operands[0])!=*root) continue;
                 if (!step || capacity>SYNTREL_BLOB_RESERVE_BYTES || (limit && capacity>*limit)) continue;
-                reservations->emplace(id,BlobReservation{facts.at(id).bytes-step,capacity,prepend});
+                reservations->emplace(id,BlobReservation{facts.at(id).bytes.lo-step,capacity,prepend});
             }
         }
         for (auto r:sites) {
@@ -1264,7 +1324,7 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
                 if (suggest) {
                     // With a positive step and a bounded reservation, the sum
                     // of all outputs is at most capacity squared.
-                    auto total=(size.bytes+capacity)*loop.trips/2;
+                    auto total=(size.bytes.lo+capacity)*loop.trips/2;
                     reports.at(r)+="\n    try --optimize-data: reuse the growing "+
                         std::string(reservations->at(r).prepend?"suffix":"prefix")+
                         " | if an exclusive reserve fits, copy "+std::to_string(capacity)+

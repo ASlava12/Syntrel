@@ -1757,7 +1757,79 @@ assert make(a, 2, 1).byte_length() == 4
     bounded = plan_for(dynamic, "--blob-bytes", "4")
     assert "dynamic prefix: at most 7 bytes on success | may exceed --blob-bytes limit 4" in bounded, bounded
     assert bounded.count("payload copied:") == 1 and "payload copied: 2 bytes" in bounded, bounded
-    assert "may exceed" not in plan_for(dynamic, "--blob-bytes", "7")
+    # The prefix fits seven bytes, but the encoded field adds two more.
+    bounded = plan_for(dynamic, "--blob-bytes", "7")
+    assert bounded.count("may exceed") == 1 and "output size: 2 to 9 bytes | may exceed" in bounded, bounded
+    assert "may exceed" not in plan_for(dynamic, "--blob-bytes", "9")
+
+    packet_bounds = """function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires n <= 6
+    val part = block.to_bytes(1 + 2 * n)
+    val field = b"F" + part
+    return b"|".join([b"ID", field, b"!"])
+
+val a = array.fill(65 as UInt[8], 32)
+assert pack(a, 0).byte_length() == 7
+assert pack(a, 3).byte_length() == 13
+assert pack(a, 6).byte_length() == 19
+"""
+    report = plan_for(packet_bounds, "--blob-bytes", "16")
+    assert "output size: 2 to 14 bytes" in report and report.count("may exceed") == 1, report
+    assert "output size: 7 to 19 bytes | may exceed --blob-bytes limit 16" in report, report
+    for mode in ("start", "start-jit"):
+        error = run(mode, "--blob-bytes", "16", source, error="E_LIMIT")[1]
+        assert "main.lsyn:5:12" in error, error
+    for report in profiles():
+        assert "Bytes join (output) | 39 bytes | calls 3 | max 19" in report, report
+        assert "Bytes concat (output) | 24 bytes | calls 3 | max 14" in report, report
+
+    variable_join = """function frame(borrow a: Array[UInt[8], 32], flag: Bool, n: UInt[64]) -> Bytes:
+    requires n <= 3
+    val parts = if flag:
+        [b"a"]
+    else:
+        [b"bb", b"", b"c"]
+    val separator = a.to_bytes(n)
+    return separator.join(parts)
+
+val a = array.fill(65 as UInt[8], 32)
+assert frame(a, true, 3).byte_length() == 1
+assert frame(a, false, 3).byte_length() == 9
+"""
+    report = plan_for(variable_join, "--blob-bytes", "8")
+    assert "output size: 1 to 9 bytes | may exceed" in report, report
+    for report in profiles():
+        assert "Bytes join (output) | 10 bytes | calls 2 | max 9" in report, report
+    report = plan_for("""function edges(borrow sep: Bytes) -> Bytes:
+    val empty: List[Bytes] = []
+    return sep.join(empty) + sep.join([b"abc"])
+assert edges(b"-") == b"abc"
+""")
+    assert "payload copied: 0 bytes" in report and report.count("payload copied: 3 bytes") == 2, report
+
+    variable_loop = """function repeat(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires n <= 3
+    val part = a.to_bytes(n + 1)
+    var output = b"!"
+    for i in range(4):
+        output = output + part
+    return output + b"."
+
+val a = array.fill(65 as UInt[8], 32)
+assert repeat(a, 2).byte_length() == 14
+"""
+    report = plan_for(variable_loop, "--blob-bytes", "4")
+    assert "range output: 14 to 44 bytes | 4 iterations | last output size: 5 to 17 bytes" in report, report
+    assert "may exceed --blob-bytes limit 4 from iteration 1" in report, report
+    assert "iteration 4 | needs at least 5 bytes, limit 4" in report, report
+    assert "output size: 6 to 18 bytes" in report, report
+    assert "exclusive reserve" not in plan_for(variable_loop, "--optimize-data")
+    for report in profiles():
+        assert "Bytes concat (output) | 34 bytes | calls 4 | max 13" in report, report
+    many = 2**64 - 2
+    report = plan_for(variable_loop.replace("range(4)", f"range({many})"))
+    assert f"range output: {many + many*(many+1)//2} to {many + 2*many*(many+1)} bytes" in report, report
+    assert "output size: 6 to 18 bytes" not in report, report
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
