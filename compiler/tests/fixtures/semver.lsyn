@@ -1,0 +1,29 @@
+from std.semver import Version, parse, before, satisfies
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val zero = Version(0, 0, 0)
+    val version = parse("1.75.2+build.007").value_or(zero)
+    assert version.major == 1 and version.minor == 75 and version.patch == 2 and version.build == "build.007"
+    for bad in ["", " 1.0.0", "1", "1.2", "1.2.*", "1.2.3.4", "01.2.3", "1.2.3-a..b", "1.2.3-00", "1.2.3+", "1.2.3-ä", "18446744073709551616.0.0"]:
+        assert parse(bad).is_none()
+    var last = zero
+    for value in ["1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1", "1.0.0"]:
+        val current = parse(value).value_or(zero)
+        assert before(last, current) and not before(current, last)
+        last = current
+    assert not before(last, parse("1.0.0+build").value_or(zero))
+    for req in ["*", "1", "^1.2", "~1.75", "=1.75", "1.75.*", ">= 1.75, < 2", "<=1.75", "=1.75.2+xyz"]:
+        assert satisfies(version, req) == Some(true)
+    for req in [">1.75", "<1.75", "<=1.74", "~1.74", "2.*", "<1", "^1.76"]:
+        assert satisfies(version, req) == Some(false)
+    for bad in ["", "^", "1.2,", "* , >=1", "x.0", "1.x.2", "1 || 2", ">=1.2.3,,<2", "01.2.3"]:
+        assert satisfies(version, bad).is_none()
+    assert satisfies(Version(0, 2, 5), "0.2.1") == Some(true)
+    assert satisfies(Version(0, 3, 0), "0.2.1") == Some(false)
+    assert satisfies(Version(0, 0, 2), "^0.0.1") == Some(false)
+    val beta = Version(1, 2, 3, "beta")
+    assert satisfies(beta, "*") == Some(false)
+    assert satisfies(beta, ">=1.2.3-alpha, <2") == Some(true)
+    assert satisfies(beta, ">=1.2.2-alpha") == Some(false)
+    return Ok(ExitStatus(0))

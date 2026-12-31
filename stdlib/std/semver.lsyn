@@ -1,0 +1,176 @@
+module std.semver
+from std import text
+
+type U = UInt[64]
+
+public struct Version:
+    major: U
+    minor: U
+    patch: U
+    prerelease: Text = ""
+    build: Text = ""
+
+function numeric(value: Text) -> Bool:
+    if value.is_empty():
+        return false
+    for b in value.encode_utf8():
+        if b < 48 or b > 57:
+            return false
+    return true
+
+function number(value: Text) -> Option[U]:
+    if not numeric(value) or (value.byte_length() > 1 and value.starts_with("0")):
+        return None
+    return value.parse_int::[U]().ok()
+
+function identifiers(value: Text, pre: Bool) -> Bool:
+    if value.is_empty() or value.starts_with(".") or value.ends_with(".") or value.contains(".."):
+        return false
+    for part in text.split(value, "."):
+        if pre and part.byte_length() > 1 and part.starts_with("0") and numeric(part):
+            return false
+        for b in part.encode_utf8():
+            if b != 45 and not (b >= 48 and b <= 57) and not (b >= 65 and b <= 90) and not (b >= 97 and b <= 122):
+                return false
+    return true
+
+struct Pattern:
+    base: Version
+    fields: U
+    wildcard: Bool
+
+function pattern(value: Text) -> Option[Pattern]:
+    var raw = value
+    var build = ""
+    var pre = ""
+    if case Some(pair) = text.split_once(raw, "+"):
+        val (left, right) = pair
+        if not identifiers(right, false):
+            return None
+        raw = left
+        build = right
+    if case Some(pair) = text.split_once(raw, "-"):
+        val (left, right) = pair
+        if not identifiers(right, true):
+            return None
+        raw = left
+        pre = right
+    if raw.is_empty() or raw.ends_with("."):
+        return None
+    var parts: List[U] = []
+    var wildcard = false
+    var count: U = 0
+    for field in text.split(raw, "."):
+        count += 1
+        if count > 3:
+            return None
+        if field == "*" or field == "x" or field == "X":
+            wildcard = true
+        elif wildcard:
+            return None
+        else:
+            parts.append(number(field)?)
+    val fields = parts.length()
+    if fields < 3 and (pre != "" or build != ""):
+        return None
+    if fields == 0 and count != 1:
+        return None
+    while parts.length() < 3:
+        parts.append(0)
+    return Some(Pattern(Version(parts[0], parts[1], parts[2], pre, build), fields, wildcard))
+
+public function parse(value: Text) -> Option[Version]:
+    val parsed = pattern(value)?
+    if parsed.fields != 3:
+        return None
+    return Some(parsed.base)
+
+# Numeric prerelease identifiers may exceed the size of a machine integer.
+function earlier(left: Text, right: Text) -> Bool:
+    if left == "" or right == "":
+        return left != ""
+    var a: List[Text] = []
+    var b: List[Text] = []
+    for part in text.split(left, "."):
+        a.append(part)
+    for part in text.split(right, "."):
+        b.append(part)
+    var i: U = 0
+    while i < a.length() and i < b.length():
+        val x = a[i]
+        val y = b[i]
+        if x != y:
+            val xn = numeric(x)
+            val yn = numeric(y)
+            if xn != yn:
+                return xn
+            if xn and x.byte_length() != y.byte_length():
+                return x.byte_length() < y.byte_length()
+            return x < y
+        i += 1
+    return a.length() < b.length()
+
+public function before(a: Version, b: Version) -> Bool:
+    if a.major != b.major:
+        return a.major < b.major
+    if a.minor != b.minor:
+        return a.minor < b.minor
+    if a.patch != b.patch:
+        return a.patch < b.patch
+    return earlier(a.prerelease, b.prerelease)
+
+function accepts(v: Version, op: Text, p: Pattern) -> Bool:
+    val base = p.base
+    if p.fields == 0:
+        return true
+    val major = v.major == base.major
+    val minor = major and (p.fields < 2 or v.minor == base.minor)
+    val equal = minor and (p.fields < 3 or v.patch == base.patch) and v.prerelease == base.prerelease
+    if op == "=" or (op == "" and p.wildcard):
+        return equal
+    if op == "~":
+        return minor and not before(v, base)
+    if op == "^" or op == "":
+        if not major or before(v, base):
+            return false
+        if base.major != 0 or p.fields == 1:
+            return true
+        return minor and (base.minor != 0 or p.fields < 3 or v.patch == base.patch)
+    if op == ">=" or op == "<=":
+        if equal:
+            return true
+    if p.fields == 1 and major or p.fields == 2 and minor:
+        return false
+    if op == ">" or op == ">=":
+        return before(base, v)
+    return before(v, base)
+
+# Cargo-style comma-separated intersections. None denotes a malformed
+# requirement, distinct from a well-formed range which excludes the version.
+public function satisfies(v: Version, requirement: Text) -> Option[Bool]:
+    val value = requirement.trim()
+    if value.is_empty() or value.ends_with(","):
+        return None
+    var allowed = true
+    var release = v.prerelease.is_empty()
+    var count: U = 0
+    for section in text.split(value, ","):
+        count += 1
+        if count > 32:
+            return None
+        var token = section.trim()
+        var op = ""
+        for prefix in [">=", "<=", ">", "<", "=", "^", "~"]:
+            if case Some(rest) = text.strip_prefix(token, prefix):
+                op = prefix
+                token = rest.trim()
+                break
+        val p = pattern(token)?
+        if p.fields == 0 and (op != "" or value != token):
+            return None
+        if not accepts(v, op, p):
+            allowed = false
+        val base = p.base
+        if base.prerelease != "" and base.major == v.major and base.minor == v.minor and base.patch == v.patch:
+            release = true
+    return Some(allowed and release)

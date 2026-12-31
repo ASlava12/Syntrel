@@ -890,6 +890,8 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_utf8_boundaries.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_regex COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_regex.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_semver COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_semver.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_timestamp COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_timestamp.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_unicode COMMAND "${Python3_EXECUTABLE}"
