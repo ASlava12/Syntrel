@@ -7443,14 +7443,14 @@ private:
     }
     Expression process_call(const Expr& input,std::size_t nesting,bool pipeline,bool shell) {
         const auto& s=input.span;
-        static const std::string shell_names[]{"command","directory","timeout_ms","stdin","tail_bytes"};
+        static const std::string shell_names[]{"command","directory","timeout_ms","stdin","tail_bytes","environment"};
         static const std::string capture_names[]{"executable","arguments","timeout_ms","stdin","max_output_bytes"};
         static const std::string pipeline_names[]{"commands","timeout_ms","stdin","max_output_bytes"};
         const std::span<const std::string> names=shell?std::span<const std::string>(shell_names):
                                                          pipeline?std::span<const std::string>(pipeline_names):
                                                          std::span<const std::string>(capture_names);
         if (input.args.empty() || !input.specialization.empty())
-            fail("E_ARGUMENT",shell?"process.shell expects command and directory, then optional timeout_ms, stdin, tail_bytes":
+            fail("E_ARGUMENT",shell?"process.shell expects command and directory, then optional timeout_ms, stdin, tail_bytes, environment":
                               pipeline?"process.pipeline expects commands and optional timeout_ms, stdin, max_output_bytes":
                                         "process.capture expects executable and optional arguments, timeout_ms, stdin, max_output_bytes",s);
         Expression out{pipeline?ExprKind::ProcessPipeline:ExprKind::ProcessCapture,
@@ -7462,7 +7462,7 @@ private:
         }
         if (out.order[0]==UINT32_MAX) fail("E_ARGUMENT","missing required parameter '"+names[0]+"'",s);
         auto words=Type::list(Type::text());
-        const auto timeout=names.size()-3;
+        const auto timeout=pipeline?1u:2u;
         for (std::size_t i=0;i<input.args.size();++i) {
             const auto& arg=input.args[i];
             auto pos=positions[i];
@@ -7471,7 +7471,7 @@ private:
             if (pos==timeout) out.args.push_back(timeout_argument(arg,nesting+1));
             else {
                 auto type=pos==0?(pipeline?Type::list(words):Type::text()):pos==1?(shell?Type::text():words):
-                          pos==timeout+1?Type::bytes():Type::natural(64);
+                          pos==timeout+1?Type::bytes():pos==5?words:Type::natural(64);
                 out.args.push_back(expr(arg,nesting+1,&type));
                 expect(out.args.back().type,type,arg.span);
             }
@@ -7484,6 +7484,14 @@ private:
         if (out.order[timeout]==UINT32_MAX) {
             out.order[timeout]=out.args.size();
             out.args.push_back({ExprKind::VariantConstruct,Type::option(Type::natural(32)),{},{},{},{},s,0});
+        }
+        if (shell) {
+            if (out.order[5]==UINT32_MAX) out.order.pop_back();
+            else if (out.order[4]==UINT32_MAX) {
+                out.order[4]=out.args.size();
+                auto u64=Type::natural(64);
+                out.args.push_back({ExprKind::Literal,u64,{},{},{},Value::integer(u64,llvm::APInt(64,UINT64_MAX)),s});
+            }
         }
         if (out.order.back()==UINT32_MAX) {
             out.order.pop_back();

@@ -70,7 +70,7 @@ static void quote(std::wstring& line,const std::wstring& arg) {
     line+=L'"';
 }
 struct Stage {
-    std::wstring path,line,directory;
+    std::wstring path,line,directory,environment;
     Handle process,thread;
     bool finished=false;
 };
@@ -115,6 +115,34 @@ static syntrel_child_status drain(Handle& pipe,std::string& data,const std::stri
     return SYNTREL_CHILD_OK;
 }
 
+// Build a sorted double-NUL-terminated block without changing the parent.
+static bool environment_block(const Command& command,std::wstring& result) {
+    if (command.environment.empty()) return true;
+    auto less=[](const std::wstring& a,const std::wstring& b) {
+        return CompareStringOrdinal(a.c_str(),-1,b.c_str(),-1,TRUE)==CSTR_LESS_THAN;
+    };
+    std::map<std::wstring,std::wstring,decltype(less)> entries(less);
+    auto inherited=GetEnvironmentStringsW();
+    if (!inherited) return false;
+    std::unique_ptr<wchar_t,decltype(&FreeEnvironmentStringsW)> guard(inherited,&FreeEnvironmentStringsW);
+    for (auto p=inherited;*p;p+=std::wcslen(p)+1) {
+        std::wstring pair(p);
+        auto split=pair.find(L'=',1); // retain drive-specific entries such as =C:
+        if (split!=pair.npos) entries[pair.substr(0,split)]=pair;
+    }
+    for (auto item:command.environment) {
+        auto pair=wide(item);
+        if (pair.empty()) return false;
+        entries[pair.substr(0,pair.find(L'='))]=pair;
+    }
+    for (const auto& entry:entries) {
+        result+=entry.second;
+        result.push_back(L'\0');
+    }
+    result.push_back(L'\0');
+    return true;
+}
+
 static Capture capture(std::span<const Command> commands,std::optional<uint32_t> timeout,
                        uint64_t limit,uint64_t headroom,std::string_view input,const OutputSink* sink) {
     if (commands.empty()) return {SYNTREL_CHILD_INVALID_PATH};
@@ -135,6 +163,7 @@ static Capture capture(std::span<const Command> commands,std::optional<uint32_t>
             if (!size || size>MAX_PATH) return error(i,SYNTREL_CHILD_UNAVAILABLE);
             stage.path=std::wstring(system,size)+L"\\cmd.exe";
             stage.directory=wide(*cmd.directory);
+            if (!environment_block(cmd,stage.environment)) return error(i,SYNTREL_CHILD_SPAWN_FAILED);
             if (stage.directory.empty()) return error(i,SYNTREL_CHILD_INVALID_PATH);
             const auto script=cmd.argument_at(cmd.arguments,1);
             if (script.size()>4*8191) return error(i,SYNTREL_CHILD_ARGUMENTS_TOO_LARGE);
@@ -191,7 +220,8 @@ static Capture capture(std::span<const Command> commands,std::optional<uint32_t>
         info.lpAttributeList=attributes.value;
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(stage.path.c_str(),stage.line.data(),nullptr,nullptr,TRUE,
-                CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,
+                CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT|CREATE_UNICODE_ENVIRONMENT,
+                stage.environment.empty()?nullptr:stage.environment.data(),
                 stage.directory.empty()?nullptr:stage.directory.c_str(),&info.StartupInfo,&pi))
             return error(i,spawn_error(GetLastError()));
         stage.process.reset(pi.hProcess);

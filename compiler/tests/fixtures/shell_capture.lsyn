@@ -23,4 +23,13 @@ function main(args: List[Text]) -> Result[ExitStatus, ProcessError]:
         val bulk = process.shell(args[2], here, timeout_ms = 10000, tail_bytes = 12)?
         assert bulk.status == ProcessStatus.Exited(0)
         assert bulk.stdout == b"last-12-byte"
+    if args.length() > 3:
+        val custom = process.shell(args[3], here, environment = ["SYNTREL_SAMPLE=child=value", "NEW_VALUE=two words"])?
+        assert custom.stdout.decode_utf8().value_or("").trim() == "child=value:two words"
+        val inherited = process.shell(args[3], here)?
+        assert inherited.stdout.decode_utf8().value_or("").trim() == "parent:previous"
+        val short = process.shell(args[3], here, environment = ["SYNTREL_SAMPLE=child"], tail_bytes = 12)?
+        assert short.stdout.byte_length() == 12
+        for bad in [["missing"], ["=bad"], ["NAME=val\0ue"], ["A=x", "A=y"]]:
+            assert process.shell(args[3], here, environment = bad).is_err()
     return Ok(ExitStatus(0))
