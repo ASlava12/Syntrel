@@ -46,7 +46,9 @@ void report(const Profile& profile,int32_t status,uint64_t big,uint64_t blob,uin
     if (profile.failed) std::cerr<<"  incomplete data cost report\n";
     // Insertion into a fixed-size top ten preserves source order for ties.
     std::array<const std::pair<const Key,Row>*,10> top{};
+    lang::detail::BufferTotals totals;
     for (const auto& entry:profile.rows) {
+        totals.add(entry.second.buffers);
         if (std::get<2>(entry.first)!="output") work-=std::min(work,entry.second.bytes);
         for (auto it=top.begin();it!=top.end();++it) {
             if (*it && (*it)->second.bytes>=entry.second.bytes) continue;
@@ -55,6 +57,7 @@ void report(const Profile& profile,int32_t status,uint64_t big,uint64_t blob,uin
             break;
         }
     }
+    totals.print(std::cerr);
     if (work) std::cerr<<"  list work without a completed site: "<<work<<" bytes\n";
     if (profile.rows.size()>top.size()) std::cerr<<"  showing 10 of "<<profile.rows.size()<<" sites\n";
     for (auto* entry:top) {

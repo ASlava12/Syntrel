@@ -61,6 +61,45 @@ struct BufferCosts {
                              <<" bytes | old slots copied "<<copied<<" bytes\n";
     }
 };
+// Aggregate every measured row before presentation truncates to ten sites.
+// A slot buffer is not a general allocator event. Blob capacities overlap.
+struct BufferTotals {
+    std::uint64_t list_sites{},buffers{},reserved{},slots_copied{};
+    std::uint64_t blob_sites{},payload_copied{},shared{};
+    void add(const BufferCosts& row) {
+        if (!row.measured) return;
+        auto sum=[](auto& total,auto n){total=n>UINT64_MAX-total?UINT64_MAX:total+n;};
+        if (row.blob) {
+            ++blob_sites;
+            sum(payload_copied,row.copied);
+            sum(shared,row.shared);
+        } else {
+            ++list_sites;
+            sum(buffers,row.buffers);
+            sum(reserved,row.reserved);
+            sum(slots_copied,row.copied);
+        }
+    }
+    template<class Stream> void print(Stream& out) const {
+        auto count=[&](auto n) {
+            if (n==UINT64_MAX) out<<"at least ";
+            out<<n;
+        };
+        if (list_sites) {
+            out<<"  measured List | sites "<<list_sites<<" | slot buffers ";
+            count(buffers);
+            out<<" | reserved ";count(reserved);
+            out<<" bytes | old slots copied ";count(slots_copied);
+            out<<" bytes\n";
+        }
+        if (blob_sites) {
+            out<<"  measured Text/Bytes | sites "<<blob_sites<<" | copied ";
+            count(payload_copied);
+            out<<" bytes | shared ";count(shared);
+            out<<" bytes\n";
+        }
+    }
+};
 constexpr const char* cost_mode(CostKind kind) {
     switch (kind) {
     case CostKind::Text: case CostKind::Bytes:return "output";

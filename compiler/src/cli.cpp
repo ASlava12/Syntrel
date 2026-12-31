@@ -391,13 +391,16 @@ void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,cons
     // The map's source order breaks ties deterministically.
     std::vector<decltype(costs.sites)::const_iterator> rows;
     auto remaining=metrics.list_work_bytes;
+    detail::BufferTotals totals;
     for (auto it=costs.sites.begin();it!=costs.sites.end();++it) {
         rows.push_back(it);
+        totals.add(it->second.buffers);
         // Blob outputs are independent of the list budget. Reconcile all
         // charged rows before truncating to the ten most expensive sites.
         if (std::get<4>(it->first)!="output")
             remaining-=std::min(remaining,it->second.bytes);
     }
+    totals.print(std::cerr);
     if (remaining) std::cerr<<"  list work without a completed site: "<<remaining<<" bytes\n";
     std::stable_sort(rows.begin(),rows.end(),[](auto a,auto b){return a->second.bytes>b->second.bytes;});
     if (rows.size()>10) std::cerr<<"  showing 10 of "<<rows.size()<<" sites\n";

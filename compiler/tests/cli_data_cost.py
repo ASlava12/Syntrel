@@ -46,7 +46,7 @@ assert run("start-jit", lesson) == ("", "")
 run("start-jit", "--data-cost", "--data-cost", lesson, error="duplicate --data-cost")
 
 def logical_rows(report):
-    return [line for line in report.splitlines()[1:] if not line.startswith(("    new slot buffers:", "    payload copied:"))]
+    return [line for line in report.splitlines()[1:] if not line.startswith(("    new slot buffers:", "    payload copied:", "  measured "))]
 
 
 for example in (lesson, lesson.with_name("data_cost_branch.lsyn"), lesson.with_name("data_cost_calls.lsyn"),
@@ -85,6 +85,9 @@ with tempfile.TemporaryDirectory() as work:
     original = run("start-jit", "--data-cost", example)[1]
     assert "new slot buffers: 64 | reserved 16640 bytes | old slots copied 16128 bytes" in original, original
     assert "payload copied: 4160 bytes | shared 0 bytes" in original, original
+    assert "measured List | sites 2 | slot buffers 64 | reserved 16640 bytes | old slots copied 16128 bytes" in original, original
+    assert "measured Text/Bytes | sites 2 | copied 4288 bytes | shared 0 bytes" in original, original
+    assert "  measured " not in run("start", "--data-cost", example)[1]
     partial = run("check", "--data-cost", passes[0], passes[2], example)[1]
     assert partial.count(hint) == 1 and "buffer allocations 7 -> 1, old slots copied 63 -> 0" in partial, partial
     assert hint not in run("check", "--data-cost", all_data, example)[1]
@@ -132,6 +135,8 @@ with tempfile.TemporaryDirectory() as work:
         report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr
         assert "list work: 2208 |" in report and "new slot buffers: 1 | reserved 512 bytes | old slots copied 0 bytes" in report, report
         assert "payload copied: 128 bytes | shared 4032 bytes" in report, report
+        assert "measured List | sites 2 | slot buffers 1 | reserved 512 bytes | old slots copied 0 bytes" in report, report
+        assert "measured Text/Bytes | sites 2 | copied 256 bytes | shared 4032 bytes" in report, report
         return report
     for level in ("-O0", "-O2"):
         run("build", level, *passes, "--data-cost", example, output)
@@ -1833,6 +1838,17 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     _, report = execute(app)
     assert "showing 10 of 25" in report and report.count("  at: ") == 10, report
     assert "without a completed site" not in report, report
+
+    # Six buffers of 1, 2, 4, 8, 16, 32 slots. Some growth occurs below the top ten.
+    totals = "measured List | sites 25 | slot buffers 6 | reserved 504 bytes | old slots copied 248 bytes"
+    for received in (report, run("start-jit", "--data-cost", source)[1]):
+        assert totals in received and "measured Text/Bytes" not in received, received
+    source.write_text('var a = "x"\n' + 'a = a + "x"\n' * 12 + 'assert a.byte_length() == 13\n')
+    run("build", "--data-cost", source, app)
+    _, report = execute(app)
+    for received in (report, run("start-jit", "--data-cost", source)[1]):
+        assert "showing 10 of 12" in received and "measured List" not in received, received
+        assert "measured Text/Bytes | sites 12 | copied 90 bytes | shared 0 bytes" in received, received
 
     # Move a callee or condition while keeping the update's offset unchanged.
     for example, limit, positions, label, moved, line in [
