@@ -977,6 +977,8 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_strings.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_json_bytes COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_bytes.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_remove_if COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_remove_if.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_file_limits COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_file_limits.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_file_limits PROPERTIES TIMEOUT 120)

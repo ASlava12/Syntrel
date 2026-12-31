@@ -52,7 +52,8 @@ struct Blocks {
     std::string_view (*at)(const void*,std::size_t);
 };
 syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,uint64_t expected,
-                                  std::string_view prefix,bool replace);
+                                  std::string_view prefix,bool replace,bool remove=false);
+syntrel_file_status remove_if(std::string_view path,std::string_view expected,uint64_t& remaining);
 syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,bool sync_data);
 syntrel_file_status append(std::string_view path,std::string_view bytes,uint64_t& remaining,uint64_t expected,
                            std::string_view prefix={},bool replace=false);

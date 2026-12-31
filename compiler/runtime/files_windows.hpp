@@ -293,7 +293,7 @@ inline bool owned(HANDLE file,PrivateFile& security) {
 }
 
 inline syntrel_file_status commit(const std::wstring& name,Blocks blocks,uint64_t size,uint64_t& remaining,
-                                  uint64_t expected,std::string_view prefix,bool replace) {
+                                  uint64_t expected,std::string_view prefix,bool replace,bool remove) {
     constexpr DWORD flags=FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS;
     constexpr DWORD share=FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE;
     const bool create=!expected && !replace && prefix.empty();
@@ -313,7 +313,7 @@ inline syntrel_file_status commit(const std::wstring& name,Blocks blocks,uint64_
     CommitLock lock;
     if (auto status=lock.acquire(id);status!=SYNTREL_FILE_OK) return status;
     Handle file;
-    DWORD access=GENERIC_WRITE|(prefix.empty()?0:GENERIC_READ);
+    DWORD access=(remove?DELETE|READ_CONTROL:GENERIC_WRITE)|(prefix.empty()?0:GENERIC_READ);
     file.value=CreateFileW(name.c_str(),access,FILE_SHARE_READ,nullptr,OPEN_EXISTING,flags,nullptr);
     if (file.value==INVALID_HANDLE_VALUE)
         return GetLastError()==ERROR_FILE_NOT_FOUND?SYNTREL_FILE_SIZE_CHANGED:error();
@@ -342,6 +342,11 @@ inline syntrel_file_status commit(const std::wstring& name,Blocks blocks,uint64_
         return send_blocks(file.value,blocks,true,false);
     }
     if (info.nNumberOfLinks!=1 || !owned(file.value,security)) return SYNTREL_FILE_PERMISSION_DENIED;
+    if (remove) {
+        FILE_DISPOSITION_INFO disposition{TRUE};
+        if (!SetFileInformationByHandle(file.value,FileDispositionInfo,&disposition,sizeof disposition)) return error();
+        return SYNTREL_FILE_OK;
+    }
     if (remaining!=UINT64_MAX) remaining-=size;
     return publish(name,blocks,true,&file);
 }

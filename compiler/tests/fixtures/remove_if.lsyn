@@ -1,0 +1,14 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, FileError]:
+    val path = args[0]
+    val expected = b"abc\0def"
+    if args[1] == "refuse":
+        assert files.remove_if(path, expected).is_err()
+    elif args[1] == "empty":
+        assert files.remove_if(path, b"")?
+    else:
+        assert not files.remove_if(path, b"abc")?
+        assert not files.remove_if(path, b"abc\0deg")?
+        assert files.read_bytes(path)? == expected
+        assert files.remove_if(path = path, expected = expected)?
+    return Ok(ExitStatus(0))

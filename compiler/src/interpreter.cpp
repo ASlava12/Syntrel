@@ -1734,7 +1734,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         Value::blob(Type::bytes(),std::move(reply.bytes))}),budget,inst.span);
                     break;
                 }
-                case Op::FilesReadText: case Op::FilesReadBytes: case Op::FilesReadAt: case Op::FilesWriteText: case Op::FilesWriteBytes: case Op::FilesReplaceBytes: case Op::FilesAppendBytes: {
+                case Op::FilesReadText: case Op::FilesReadBytes: case Op::FilesReadAt: case Op::FilesWriteText: case Op::FilesWriteBytes: case Op::FilesRemoveIf: case Op::FilesReplaceBytes: case Op::FilesAppendBytes: {
                     files::ReadResult outcome{SYNTREL_FILE_UNAVAILABLE};
                     if (file_access!=FileAccess::Unavailable) {
                         if (inst.op==Op::FilesReadAt)
@@ -1745,6 +1745,8 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                                 std::min<uint64_t>(budget.blob_bytes,args[1]->bits.getZExtValue()):budget.blob_bytes,
                                 budget.limit.blob-budget.used.blob,
                                 file_remaining,inst.op==Op::FilesReadText);
+                        else if (inst.op==Op::FilesRemoveIf)
+                            outcome.status=files::remove_if(a.data,args[1]->data,file_remaining);
                         else if (args[1]->type.is_list()) {
                             auto items=args[1]->items();
                             files::Blocks blocks{items.data(),items.size(),[](const void* src,std::size_t i)->std::string_view {
@@ -1766,7 +1768,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     if (outcome.status==SYNTREL_FILE_MEMORY)
                         throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);
                     if (outcome.status==SYNTREL_FILE_OK || outcome.status==SYNTREL_FILE_SIZE_CHANGED) {
-                        auto value=(inst.op==Op::FilesAppendBytes || inst.op==Op::FilesReplaceBytes)?Value::boolean(outcome.status==SYNTREL_FILE_OK):is_file_read(inst.op)?
+                        auto value=(inst.op==Op::FilesRemoveIf || inst.op==Op::FilesAppendBytes || inst.op==Op::FilesReplaceBytes)?Value::boolean(outcome.status==SYNTREL_FILE_OK):is_file_read(inst.op)?
                             Value::blob(inst.result.type.type_arguments[0],std::move(outcome.bytes)):Value::unit();
                         std::vector<Value> payload;
                         payload.push_back(std::move(value));

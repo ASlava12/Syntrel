@@ -436,6 +436,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         add("syntrel_files_write",&syntrel_files_write);
         add("syntrel_files_commit_blocks",&syntrel_files_commit_blocks);
         add("syntrel_files_write_blocks",&syntrel_files_write_blocks);
+        add("syntrel_files_remove_if",&syntrel_files_remove_if);
         add("syntrel_files_commit",&syntrel_files_commit);
         add("syntrel_files_append",&syntrel_files_append);
         add("syntrel_files_write_with_sync",&syntrel_files_write_with_sync);

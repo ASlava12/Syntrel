@@ -674,13 +674,14 @@ syntrel_file_status write(std::string_view path,std::string_view bytes,uint64_t&
     return write_blocks(path,single(bytes),remaining,sync_data);
 }
 syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,uint64_t expected,
-                                  std::string_view prefix,bool replace) {
+                                  std::string_view prefix,bool replace,bool remove) {
+    if (remove && (!replace || prefix.size()!=expected || blocks.count!=0)) return SYNTREL_FILE_IO_FAILURE;
     try {
         auto name=win::local_path(path);
         if (name.empty()) return SYNTREL_FILE_INVALID_PATH;
         auto size=measure(blocks,remaining);
         if (!size) return SYNTREL_FILE_BUDGET;
-        return win::commit(name,blocks,*size,remaining,expected,prefix,replace);
+        return win::commit(name,blocks,*size,remaining,expected,prefix,replace,remove);
     } catch (const std::bad_alloc&) {return SYNTREL_FILE_MEMORY;}
       catch (const std::length_error&) {return SYNTREL_FILE_MEMORY;}
 }
@@ -725,7 +726,8 @@ static syntrel_file_status send_all(int fd,Blocks blocks,detail::WriteCall send_
 static syntrel_file_status publish(std::string_view,Blocks,uint64_t&,detail::WriteCall,detail::SyncCall,int);
 
 syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,uint64_t expected,
-                                  std::string_view prefix,bool replace) {
+                                  std::string_view prefix,bool replace,bool remove) {
+    if (remove && (!replace || prefix.size()!=expected || blocks.count!=0)) return SYNTREL_FILE_IO_FAILURE;
     if (!valid_path(path)) return SYNTREL_FILE_INVALID_PATH;
     auto size=measure(blocks,remaining);
     if (!size) return SYNTREL_FILE_BUDGET;
@@ -768,6 +770,10 @@ syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& 
         }
         if (replace) {
             if (info.st_nlink!=1 || info.st_uid!=::geteuid()) return SYNTREL_FILE_PERMISSION_DENIED;
+            if (remove) {
+                if (!locked.at(AT_FDCWD,name.c_str())) return SYNTREL_FILE_SIZE_CHANGED;
+                return ::unlink(name.c_str())==0?SYNTREL_FILE_OK:write_error(errno);
+            }
             return publish(path,blocks,remaining,::write,::fsync,fd.value);
         }
         struct rlimit limit{};
@@ -1012,7 +1018,7 @@ ReadResult next_line(Streams&,uint64_t,uint64_t&,uint64_t) {return {SYNTREL_FILE
 ReadResult next_text(Streams&,uint64_t,uint64_t&) {return {SYNTREL_FILE_UNAVAILABLE};}
 ReadResult read_at(std::string_view,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t&,ReadGate) {return {SYNTREL_FILE_UNAVAILABLE};}
 ReadResult read(std::string_view,uint64_t,uint64_t,uint64_t&,bool,ReadGate) {return {SYNTREL_FILE_UNAVAILABLE};}
-syntrel_file_status commit_blocks(std::string_view,Blocks,uint64_t&,uint64_t,std::string_view,bool) {return SYNTREL_FILE_UNAVAILABLE;}
+syntrel_file_status commit_blocks(std::string_view,Blocks,uint64_t&,uint64_t,std::string_view,bool,bool) {return SYNTREL_FILE_UNAVAILABLE;}
 syntrel_file_status write_blocks(std::string_view,Blocks,uint64_t&,bool) {return SYNTREL_FILE_UNAVAILABLE;}
 syntrel_file_status append(std::string_view,std::string_view,uint64_t&,uint64_t,std::string_view,bool) {return SYNTREL_FILE_UNAVAILABLE;}
 syntrel_file_status write(std::string_view,std::string_view,uint64_t&,bool) {return SYNTREL_FILE_UNAVAILABLE;}
@@ -1120,6 +1126,13 @@ extern "C" uint32_t syntrel_files_write_blocks(const uint8_t* path,uint64_t path
                                                uint64_t* remaining,uint32_t sync_data) {
     if ((count && !slots) || count>SIZE_MAX/sizeof(syntrel_blob*)) return SYNTREL_FILE_IO_FAILURE;
     return lang::files::write_blocks(view(path,path_size),{slots,static_cast<std::size_t>(count),block_at},*remaining,sync_data!=0);
+}
+syntrel_file_status lang::files::remove_if(std::string_view path,std::string_view expected,uint64_t& remaining) {
+    return commit_blocks(path,{},remaining,expected.size(),expected,true,true);
+}
+extern "C" uint32_t syntrel_files_remove_if(const uint8_t* path,uint64_t path_size,const uint8_t* expected,uint64_t size,
+                                            uint64_t* remaining) {
+    return lang::files::remove_if(view(path,path_size),view(expected,size),*remaining);
 }
 extern "C" uint32_t syntrel_files_commit(const uint8_t* path,uint64_t path_size,const uint8_t* data,uint64_t size,
                                           uint64_t* remaining,uint64_t expected,const uint8_t* prefix,uint64_t prefix_size,uint32_t replace) {

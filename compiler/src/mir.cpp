@@ -1631,6 +1631,12 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         expect(args[2],Type::natural(64),s);
         expect(inst.result.type,Type::result(Type::bytes(),Type::file_error()),s);
         break;
+    case Op::FilesRemoveIf:
+        arity(2);
+        expect(args[0],Type::text(),s);
+        expect(args[1],Type::bytes(),s);
+        expect(inst.result.type,Type::result(Type::boolean(),Type::file_error()),s);
+        break;
     case Op::FilesAppendBytes: case Op::FilesReplaceBytes:
         if (inst.op==Op::FilesReplaceBytes || args.size()==4) {
             arity(4);
