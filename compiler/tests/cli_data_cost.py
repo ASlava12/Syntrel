@@ -173,7 +173,61 @@ ignore symbol(true)
     check_work("var rows = [[1,2]]\nrows.append([3,4,5])\n", ["reuse 184"],
                ["append (reuse) | 184 bytes"])
     check_work("function make() -> List[Int]:\n    return [1, 2]\nvar a = make()\na.append(3)\n",
-               ["reuse 40 | detach unknown"], ["append (detach nonlocal) | 152 bytes"])
+               ["reuse 40 | detach 152"], ["append (detach nonlocal) | 152 bytes"])
+    flow = lesson.with_name("list_work_flow.lsyn").read_text()
+    check_work(flow, ["reuse 40 | detach 152"], ["append (detach nonlocal) | 152 bytes"])
+    check_work(flow.replace("[3, 4]", "[3, 4, 5]"), ["reuse 40 | detach unknown"],
+               ["append (detach nonlocal) | 152 bytes"])
+    check_work("""function append_one(xs: List[Int], x: Int) -> List[Int]:
+    var items = xs
+    items.append(x)
+    return items
+
+var a = append_one([1, 2], 3)
+a.append(4)
+ignore a
+""", ["reuse 40 | detach 192"], ["append (detach nonlocal) | 192 bytes"])
+    check_work("""function choose(flag: Bool):
+    var a = [1, 2]
+    if flag:
+        a = [3, 4]
+    a.insert(0, 5)
+    assert a.length() == 3
+
+choose(true)
+choose(false)
+""", ["in place 104 | detach 152"], ["insert (shift) | 208 bytes | calls 2 | max 104"])
+    # The number of shifted slots stays known even if the UTF-8 payload varies.
+    check_work("""function test(flag: Bool):
+    var a = ["a", "b"]
+    if flag:
+        a = ["я", "🌱"]
+    a.insert(1, "x")
+    ignore a
+
+test(true)
+test(false)
+""", ["in place 65 | detach unknown"], ["insert (shift) | 130 bytes | calls 2 | max 65"])
+    stable = """var a = [1, 2]
+for i in range(0, 3):
+    a[0] = 4
+a.insert(0, 5)
+assert a.length() == 3
+"""
+    check_work(stable, ["reuse 40 | detach 112", "in place 104 | detach 152"],
+               ["insert (shift) | 104 bytes"])
+    # Neither the loop body nor its successor can use the first iteration's cost.
+    source.write_text(stable.replace("a[0] = 4", "a.insert(0, 4)").replace("== 3", "== 6"))
+    assert "logical bytes per update" not in run("check", "--data-cost", source)[1]
+    assert "insert (shift) | 200 bytes" in run("start", "--data-cost", source)[1]
+    check_work("""function make(n: Int) -> List[Int]:
+    if n == 0:
+        return [1, 2]
+    return make(n - 1)
+var a = make(2)
+a.append(3)
+ignore a
+""", ["reuse 40 | detach unknown"], ["append (detach nonlocal) | 152 bytes"])
     source.write_text("function add(x: Int):\n    var a = [1, 2]\n    a.append(x)\nadd(3)\n")
     assert "logical bytes per update" not in run("check", "--data-cost", source)[1]
 

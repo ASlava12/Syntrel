@@ -131,19 +131,94 @@ bool collection_update(const Instruction& inst) {
         (inst.op==Op::Add && inst.result.type.is_list());
 }
 
+namespace {
+// Keep only facts common to every incoming value. A missing map entry is
+// unvisited, whereas an empty Shape has already lost all three facts.
+using Size=std::optional<std::size_t>;
+struct Shape {
+    Size count;
+    Size payload; // Excludes slots and the outer header.
+    Size uniform; // Payload of any one element, for removal/replacement.
+    bool merge(Shape other) {
+        bool changed=false;
+        auto agree=[&](Size& a,Size b) {
+            if (a && a!=b) {a.reset();changed=true;}
+        };
+        agree(count,other.count);
+        agree(payload,other.payload);
+        agree(uniform,other.uniform);
+        return changed;
+    }
+};
+
+struct ListAnalysis {
+    const VerifiedModule& module;
+    std::size_t& call_budget;
+    const Function& fn;
+    const ListAnalysis* parent=nullptr;
+    std::unordered_map<Reg,Shape> lists{};
+    std::unordered_map<Reg,const Value*> literals{};
+    std::unordered_map<Reg,std::string> costs{};
+
+    Shape run(unsigned depth);
+    void evaluate(const Block& block,unsigned depth);
+
+    bool active(const Function& callee) const {
+        for (auto frame=this;frame;frame=frame->parent)
+            if (&frame->fn==&callee) return true;
+        return false;
+    }
+};
+
+Shape ListAnalysis::run(unsigned depth) {
+    // A large callee must not consume the budget for the caller's own CFG.
+    std::size_t root_budget=1000000;
+    auto& fuel=depth?call_budget:root_budget;
+    std::deque<BlockId> pending{0};
+    std::unordered_set<BlockId> reached{0},queued{0};
+    std::optional<Shape> returned;
+    while (!pending.empty()) {
+        auto id=pending.front();
+        pending.pop_front();
+        queued.erase(id);
+        const auto& block=fn.blocks[id];
+        // Never publish speculative costs if the worklist cannot converge
+        // within budget. The caller treats an incomplete result as unknown.
+        auto spend=[&](std::size_t n) {
+            if (n>fuel) {costs.clear();fuel=0;return false;}
+            fuel-=n;
+            return true;
+        };
+        if (!spend(1+block.instructions.size())) return {};
+        for (const auto& inst:block.instructions)
+            if (!spend(inst.operands.size())) return {};
+        evaluate(block,depth);
+        if (depth && block.exit.kind==ExitKind::Return) {
+            auto result=lists[*block.exit.value];
+            if (returned) returned->merge(result);
+            else returned=result;
+        }
+        for (const auto& edge:block.exit.edges) {
+            if (!spend(1+edge.arguments.size())) return {};
+            bool changed=reached.insert(edge.target).second;
+            const auto& params=fn.blocks[edge.target].parameters;
+            for (std::size_t j=0;j<params.size();++j) {
+                if (!params[j].type.is_list()) continue;
+                auto input=lists[edge.arguments[j]];
+                auto [it,fresh]=lists.try_emplace(params[j].id,input);
+                if (fresh || it->second.merge(input)) changed=true;
+            }
+            if (changed && queued.insert(edge.target).second) pending.push_back(edge.target);
+        }
+    }
+    return returned.value_or(Shape{});
+}
+
 // Per successful update, in the same logical bytes as Budget::spend_list.
-// Track only straight-line facts. A block input may have a different size
-// on every iteration, even if its register number stays the same.
-std::unordered_map<Reg,std::string> list_work_plan(const Block& block) {
-    using Size=std::optional<std::size_t>;
+void ListAnalysis::evaluate(const Block& block,unsigned depth) {
     auto add=[](Size a,Size b)->Size {
         if (!a || !b || *a>=SIZE_MAX-*b) return {};
         return *a+*b;
-    };
-    struct Shape {
-        Size count;
-        Size payload; // Excludes slots and the outer header.
-        Size uniform; // Payload of any one element, for removal/replacement.
     };
     auto charge=[&](const Type& element,Shape s,bool header)->Size {
         if (!s.count) return {};
@@ -151,9 +226,6 @@ std::unordered_map<Reg,std::string> list_work_plan(const Block& block) {
         if (base==SIZE_MAX) return {};
         return add(base-(header?0:list_logical_header_charge),s.payload);
     };
-    std::unordered_map<Reg,Shape> lists;
-    std::unordered_map<Reg,const Value*> literals;
-    std::unordered_map<Reg,std::string> costs;
     auto shape=[&](Reg r) {
         auto it=lists.find(r);
         return it==lists.end()?Shape{}:it->second;
@@ -169,6 +241,23 @@ std::unordered_map<Reg,std::string> list_work_plan(const Block& block) {
         const auto& args=inst.operands;
         if (inst.op==Op::Constant) literals.emplace(id,&*inst.literal);
         if (!type.is_list()) continue;
+        // A later incoming edge can invalidate the earlier estimate.
+        lists.erase(id);
+        costs.erase(id);
+        if (inst.op==Op::Call) {
+            const auto& callee=module.function(inst.callee);
+            if (depth>=8 || !call_budget || callee.parameters.size()>call_budget || active(callee)) continue;
+            call_budget-=callee.parameters.size();
+            ListAnalysis child{module,call_budget,callee,this};
+            for (std::size_t j=0;j<args.size();++j) {
+                auto param=callee.parameters[j].id;
+                if (callee.parameters[j].type.is_list()) child.lists.emplace(param,shape(args[j]));
+                else if (auto it=literals.find(args[j]);it!=literals.end())
+                    child.literals.emplace(param,it->second);
+            }
+            lists.emplace(id,child.run(depth+1));
+            continue;
+        }
         const auto& element=type.elements.front();
         auto flat=element.is_fixed_number() || element.is_char() || element.kind==TypeKind::Bool;
         auto one=[&](Reg r)->Shape {
@@ -190,7 +279,7 @@ std::unordered_map<Reg,std::string> list_work_plan(const Block& block) {
             } else {
                 for (auto r:args) result=join(result,one(r));
             }
-            lists.emplace(id,result);
+            lists.insert_or_assign(id,result);
             continue;
         }
         if (!collection_update(inst)) continue;
@@ -207,7 +296,8 @@ std::unordered_map<Reg,std::string> list_work_plan(const Block& block) {
             else retained.payload={};
         }
         auto result=join(retained,extra);
-        lists.emplace(id,result);
+        lists.insert_or_assign(id,result);
+        if (depth) continue; // Only the root needs formatted update costs.
         auto full=charge(element,result,true);
         auto local=charge(element,extra,false);
         if (insert || remove) {
@@ -233,7 +323,14 @@ std::unordered_map<Reg,std::string> list_work_plan(const Block& block) {
         }
         costs.emplace(id,std::move(text));
     }
-    return costs;
+}
+}
+
+std::unordered_map<Reg,std::string> list_work_plan(const VerifiedModule& module,const Function& fn) {
+    std::size_t call_budget=1000000;
+    ListAnalysis analysis{module,call_budget,fn};
+    analysis.run(0);
+    return std::move(analysis.costs);
 }
 
 // A CFG loop alone says nothing about growth. Track only edges that preserve

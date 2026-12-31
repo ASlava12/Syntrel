@@ -1,0 +1,11 @@
+function choose(flag: Bool) -> List[Int]:
+    if flag:
+        return [1, 2]
+    return [3, 4]
+
+function forward(items: List[Int]) -> List[Int]:
+    return items
+
+var items = forward(choose(true))
+items.append(5)
+assert items.length() == 3

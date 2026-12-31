@@ -225,7 +225,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
         }
     }
     std::cerr<<"Data plan | collection updates, slices and joins | bounds | no execution\n";
-    std::unordered_map<const Block*,std::unordered_map<Reg,std::string>> estimates;
+    std::unordered_map<const Function*,std::unordered_map<Reg,std::string>> estimates;
     unsigned count=0;
     for (const auto& [key,site]:sites) {
         if (count++==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
@@ -256,8 +256,8 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
         const auto& block=site.fn->blocks[site.block];
         const auto& inst=block.instructions[site.pc];
         if (inst.result.type.is_list() && detail::collection_update(inst)) {
-            auto [entry,fresh]=estimates.try_emplace(&block);
-            if (fresh) entry->second=detail::list_work_plan(block);
+            auto [entry,fresh]=estimates.try_emplace(site.fn);
+            if (fresh) entry->second=detail::list_work_plan(module,*site.fn);
             if (auto cost=entry->second.find(inst.result.id);cost!=entry->second.end())
                 std::cerr<<"    logical bytes per update: "<<cost->second<<"\n";
         }
