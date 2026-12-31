@@ -35,6 +35,7 @@ struct Command {
     ArgumentAt argument_at;
     std::optional<std::string_view> directory{}; // Explicit shell command only.
     std::span<const std::string_view> environment{};
+    bool discard_stderr=false;
 };
 // A single owner drives the child without a worker thread. Closing early
 // cancels the group and reaps its leader. No argument views survive open().
@@ -78,7 +79,7 @@ Capture pipeline(std::span<const Command> commands,std::optional<uint32_t> timeo
                  uint64_t headroom,std::string_view input);
 Capture shell(std::string_view command,std::string_view directory,std::optional<uint32_t> timeout_ms,
               uint64_t tail_bytes,uint64_t maximum_blob,uint64_t headroom,std::string_view input,
-              const void* environment=nullptr,std::size_t count=0,ArgumentAt at=nullptr);
+              const void* environment=nullptr,std::size_t count=0,ArgumentAt at=nullptr,bool discard_stderr=false);
 Capture capture(std::string_view executable,const void* arguments,std::size_t count,ArgumentAt argument_at,
                 std::optional<uint32_t> timeout_ms,uint64_t maximum_blob,uint64_t headroom,std::string_view input={});
 }

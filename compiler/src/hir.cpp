@@ -7443,14 +7443,14 @@ private:
     }
     Expression process_call(const Expr& input,std::size_t nesting,bool pipeline,bool shell) {
         const auto& s=input.span;
-        static const std::string shell_names[]{"command","directory","timeout_ms","stdin","tail_bytes","environment"};
+        static const std::string shell_names[]{"command","directory","timeout_ms","stdin","tail_bytes","environment","discard_stderr"};
         static const std::string capture_names[]{"executable","arguments","timeout_ms","stdin","max_output_bytes"};
         static const std::string pipeline_names[]{"commands","timeout_ms","stdin","max_output_bytes"};
         const std::span<const std::string> names=shell?std::span<const std::string>(shell_names):
                                                          pipeline?std::span<const std::string>(pipeline_names):
                                                          std::span<const std::string>(capture_names);
         if (input.args.empty() || !input.specialization.empty())
-            fail("E_ARGUMENT",shell?"process.shell expects command and directory, then optional timeout_ms, stdin, tail_bytes, environment":
+            fail("E_ARGUMENT",shell?"process.shell expects command and directory, then optional timeout_ms, stdin, tail_bytes, environment, discard_stderr":
                               pipeline?"process.pipeline expects commands and optional timeout_ms, stdin, max_output_bytes":
                                         "process.capture expects executable and optional arguments, timeout_ms, stdin, max_output_bytes",s);
         Expression out{pipeline?ExprKind::ProcessPipeline:ExprKind::ProcessCapture,
@@ -7471,7 +7471,7 @@ private:
             if (pos==timeout) out.args.push_back(timeout_argument(arg,nesting+1));
             else {
                 auto type=pos==0?(pipeline?Type::list(words):Type::text()):pos==1?(shell?Type::text():words):
-                          pos==timeout+1?Type::bytes():pos==5?words:Type::natural(64);
+                          pos==timeout+1?Type::bytes():pos==5?words:pos==6?Type::boolean():Type::natural(64);
                 out.args.push_back(expr(arg,nesting+1,&type));
                 expect(out.args.back().type,type,arg.span);
             }
@@ -7486,6 +7486,11 @@ private:
             out.args.push_back({ExprKind::VariantConstruct,Type::option(Type::natural(32)),{},{},{},{},s,0});
         }
         if (shell) {
+            if (out.order[6]==UINT32_MAX) out.order.pop_back();
+            else if (out.order[5]==UINT32_MAX) {
+                out.order[5]=out.args.size();
+                out.args.push_back({ExprKind::List,words,{},{},{},{},s});
+            }
             if (out.order[5]==UINT32_MAX) out.order.pop_back();
             else if (out.order[4]==UINT32_MAX) {
                 out.order[4]=out.args.size();

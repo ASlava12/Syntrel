@@ -2496,7 +2496,10 @@ class Generator {
         auto* outcome_type=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),i64(),ptr(),ptr()});
         auto* outcome=entry_alloca(outcome_type,"child.outcome");
         auto [timed,ms]=process_timeout(args[2]);
-        if (shell && args.size()==6)
+        if (shell && args.size()==7)
+            runtime("syntrel_child_shell_options",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),i64(),ptr(),ptr(),i32(),ptr(),ptr()},
+                {args[0],args[1],timed,ms,args[4],args[3],args[5],b_.CreateZExt(args[6],i32()),blob_context_,outcome});
+        else if (shell && args.size()==6)
             runtime("syntrel_child_shell_env",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),i64(),ptr(),ptr(),ptr(),ptr()},
                 {args[0],args[1],timed,ms,args[4],args[3],args[5],blob_context_,outcome});
         else runtime(shell?"syntrel_child_shell":"syntrel_child_capture_bounded",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),i64(),ptr(),ptr(),ptr()},

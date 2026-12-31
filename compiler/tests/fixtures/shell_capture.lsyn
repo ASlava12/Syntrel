@@ -5,6 +5,9 @@ function main(args: List[Text]) -> Result[ExitStatus, ProcessError]:
     assert out.status == ProcessStatus.Exited(7)
     assert out.stdout == b"abcdef"
     assert out.stderr.is_empty()
+    val separate = process.shell(args[1], here, discard_stderr = true)?
+    assert separate.stdout == b"abc" and separate.stderr.is_empty()
+    assert separate.status == ProcessStatus.Exited(7)
     val tail = process.shell(command = args[1], directory = here, tail_bytes = 3)?
     assert tail.stdout == b"def"
     val empty = process.shell(args[1], here, tail_bytes = 0)?

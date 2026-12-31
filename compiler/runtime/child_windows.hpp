@@ -210,13 +210,14 @@ static Capture capture(std::span<const Command> commands,std::optional<uint32_t>
         HANDLE handles[]={i?links[i-1].read.value:in.read.value,
                           i<links.size()?links[i].write.value:out.write.value,err.write.value};
         Attributes attributes;
-        if (!attributes.init(handles,!stage.directory.empty())) return error(i,SYNTREL_CHILD_SPAWN_FAILED);
+        const bool merge=!stage.directory.empty() && !commands[i].discard_stderr;
+        if (!attributes.init(handles,merge)) return error(i,SYNTREL_CHILD_SPAWN_FAILED);
         STARTUPINFOEXW info{};
         info.StartupInfo.cb=sizeof(info);
         info.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
         info.StartupInfo.hStdInput=handles[0];
         info.StartupInfo.hStdOutput=handles[1];
-        info.StartupInfo.hStdError=stage.directory.empty()?handles[2]:handles[1];
+        info.StartupInfo.hStdError=merge?handles[1]:handles[2];
         info.lpAttributeList=attributes.value;
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(stage.path.c_str(),stage.line.data(),nullptr,nullptr,TRUE,

@@ -1466,11 +1466,12 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     }
     case Op::ProcessCapture:
-        if (args.size()==6) {
+        if (args.size()==7) expect(args[6],Type::boolean(),s);
+        if (args.size()==6 || args.size()==7) {
             expect(args[1],Type::text(),s);
             expect(args[5],Type::list(Type::text()),s);
         }
-        if (args.size()==5 || args.size()==6) expect(args[4],Type::natural(64),s);
+        if (args.size()>=5 && args.size()<=7) expect(args[4],Type::natural(64),s);
         else if (args.size()!=4) arity(3);
         if (args.size()>3) expect(args[3],Type::bytes(),s);
         expect(args[0],Type::text(),s);

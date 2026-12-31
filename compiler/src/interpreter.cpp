@@ -1626,11 +1626,11 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         auto headroom=budget.limit.blob-budget.used.blob;
                         auto input=args.size()>3?std::string_view(args[3]->data):std::string_view{};
                         if (args[1]->type==Type::text()) {
-                            auto env=args.size()==6?args[5]->items():std::span<const Value>{};
+                            auto env=args.size()>=6?args[5]->items():std::span<const Value>{};
                             outcome=child_process::shell(a.data,args[1]->data,timeout,limit,budget.blob_bytes,headroom,input,
                                 env.data(),env.size(),[](const void* p,std::size_t i)->std::string_view {
                                     return static_cast<const Value*>(p)[i].data;
-                                });
+                                },args.size()==7 && !args[6]->bits.isZero());
                         } else {
                             auto items=args[1]->items();
                             auto argument_at=[](const void* values,std::size_t i)->std::string_view {

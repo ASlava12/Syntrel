@@ -396,7 +396,7 @@ Capture launch(Running& job,std::span<const Command> commands,std::optional<uint
             SpawnActions actions;
             SpawnAttributes attributes;
             const auto& command=commands[i];
-            if (auto status=prepare(actions,attributes,source,destination,command.directory?destination:err);status!=SYNTREL_CHILD_OK)
+            if (auto status=prepare(actions,attributes,source,destination,command.directory && !command.discard_stderr?destination:err);status!=SYNTREL_CHILD_OK)
                 return stage_error(i,status);
             if (command.directory) {
                 std::string cwd(*command.directory);
@@ -593,7 +593,7 @@ Capture stream(const Command& command,std::string_view input,const OutputSink& s
 // draining all output, including after the retained buffer becomes full.
 Capture shell(std::string_view command,std::string_view directory,std::optional<uint32_t> timeout,
               uint64_t tail_bytes,uint64_t maximum_blob,uint64_t headroom,std::string_view input,
-              const void* environment,std::size_t count,ArgumentAt at) {
+              const void* environment,std::size_t count,ArgumentAt at,bool discard_stderr) {
     if (directory.empty() || directory.find('\0')!=directory.npos) return {SYNTREL_CHILD_INVALID_PATH};
     if (command.find('\0')!=command.npos) return {SYNTREL_CHILD_INVALID_ARGUMENT};
     const std::string_view args[]{"-c",command};
@@ -629,6 +629,7 @@ Capture shell(std::string_view command,std::string_view directory,std::optional<
             entries.push_back(pair);
         }
         stage.environment=entries;
+        stage.discard_stderr=discard_stderr;
         std::string retained;
         std::size_t first=0;
         OutputSink sink=[&](std::string_view data) {
@@ -689,6 +690,15 @@ void publish(const lang::child_process::Capture& result,syntrel_blob_context* co
     if (outcome->standard_output) outcome->standard_error=create(result.standard_error);
     if (!outcome->standard_error) outcome->status=SYNTREL_CHILD_MEMORY;
 }
+}
+extern "C" void syntrel_child_shell_options(const syntrel_blob* command,const syntrel_blob* directory,
+        uint32_t has_timeout,uint32_t timeout_ms,uint64_t tail_bytes,const syntrel_blob* input,
+        const syntrel_list* environment,uint32_t discard_stderr,syntrel_blob_context* context,syntrel_child_outcome* outcome) {
+    const auto* domain=syntrel_blob_domain(context);
+    auto result=lang::child_process::shell(view(command),view(directory),has_timeout?std::optional{timeout_ms}:std::nullopt,
+        tail_bytes,domain->value_limit,domain->account->limit-domain->account->live,input?view(input):std::string_view{},
+        environment,syntrel_list_length(environment),&argument,discard_stderr!=0);
+    publish(result,context,outcome);
 }
 extern "C" void syntrel_child_shell_env(const syntrel_blob* command,const syntrel_blob* directory,
         uint32_t has_timeout,uint32_t timeout_ms,uint64_t tail_bytes,const syntrel_blob* input,

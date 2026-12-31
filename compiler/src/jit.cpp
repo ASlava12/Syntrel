@@ -395,6 +395,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         add("syntrel_child_capture_optional",&syntrel_child_capture_optional);
         add("syntrel_child_shell",&syntrel_child_shell);
         add("syntrel_child_shell_env",&syntrel_child_shell_env);
+        add("syntrel_child_shell_options",&syntrel_child_shell_options);
         add("syntrel_child_capture_bounded",&syntrel_child_capture_bounded);
         add("syntrel_child_pipeline",&syntrel_child_pipeline);
         add("syntrel_child_capture",&syntrel_child_capture);
