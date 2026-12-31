@@ -72,12 +72,12 @@ for example, limit, work, position in ((lesson, 392, 352, ":6:5"),
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "main.lsyn"
     bounds = "E_INDEX if reached"
-    def check_index_plan(program, failure):
+    def check_index_plan(program, failure, sources=1):
         source.write_text(program)
         assert not run("check", source)[1]
         plan = run("check", "--data-cost", source)[1]
         assert plan.count(bounds) == int(failure), (program, plan)
-        assert plan.count("length computed here") == int(failure), plan
+        assert plan.count("length computed here") == (sources if failure else 0), plan
         run("start", source, error="E_INDEX" if failure else None)
         return plan
 
@@ -104,6 +104,40 @@ while i < 2:
 """
     check_index_plan(loop, False)
     check_index_plan(loop.replace("    a.append(4)\n", ""), True)
+    branches = lesson.with_name("index_branches.lsyn").read_text()
+    check_index_plan(branches, False)
+    bad = branches.replace("count - 1", "count")
+    plan = check_index_plan(bad, True, 2)
+    assert plan.index("main.lsyn:3:17") < plan.index("main.lsyn:6:17"), plan
+    assert "main.lsyn:7:17" in plan and plan.count("possible length computed here") == 2, plan
+    # Keeping the old length after append makes one branch safe. The other
+    # branch still fails at runtime, but a universal warning would be wrong.
+    stale = bad.replace("        count = items.length()\n", "")
+    source.write_text(stale)
+    assert bounds not in run("check", "--data-cost", source)[1]
+    run("start", source, error="E_INDEX")
+    mixed = """function symbol(flag: Bool) -> Int:
+    val text = "я🌱"
+    var n = text.scalar_length()
+    if flag:
+        n = text.byte_length()
+    ignore text[n]
+    return 0
+
+ignore symbol(true)
+"""
+    for flag in ("true", "false"):
+        plan = check_index_plan(mixed.replace("symbol(true)", f"symbol({flag})"), True, 2)
+        assert "at least the sequence length" in plan and "index equals" not in plan, plan
+    refreshed = loop.replace("    i = i + 1", "    n = a.length()\n    i = i + 1").replace("val n", "var n")
+    check_index_plan(refreshed, True, 2)
+    many = bad.replace("    if add_one:\n        items.append(30)\n        count = items.length()\n",
+                       "    if add_one:\n        count = items.length()\n" * 5)
+    plan = check_index_plan(many, True, 4)
+    assert "showing 4 of 6 length sources" in plan, plan
+    # A late safe path must invalidate the warning even beyond the display cap.
+    check_index_plan(many.replace("    return items[count]", "    if add_one:\n        count = 0\n    return items[count]")
+                     .replace("assert last_value(true) == 30\nassert last_value(false) == 20", "ignore last_value(true)"), False)
     crowded = "var b = [0]\n" + "b.append(1)\n" * 24 + prefix + "ignore a[n]\n"
     assert "showing 20 of 25" in check_index_plan(crowded, True)
 

@@ -58,7 +58,7 @@ class LengthIndices {
     std::unordered_map<BlockId,std::vector<const Edge*>> incoming;
 public:
     explicit LengthIndices(const Function& fn);
-    const Instruction* failure(const Instruction& inst) const;
+    std::vector<const Instruction*> failure_sources(const Instruction& inst) const;
 };
 inline IndexOrigin index_source(const IndexOrigins& origins,Reg input) {
     auto it=origins.find(input);

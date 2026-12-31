@@ -152,7 +152,7 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
-    struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0; const Instruction* length=nullptr;};
+    struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0; std::vector<const Instruction*> lengths{};};
     std::map<Key,Site> sites;
     // A plan has no execution history. Show a bounded set of direct callers
     // and leave dynamic dispatch to the runtime profile.
@@ -175,12 +175,14 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
                 const auto& inst=block.instructions[pc];
                 const auto& at=inst.span;
                 const bool growing=copies.contains(inst.result.id);
-                if (auto length=indices.failure(inst);length && !at.file.empty() && at.file.front()!='<') {
-                    // UTF-8 byte length is at least the number of scalar values.
-                    auto label=length->op==Op::ByteLength?
-                        "E_INDEX if reached: byte length is outside the valid index range":
-                        "E_INDEX if reached: index equals the sequence length";
-                    sites.try_emplace({0,at.file,at.begin,at.end,label},Site{&fn,id,pc,false,{},0,length});
+                if (auto lengths=indices.failure_sources(inst);!lengths.empty() && !at.file.empty() && at.file.front()!='<') {
+                    // A UTF-8 byte count can exceed the scalar count. A join
+                    // can also mix both units, so equality is not guaranteed.
+                    auto bytes=std::count_if(lengths.begin(),lengths.end(),[](auto p){return p->op==Op::ByteLength;});
+                    auto label=!bytes?"E_INDEX if reached: index equals the sequence length":
+                        std::size_t(bytes)==lengths.size()?"E_INDEX if reached: byte length is outside the valid index range":
+                        "E_INDEX if reached: index is at least the sequence length on every path";
+                    sites.try_emplace({0,at.file,at.begin,at.end,label},Site{&fn,id,pc,false,{},0,std::move(lengths)});
                     continue;
                 }
                 auto report=[&](unsigned priority,std::string_view label) {
@@ -233,8 +235,21 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
             else location(span,src->first,src->second,note);
         };
         show({file,begin,end},label);
-        if (site.length) {
-            show(site.length->span,"length computed here");
+        if (!site.lengths.empty()) {
+            std::set<std::tuple<std::string_view,uint64_t,uint64_t>> sources;
+            for (auto length:site.lengths) {
+                const auto& span=length->span;
+                sources.emplace(span.file,span.begin,span.end);
+            }
+            unsigned shown=0;
+            for (const auto& [path,start,stop]:sources) {
+                if (shown==4) {
+                    std::cerr<<"    showing 4 of "<<sources.size()<<" length sources\n";
+                    break;
+                }
+                show({std::string(path),start,stop},sources.size()==1?"length computed here":"possible length computed here");
+                ++shown;
+            }
             continue;
         }
         if (site.growing) {

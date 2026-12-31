@@ -1,0 +1,10 @@
+function last_value(add_one: Bool) -> Int:
+    var items = [10, 20]
+    var count = items.length()
+    if add_one:
+        items.append(30)
+        count = items.length()
+    return items[count - 1]
+
+assert last_value(true) == 30
+assert last_value(false) == 20

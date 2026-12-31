@@ -70,27 +70,29 @@ LengthIndices::LengthIndices(const Function& fn) {
     }
 }
 
-const Instruction* LengthIndices::failure(const Instruction& inst) const {
+std::vector<const Instruction*> LengthIndices::failure_sources(const Instruction& inst) const {
     auto index=index_operand(inst);
-    if (!index || inst.op==Op::ListInsert || lengths.empty()) return nullptr;
+    if (!index || inst.op==Op::ListInsert || lengths.empty()) return {};
     // Substitute the sequence and index together on each edge. A backedge
     // carrying an old length with a newly updated list breaks the proof.
     constexpr std::size_t limit=64;
     using Pair=std::pair<Reg,Reg>;
     std::vector<Pair> pending{{inst.operands.front(),*index}};
-    const Instruction* result=nullptr;
+    std::vector<const Instruction*> result;
     for (std::size_t i=0;i<pending.size();++i) {
         const auto [seq,pos]=pending[i];
         if (auto it=lengths.find(pos);it!=lengths.end()) {
             auto length=it->second;
-            if (length->operands.front()!=seq || (result && result!=length)) return nullptr;
-            result=length;
+            // Each incoming path may use a different sequence and length.
+            // One unmatched pair invalidates the entire warning.
+            if (length->operands.front()!=seq) return {};
+            result.push_back(length);
             continue;
         }
         auto param=slots.find(pos);
-        if (param==slots.end()) return nullptr;
+        if (param==slots.end()) return {};
         auto edges=incoming.find(param->second.first);
-        if (edges==incoming.end() || edges->second.size()>limit) return nullptr;
+        if (edges==incoming.end() || edges->second.size()>limit) return {};
         for (auto edge:edges->second) {
             auto input=[&](Reg r) {
                 auto slot=slots.find(r);
@@ -98,7 +100,7 @@ const Instruction* LengthIndices::failure(const Instruction& inst) const {
             };
             Pair next{input(seq),input(pos)};
             if (std::find(pending.begin(),pending.end(),next)!=pending.end()) continue;
-            if (pending.size()>=limit) return nullptr;
+            if (pending.size()>=limit) return {};
             pending.push_back(next);
         }
     }
