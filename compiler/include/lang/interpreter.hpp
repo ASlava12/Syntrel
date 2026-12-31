@@ -29,6 +29,12 @@ struct DataCosts {
     struct Row {
         std::size_t calls{},bytes{},largest{};
         detail::BufferCosts buffers;
+        std::vector<RelatedSpan> notes;
+        void explain(const std::vector<RelatedSpan>& source) {
+            // Different specializations may aggregate at one source range.
+            if (calls==1) notes=source;
+            else if (!notes.empty() && notes!=source) notes.clear();
+        }
     };
     std::map<Site,Row> sites;
     Row& record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,

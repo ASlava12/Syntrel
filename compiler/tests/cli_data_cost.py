@@ -266,7 +266,7 @@ aliases()
     assert "detach: another list" in plan and "main.lsyn:3:18" in plan, plan
     assert "append (detach shared)" in run("start", "--data-cost", source)[1]
     detached = run("start-jit", "--data-cost", source)[1]
-    assert "append (detach) | 152 bytes" in detached, detached
+    assert "append (detach shared) | 152 bytes" in detached, detached
     assert "new slot buffers: 1 | reserved 24 bytes | old slots copied 16 bytes" in detached, detached
 
     # Equal buffer sizes do not imply reuse when the header changed.
@@ -687,6 +687,49 @@ with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     app = root / "probe"
     source = root / "main.lsyn"
+    def profiles():
+        interpreted = run("start", "--data-cost", source)[1]
+        native = run("start-jit", "--data-cost", source)[1]
+        assert logical_rows(native) == interpreted.splitlines()[1:], (native, interpreted)
+        run("build", "--data-cost", source, app)
+        source.unlink()
+        _, built = execute(app)
+        assert built.splitlines() == [line.replace("JIT totals", "AOT totals") for line in native.splitlines()
+                                      if not line.startswith("   |")], built
+        return interpreted, native, built
+
+    # Profiled executables carry the same explanations without a work limit
+    # or access to the original source. Both modes can occur at one site.
+    for example, labels in [
+        ("data_cost.lsyn", ("previous value used here", "save length()", ":7:12")),
+        ("data_cost_branch.lsyn", ("previous value may be used here", "parameter used here")),
+        ("data_cost_owner.lsyn", ("returned list retains the argument here", owner)),
+        ("data_cost_modes.lsyn", (possible, yes, "append (detach shared) | 304 bytes | calls 2",
+                                  "append (detach nonlocal) | 152 bytes | calls 1",
+                                  "append (reuse) | 40 bytes | calls 1", "list work: 2336")),
+    ]:
+        source.write_text(lesson.with_name(example).read_text())
+        for report in profiles():
+            for label in labels:
+                assert report.count(label) == 1, (label, report)
+            if example == "data_cost_modes.lsyn":
+                assert report.index("append (detach shared)") < report.index(possible) < report.index(
+                    "append (detach nonlocal)"), report
+                assert report.count("main.lsyn:14:5") == 3, report
+
+    modes = lesson.with_name("data_cost_modes.lsyn").read_text()
+    for mutation, operation in [("items.insert(0, 3)", "insert"), ("ignore items.remove_at(1)", "remove"),
+                                ("items[0] = 3", "index update"), ("items = items + [3]", "list concat")]:
+        source.write_text(modes.replace("items.append(3)", mutation))
+        for report in profiles():
+            assert report.count(yes) == 1, report
+            assert operation + " (detach shared)" in report and operation + " (detach nonlocal)" in report, report
+
+    # A returned list already written in this context is local for COW.
+    source.write_text(modes.replace("    return [1, 2]", "    var xs = [1]\n    xs.append(2)\n    return xs"))
+    for report in profiles():
+        assert "append (detach shared) | 456 bytes | calls 3" in report and "detach nonlocal" not in report, report
+
     source.write_text(calls.read_text())
     reference = run("start-jit", "--data-cost", source)[1]
     expected = [line.replace("JIT totals", "AOT totals") for line in reference.splitlines()
@@ -727,13 +770,16 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_branch.lsyn", "152", ("9:16", "7:5"), "parameter used here", "    return ", "2:12"),
         ("data_cost_owner.lsyn", "430", ("6:13", "9:5"), "another list retains this value here", "    return ", "2:12"),
         ("data_cost_condition.lsyn", "472", ("7:19", "10:5"), possible, "    if remember:", "5:5"),
+        ("data_cost_owner.lsyn", None, ("6:13", "9:5"), owner, "    return ", "2:12"),
+        ("data_cost_branch.lsyn", None, ("9:16", "7:5"), "parameter used here", "    return ", "2:12"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "data_cost_condition.lsyn":
             branch = branch.replace("if remember:\n", "if remember:\n\n")
         row, column = line.split(":")
         source.write_text(branch)
-        with subprocess.Popen([cli, "build", "--list-work-bytes", limit, "--session", source, app],
+        options = ["--list-work-bytes", limit] if limit else ["--data-cost"]
+        with subprocess.Popen([cli, "build", *options, "--session", source, app],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as session:
             try:
                 for i in range(3):
@@ -752,7 +798,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                     if i == 2:
                         assert "AOT object reused" in "".join(log), log
                         source.unlink()
-                    _, report = execute(app, status=1)
+                    _, report = execute(app, status=1 if limit else 0)
                     assert all("main.lsyn:" + loc in report for loc in positions), report
                     assert f"main.lsyn:{int(row) + int(i > 0)}:{column}" in report, report
                     assert report.count(label) == 1, report

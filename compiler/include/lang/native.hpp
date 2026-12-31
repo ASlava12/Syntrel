@@ -29,7 +29,7 @@ struct NativeSite {
     // Arithmetic failure sites carry the operand's fixed-width type.
     std::optional<Type> arithmetic;
     std::string diagnostic{};
-    // Source hints for list updates under a finite work limit.
+    // Source hints for profiled updates and finite list work limits.
     std::vector<RelatedSpan> list_notes{};
     friend bool operator==(const NativeSite&, const NativeSite&) = default;
 };

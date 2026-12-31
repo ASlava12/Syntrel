@@ -329,6 +329,9 @@ uint32_t syntrel_list_work_error(const syntrel_list_context* c,uint64_t* needed,
     return static_cast<uint32_t>(c->rejected_mode);
 }
 uint64_t syntrel_list_physical(const syntrel_list_context* c) {return c->physical;}
+uint32_t syntrel_list_detach_mode(const syntrel_list* v,uint32_t local) {
+    return static_cast<uint32_t>(local || v->written?CostKind::DetachShared:CostKind::DetachNonlocal);
+}
 uint64_t syntrel_list_slot_bytes(const syntrel_list* v,uint32_t used_only) {
     return used_only?v->count*v->descriptor->stride:v->slots.size();
 }

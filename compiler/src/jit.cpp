@@ -179,8 +179,12 @@ struct CostScope {
             const auto& sites=scope->entry.sites;
             const auto& span=sites.at(site-1).span;
             auto* origin=scope->caller?&sites.at(scope->caller-1).span:nullptr;
-            if (bytes || category==K::Text || category==K::Bytes)
-                scope->costs->record(span,operation,detail::cost_mode(category),bytes,origin).buffers.add(category,bytes,capacity,copied);
+            if (bytes || category==K::Text || category==K::Bytes) {
+                auto& row=scope->costs->record(span,operation,detail::cost_mode(category),bytes,origin);
+                row.buffers.add(category,bytes,capacity,copied);
+                if (category==K::DetachShared || category==K::Materialize)
+                    row.explain(sites.at(site-1).list_notes);
+            }
         } catch (...) {scope->failed=true;}
     }
 };
@@ -319,6 +323,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_list_work);
         REGISTER(syntrel_list_work_error);
         REGISTER(syntrel_list_slot_bytes);
+        REGISTER(syntrel_list_detach_mode);
         REGISTER(syntrel_list_physical);
         REGISTER(syntrel_list_length);
         REGISTER(syntrel_list_encoded_size);

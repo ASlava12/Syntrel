@@ -256,6 +256,7 @@ void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,cons
         };
         show({file,begin,end},"at");
         if (!lib.empty()) show({lib,first,last},"inside");
+        for (const auto& note:row.notes) show(note.span,note.label);
     }
 }
 void project_diagnostic(const Diagnostic& error,const SourceProject& project) {

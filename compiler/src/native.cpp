@@ -3541,7 +3541,7 @@ class Generator {
     }
     void emit_cost(detail::CostKind kind,Op op,uint32_t location,llvm::Value* before,llvm::Value* result,
                    llvm::Value* original,llvm::Value* shifted,
-                   llvm::Value* capacity=nullptr,llvm::Value* occupied=nullptr) {
+                   llvm::Value* capacity=nullptr,llvm::Value* occupied=nullptr,llvm::Value* detach_mode=nullptr) {
         using K=detail::CostKind;
         auto tag=[&](K k){return b_.getInt32(static_cast<uint32_t>(k));};
         llvm::Value* mode=tag(kind);
@@ -3550,7 +3550,7 @@ class Generator {
             // on reuse (even if slots grew), or a fresh header on detach.
             auto* inplace=shifted?b_.CreateSelect(shifted,tag(K::Shift),tag(K::Reuse)):
                                   tag(op==Op::ListRemove?K::Shift:K::Reuse);
-            mode=b_.CreateSelect(b_.CreateICmpEQ(result,original),inplace,tag(K::Detach));
+            mode=b_.CreateSelect(b_.CreateICmpEQ(result,original),inplace,detach_mode);
         }
         auto record=[&](llvm::Value* payload) {
             auto* bytes=before?b_.CreateSub(runtime("syntrel_list_work",i64(),{ptr()},{list_context_}),before)
@@ -3735,7 +3735,7 @@ class Generator {
                 if (!owned.empty()) parameter_registers.emplace(p.id,std::move(owned));
             } else handles(p.type,regs.at(p.id),parameter_owned);
         }
-        const bool explain_work=failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX;
+        const bool explain_work=profile_costs_ || (failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX);
         const auto owners=explain_work?detail::list_owners(*code_.module,f):detail::ListOwners{};
         for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
             b_.SetInsertPoint(blocks[n]);
@@ -3796,12 +3796,17 @@ class Generator {
                 for (auto r : inst.operands) args.push_back(regs.at(r));
                 auto cost=detail::CostKind::None;
                 llvm::Value *before=nullptr,*previous_caller=nullptr,*shifted=nullptr;
-                llvm::Value *capacity=nullptr,*occupied=nullptr;
+                llvm::Value *capacity=nullptr,*occupied=nullptr,*detach_mode=nullptr;
                 if (profile_costs_) {
                     cost=cost_kind(inst,inst.operands.empty()?nullptr:&types.at(inst.operands[0]));
                     if (cost!=detail::CostKind::None && cost!=detail::CostKind::Text && cost!=detail::CostKind::Bytes) {
                         if (list_context_) before=runtime("syntrel_list_work",i64(),{ptr()},{list_context_});
                         else cost=detail::CostKind::None;
+                    }
+                    if (cost==detail::CostKind::Update) {
+                        // The old handle may no longer exist after a detach.
+                        detach_mode=runtime("syntrel_list_detach_mode",i32(),{ptr(),i32()},
+                                            {args[0],local_list(inst.operands[0])});
                     }
                     if (before && inst.op==Op::ReplaceIndex) {
                         // A detached update copies every slot except the replacement.
@@ -4406,7 +4411,7 @@ class Generator {
                 }
                 if (previous_caller) runtime("syntrel_profile_caller",i32(),{i32()},{previous_caller});
                 if (cost!=detail::CostKind::None)
-                    emit_cost(cost,inst.op,location,before,value,args.empty()?nullptr:args[0],shifted,capacity,occupied);
+                    emit_cost(cost,inst.op,location,before,value,args.empty()?nullptr:args[0],shifted,capacity,occupied,detach_mode);
                 if (has_cow && creates_local_list(inst.op) && inst.result.type.is_list())
                     local_results.emplace(inst.result.id,b_.getInt32(1));
                 else if (has_cow && forwards_local_list(inst.op,inst.result.type))
@@ -6096,7 +6101,8 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
             const auto& unit=*found->second;
             for (const auto& type:unit.descriptors)
                 plan.descriptors.try_emplace(Partition::descriptor(type),type);
-            replay_sites(code,*fn,unit,merged.sites,options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX);
+            replay_sites(code,*fn,unit,merged.sites,profile ||
+                         (options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX));
             units.push_back(found->second);
             ++reused;
         } else {

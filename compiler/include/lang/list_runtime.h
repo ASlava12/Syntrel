@@ -51,6 +51,9 @@ uint64_t syntrel_list_work(const syntrel_list_context*);
 /* Read immediately after SYNTREL_LIST_WORK, before any task refund. */
 uint32_t syntrel_list_work_error(const syntrel_list_context*,uint64_t* needed,uint64_t* remaining);
 uint64_t syntrel_list_physical(const syntrel_list_context*);
+// Native profiler only. Sample before a consuming update. The result
+// describes the cause only when the update returns a different header.
+uint32_t syntrel_list_detach_mode(const syntrel_list*,uint32_t local);
 // Native profiler only. Includes spare slots unless used_only is set.
 uint64_t syntrel_list_slot_bytes(const syntrel_list*,uint32_t used_only);
 uint64_t syntrel_list_length(const syntrel_list*);

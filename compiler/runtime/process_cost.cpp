@@ -1,4 +1,5 @@
 #include "lang/data_profile.hpp"
+#include "lang/native_status.hpp"
 #include "lang/process_abi.h"
 #include <algorithm>
 #include <array>
@@ -17,6 +18,7 @@ struct Row {
     const Site *at{},*inside{};
     uint64_t bytes{},calls{},largest{};
     lang::detail::BufferCosts buffers;
+    View notes;
 };
 struct Profile {
     std::map<Key,Row> rows;
@@ -63,6 +65,7 @@ void report(const Profile& profile,int32_t status,uint64_t big,uint64_t blob,uin
         row.buffers.print(std::cerr);
         location("at",*row.at);
         if (row.inside) location("inside",*row.inside);
+        if (!row.notes.empty()) std::cerr<<row.notes;
     }
 }
 using Body=int32_t (*)(const uint8_t*,uint64_t,syntrel_process_outcome*,uint32_t*,const syntrel_console_sink*,
@@ -89,6 +92,14 @@ extern "C" void syntrel_profile_cost(uint32_t id,const char* operation,uint32_t 
         auto& row=active->rows[Key{{file(*at),at->begin},operation,lang::detail::cost_mode(category),
                                   internal?Position{name,site->begin}:Position{}}];
         row.buffers.add(category,bytes,capacity,copied);
+        if (category==Kind::DetachShared || category==Kind::Materialize) {
+            auto tag=category==Kind::DetachShared?lang::list_owner_tag:lang::list_uses_tag;
+            const auto& text=site->diagnostic;
+            View raw=text.size?View(text.data,static_cast<size_t>(text.size)):View{};
+            auto notes=raw.starts_with(tag)?raw.substr(tag.size()):View{};
+            if (!row.calls) row.notes=notes;
+            else if (row.notes.data()!=notes.data() && row.notes!=notes) row.notes={};
+        }
         row.at=at;
         row.inside=internal?site:nullptr;
         row.bytes+=std::min(bytes,UINT64_MAX-row.bytes);

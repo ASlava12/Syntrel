@@ -162,6 +162,10 @@ struct Budget {
     ExecutionMetrics* metrics;
     DataCosts* costs;
     const Span* cost_caller{};
+    // Only populated for profiled operations. Analyze each function or
+    // update once even if a hot loop records the same operation repeatedly.
+    std::unordered_map<const Function*,detail::ListOwners> profile_owners{};
+    std::unordered_map<const Instruction*,std::vector<RelatedSpan>> profile_reads{};
     void record(const Span& at,std::string_view operation,std::string_view mode,std::size_t bytes) {
         costs->record(at,operation,mode,bytes,cost_caller);
     }
@@ -182,7 +186,7 @@ struct Budget {
     // Bound linear materialization/comparison work separately from scalar
     // instruction steps. Count logical bytes, not allocator implementation.
     void spend_list(Charge amount,const Instruction& inst,std::string_view mode="materialize",
-                    const Frame* shared_frame=nullptr,const CodeContext* code=nullptr) {
+                    const Frame* frame=nullptr,const CodeContext* code=nullptr) {
         if (!amount.list) return;
         auto remaining=list_work;
         for (auto n:{amount.list,amount.bigint,amount.blob}) {
@@ -192,8 +196,8 @@ struct Budget {
                 total+=std::min(amount.blob,SIZE_MAX-total);
                 auto explanation=detail::work_error(detail::work_operation(inst.op),mode,total,list_work,total==SIZE_MAX);
                 std::vector<RelatedSpan> notes{{std::move(explanation),inst.span,RelatedSpan::Kind::RuntimeDetail}};
-                if (shared_frame) {
-                    auto owners=detail::list_owners(code->resolve(shared_frame->slot),*shared_frame->function);
+                if (frame && mode=="detach shared") {
+                    auto owners=detail::list_owners(code->resolve(frame->slot),*frame->function);
                     if (auto it=owners.find(inst.result.id);it!=owners.end())
                         notes.insert(notes.end(),it->second.notes.begin(),it->second.notes.end());
                 }
@@ -201,7 +205,21 @@ struct Budget {
             }
             remaining-=n;
         }
-        if (costs) record(inst.span,detail::list_operation(inst.op),mode,list_work-remaining);
+        if (costs) {
+            auto& row=costs->record(inst.span,detail::list_operation(inst.op),mode,list_work-remaining,cost_caller);
+            if (frame && mode=="detach shared") {
+                auto [it,fresh]=profile_owners.try_emplace(frame->function);
+                if (fresh) it->second=detail::list_owners(code->resolve(frame->slot),*frame->function);
+                auto owner=it->second.find(inst.result.id);
+                if (owner!=it->second.end()) row.explain(owner->second.notes);
+                else row.notes.clear();
+            } else if (frame && inst.transferred.empty() && detail::collection_update(inst)) {
+                auto [it,fresh]=profile_reads.try_emplace(&inst);
+                if (fresh) it->second=detail::previous_value_uses(code->resolve(frame->slot),*frame->function,
+                                                                 frame->block,frame->pc-1);
+                row.explain(it->second);
+            }
+        }
         if (metrics) metrics->list_work_bytes+=list_work-remaining;
         list_work=remaining;
     }
@@ -714,7 +732,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 else if (insert || erase) work+=Charge{0,0,slot*(source.size()-index)};
                 budget.spend_list(work,inst,detach?(local?"detach shared":"detach nonlocal"):
                     (insert || erase) && source.size()>index?"shift":"reuse",
-                    detach && local?&frame:nullptr,&code);
+                    &frame,&code);
                 auto node=frame.locals.extract(inst.operands[0]);
                 auto& owned=node.mapped();
                 if (detach) {
@@ -769,7 +787,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 Charge total{0,0,list_base_charge(inst.result.type.sequence_element(),count)};
                 visit([&](const Value& v){total+=charge(v);});
                 budget.ensure(total,budget.used,inst.span);
-                budget.spend_list(total,inst);
+                budget.spend_list(total,inst,"materialize",&frame,&code);
                 std::vector<Value> values;values.reserve(count);
                 visit([&](const Value& v){values.push_back(v);});
                 bind(frame,inst.result.id,Value::list(inst.result.type,std::move(values)),budget,inst.span);
@@ -880,7 +898,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         total+=charge(item);
                     }
                     budget.ensure(total,budget.used,inst.span);
-                    if (array.type.heap_sequence()) budget.spend_list(total,inst);
+                    if (array.type.heap_sequence()) budget.spend_list(total,inst,"materialize",&frame,&code);
                     std::vector<Value> elements;
                     elements.reserve(array.items().size());
                     for (std::size_t i=0;i<array.items().size();++i)
