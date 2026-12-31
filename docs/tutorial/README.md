@@ -3956,6 +3956,37 @@ syntrel start-jit --data-cost calls.lsyn
 При запуске без лимита `Bytes join` покажет суммарно 32 байта за два
 вызова. Возврат готового пакета из `pack` не требует ещё одной склейки.
 
+### Как вынести расчёт длины в функцию
+
+Сохраните пример в `length.lsyn`. Один байт занимает заголовок,
+ещё по два байта требуется для каждого поля.
+
+```lsyn
+function encoded_length(n: UInt[64]) -> UInt[64]:
+    return 1 + n * 2
+
+function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires n <= 6
+    val used = encoded_length(n)
+    return block.to_bytes(used)
+
+val block = array.fill(65 as UInt[8], 32)
+val small = pack(block, 3)
+val large = pack(block, 6)
+assert small.byte_length() == 7
+assert large.byte_length() == 13
+```
+
+```sh
+syntrel check --data-cost --blob-bytes 12 length.lsyn
+syntrel start-jit --data-cost length.lsyn
+```
+
+Внутри `pack` условие `n <= 6` ограничивает [вычисленную длину](../implementation.md#вычисление-длины-в-отдельной-функции-adr-1296)
+диапазоном от 1 до 13 байтов. В местах вызова известны точные значения.
+Первый пакет занимает 7 байтов, второй — 13 и превышает лимит на один байт.
+Профиль без лимита покажет 20 скопированных байтов за два вызова.
+
 ### Как извлечь часть пакета
 
 В заголовке пакета часто указана длина данных. Когда начало уже

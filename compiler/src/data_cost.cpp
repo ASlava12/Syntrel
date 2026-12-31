@@ -892,6 +892,7 @@ struct PayloadBounds {
     PayloadBounds(std::uint64_t value=0):lo(value),hi(value) {}
     PayloadBounds(std::uint64_t low,std::uint64_t high):lo(low),hi(high) {}
     bool exact() const { return lo==hi; }
+    bool operator==(const PayloadBounds&) const=default;
     void include(PayloadBounds other) {
         lo=std::min(lo,other.lo);
         hi=std::max(hi,other.hi);
@@ -951,19 +952,68 @@ bool byte_parts(const Type& type) {
     return type.is_blob() || (type.is_list() && type.elements.front().is_blob());
 }
 
+RegisterTypes register_types(const Function& fn) {
+    RegisterTypes types;
+    for (const auto& p:fn.parameters) types.emplace(p.id,&p.type);
+    for (const auto& block:fn.blocks) {
+        for (const auto& p:block.parameters) types.emplace(p.id,&p.type);
+        for (const auto& inst:block.instructions) types.emplace(inst.result.id,&inst.result.type);
+    }
+    return types;
+}
+
+struct CallResult {
+    std::optional<BlobSize> blob{};
+    PrefixRange number{};
+};
+// Size facts are specific to one call site. Only the shape of the control
+// flow is reusable across invocations with different argument lengths.
+struct BlobAnalysis {
+    const VerifiedModule& module;
+    std::unordered_map<std::string_view,const Function*> functions;
+    std::unordered_map<const Function*,ListWorkPlan> loops;
+    std::vector<const Function*> active;
+    std::size_t remaining=65536;
+
+    explicit BlobAnalysis(const VerifiedModule& m):module(m) {}
+    BlobPlan run(const Function&,const ListWorkPlan&,std::optional<std::size_t>,BlobReservations*,bool,
+                 BlobFacts={},const PrefixFacts& ={},std::optional<BlobSize>* =nullptr);
+    CallResult call(const Instruction&,const BlobFacts&,const PrefixFacts&);
+};
+
+std::uint64_t conversion_capacity(const Instruction& inst,const RegisterTypes& types) {
+    const auto& type=*types.at(inst.operands.front());
+    return inst.op==Op::ArrayToBytes?type.extent:(std::uint64_t(type.bits)+7)/8;
+}
+
+std::optional<BlobSize> blob_result(const Instruction&,const BlobFacts&);
+struct PrefixSummary {
+    PrefixFacts conversions;
+    PrefixRange returned;
+};
 using CallLengths=std::unordered_map<Reg,PrefixFacts>;
-PrefixFacts prefix_sizes(const Function& fn,const RegisterTypes& types,const PrefixFacts& numbers,
-                         const BlobFacts& blobs,CallLengths* calls) {
+PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const PrefixFacts& numbers,
+                           const BlobFacts& blobs,CallLengths* calls,BlobAnalysis* analysis) {
     const auto u64=Type::natural(64);
     struct Incoming {
         PrefixFacts values;
+        BlobFacts payloads;
         unsigned visits{};
         bool queued{};
     };
     std::vector<Incoming> inputs(fn.blocks.size());
     inputs[0].values=numbers;
+    inputs[0].payloads=blobs;
+    // Resolve only blob calls feeding a length query. The normal payload
+    // analysis handles other calls after this pass has established counts.
+    std::unordered_set<Reg> measured;
+    for (const auto& block:fn.blocks) for (const auto& inst:block.instructions)
+        if (inst.op==Op::ByteLength || inst.op==Op::ListLength ||
+            (inst.op==Op::Call && inst.result.type==u64))
+            measured.insert(inst.operands.begin(),inst.operands.end());
     std::deque<BlockId> pending{0};
-    PrefixFacts results;
+    PrefixSummary summary;
+    std::unordered_map<BlockId,PrefixRange> exits;
     while (!pending.empty()) {
         auto id=pending.front();
         pending.pop_front();
@@ -972,6 +1022,7 @@ PrefixFacts prefix_sizes(const Function& fn,const RegisterTypes& types,const Pre
         in.queued=false;
         ++in.visits;
         auto facts=in.values;
+        auto local=in.payloads;
         std::unordered_map<Reg,const Instruction*> defs;
         auto get=[&](Reg r) {
             auto it=facts.find(r);
@@ -984,13 +1035,14 @@ PrefixFacts prefix_sizes(const Function& fn,const RegisterTypes& types,const Pre
                 truth=!truth;
                 it=defs.find(it->second->operands.front());
             }
-            if (it==defs.end()) return;
+            if (it==defs.end()) return true;
             const auto& test=*it->second;
-            if (test.operands.size()!=2 || *types.at(test.operands[0])!=u64) return;
+            if (test.operands.size()!=2 || *types.at(test.operands[0])!=u64) return true;
             auto x=test.operands[0],y=test.operands[1];
             auto op=test.op;
             if (op==Op::Equal || op==Op::NotEqual) {
                 if (truth!=(op==Op::Equal)) {
+                    if (get(x).single() && get(x)==get(y)) return false;
                     // A hole inside an interval cannot be represented, but a
                     // disequality can exclude one of its endpoints.
                     auto exclude=[&](Reg r,PrefixRange other) {
@@ -1002,27 +1054,37 @@ PrefixFacts prefix_sizes(const Function& fn,const RegisterTypes& types,const Pre
                     };
                     exclude(x,get(y));
                     exclude(y,get(x));
-                    return;
+                    return true;
                 }
                 PrefixRange both{std::max(get(x).lo,get(y).lo),std::min(get(x).hi,get(y).hi)};
                 if (both.lo<=both.hi) out[x]=out[y]=both;
-                return;
+                return both.lo<=both.hi;
             }
-            if (!is_ordering(op)) return;
+            if (!is_ordering(op)) return true;
             if ((op==Op::Greater || op==Op::GreaterEqual)==truth) std::swap(x,y);
             const unsigned delta=(op==Op::Less || op==Op::Greater)==truth;
             auto a=get(x),b=get(y);
-            if (a.lo>b.hi || b.hi-a.lo<delta) return;
+            if (a.lo>b.hi || b.hi-a.lo<delta) return false;
             a.hi=std::min(a.hi,b.hi-delta);
             b.lo=std::max(b.lo,a.lo+delta);
             out[x]=a;
             out[y]=b;
+            return true;
         };
         for (const auto& inst:block.instructions) {
             auto r=inst.result.id;
             const auto& args=inst.operands;
             defs.emplace(r,&inst);
-            if (inst.op==Op::ArrayToBytes && args.size()==2) results[r]=get(args[1]);
+            if (inst.op==Op::ArrayToBytes && args.size()==2) summary.conversions[r]=get(args[1]);
+            if (byte_parts(inst.result.type)) {
+                if (inst.op==Op::Call && analysis && measured.contains(r)) {
+                    if (auto size=analysis->call(inst,local,facts).blob) local.emplace(r,*size);
+                } else if (inst.op==Op::ArrayToBytes || inst.op==Op::WriteBE || inst.op==Op::WriteLE) {
+                    const auto capacity=conversion_capacity(inst,types);
+                    auto count=args.size()==2?get(args[1]):PrefixRange{capacity,capacity};
+                    if (count.lo<=capacity) local.emplace(r,BlobSize{{count.lo,std::min(count.hi,capacity)}});
+                } else if (auto size=blob_result(inst,local)) local.emplace(r,*size);
+            }
             if (calls && inst.op==Op::Call && byte_parts(inst.result.type)) {
                 for (auto arg:args) if (*types.at(arg)==u64) (*calls)[r][arg]=get(arg);
             }
@@ -1031,22 +1093,43 @@ PrefixFacts prefix_sizes(const Function& fn,const RegisterTypes& types,const Pre
             if (inst.op==Op::Constant || inst.op==Op::ArrayLength) {
                 const auto n=inst.op==Op::Constant?inst.literal->bits.getZExtValue():types.at(args[0])->extent;
                 facts[r]={n,n};
-            } else if ((inst.op==Op::ByteLength || inst.op==Op::ListLength) && blobs.contains(args[0])) {
-                const auto& input=blobs.at(args[0]);
+            } else if (inst.op==Op::Call && analysis) {
+                facts[r]=analysis->call(inst,local,facts).number;
+            } else if ((inst.op==Op::ByteLength || inst.op==Op::ListLength) && local.contains(args[0])) {
+                const auto& input=local.at(args[0]);
                 auto size=inst.op==Op::ByteLength?input.bytes:input.parts;
                 facts[r]={size.lo,size.hi};
             } else if (args.size()==2) facts[r]=get(args[0]).arithmetic(inst.op,get(args[1]));
         }
+        // Replace provisional exit facts if a later predecessor widens them.
+        if (fn.result==u64 && block.exit.kind==ExitKind::Return)
+            exits[id]=get(*block.exit.value);
         for (std::size_t k=0;k<block.exit.edges.size();++k) {
             const auto& edge=block.exit.edges[k];
             auto& target=inputs[edge.target];
             PrefixFacts adjusted;
-            if (block.exit.kind==ExitKind::Branch) refine(*block.exit.value,k==0,adjusted);
+            if (block.exit.kind==ExitKind::Branch && !refine(*block.exit.value,k==0,adjusted)) continue;
             bool changed=!target.visits;
             const auto& params=fn.blocks[edge.target].parameters;
             for (std::size_t i=0;i<params.size();++i) {
-                if (params[i].type!=u64) continue;
                 auto arg=edge.arguments[i];
+                if (byte_parts(params[i].type)) {
+                    auto source=local.find(arg);
+                    auto key=params[i].id;
+                    if (!target.queued && !target.visits) {
+                        if (source!=local.end()) target.payloads.emplace(key,source->second);
+                    } else if (auto dest=target.payloads.find(key);dest!=target.payloads.end()) {
+                        // Only retain invariant payloads. Losing one on a back
+                        // edge must invalidate any provisional return length.
+                        if (source==local.end() || source->second.bytes!=dest->second.bytes ||
+                            source->second.parts!=dest->second.parts) {
+                            target.payloads.erase(dest);
+                            changed=true;
+                        }
+                    }
+                    continue;
+                }
+                if (params[i].type!=u64) continue;
                 auto next=adjusted.contains(arg)?adjusted.at(arg):get(arg);
                 auto [it,first]=target.values.emplace(params[i].id,next);
                 if (first) {changed=true;continue;}
@@ -1062,7 +1145,16 @@ PrefixFacts prefix_sizes(const Function& fn,const RegisterTypes& types,const Pre
             }
         }
     }
-    return results;
+    if (fn.result==u64 && !exits.empty()) {
+        auto result=exits.begin()->second;
+        // An edge excluded by a comparison is reconsidered on every widening.
+        for (const auto& [id,range]:exits) {
+            result.lo=std::min(result.lo,range.lo);
+            result.hi=std::max(result.hi,range.hi);
+        }
+        summary.returned=result;
+    }
+    return summary;
 }
 
 struct Conversion {
@@ -1072,7 +1164,7 @@ struct Conversion {
 };
 using Conversions=std::unordered_map<Reg,Conversion>;
 Conversions conversion_sizes(const Function& fn,const PrefixFacts& numbers={},const BlobFacts& blobs={},
-                             CallLengths* calls=nullptr) {
+                             CallLengths* calls=nullptr,BlobAnalysis* analysis=nullptr) {
     std::vector<const Instruction*> sites;
     bool need_prefixes=false;
     for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
@@ -1082,20 +1174,14 @@ Conversions conversion_sizes(const Function& fn,const PrefixFacts& numbers={},co
     }
     if (!need_prefixes && sites.empty()) return {};
 
-    RegisterTypes types;
-    for (const auto& p:fn.parameters) types.emplace(p.id,&p.type);
-    for (const auto& block:fn.blocks) {
-        for (const auto& p:block.parameters) types.emplace(p.id,&p.type);
-        for (const auto& inst:block.instructions) types.emplace(inst.result.id,&inst.result.type);
-    }
+    const auto types=register_types(fn);
     PrefixFacts prefixes;
     if (need_prefixes || std::any_of(sites.begin(),sites.end(),[](auto inst){return inst->operands.size()==2;}))
-        prefixes=prefix_sizes(fn,types,numbers,blobs,calls);
+        prefixes=prefix_sizes(fn,types,numbers,blobs,calls,analysis).conversions;
     Conversions result;
     for (const auto* inst:sites) {
         const auto& args=inst->operands;
-        const auto& type=*types.at(args.front());
-        const auto capacity=inst->op==Op::ArrayToBytes?type.extent:(std::uint64_t(type.bits)+7)/8;
+        const auto capacity=conversion_capacity(*inst,types);
         Conversion size{capacity,{capacity,capacity}};
         if (args.size()==2) size.range=prefixes[inst->result.id];
         result.emplace(inst->result.id,size);
@@ -1184,53 +1270,45 @@ std::string blob_report(PayloadBounds first,PayloadBounds step,std::uint64_t tri
     return note;
 }
 
-// Size facts are specific to one call site. Only the shape of the control
-// flow is reusable across invocations with different argument lengths.
-struct BlobAnalysis {
-    const VerifiedModule& module;
-    std::unordered_map<std::string_view,const Function*> functions;
-    std::unordered_map<const Function*,ListWorkPlan> loops;
-    std::vector<const Function*> active;
-    std::size_t remaining=65536;
-
-    explicit BlobAnalysis(const VerifiedModule& m):module(m) {}
-    BlobPlan run(const Function&,const ListWorkPlan&,std::optional<std::size_t>,BlobReservations*,bool,
-                 BlobFacts={},const PrefixFacts& ={},std::optional<BlobSize>* =nullptr);
-    std::optional<BlobSize> call(const Instruction& inst,const BlobFacts& facts,const CallLengths& lengths) {
-        if (!remaining || active.size()>8) return {};
-        if (functions.empty())
-            for (const auto& fn:module.get().functions) functions.emplace(fn.name,&fn);
-        const auto* child=functions.at(inst.callee);
-        if (std::find(active.begin(),active.end(),child)!=active.end()) return {};
-        auto spend=[&](std::size_t amount) {
-            if (amount>remaining) {remaining=0;return false;}
-            remaining-=amount;
-            return true;
-        };
-        if (!spend(1+child->parameters.size())) return {};
-        for (const auto& block:child->blocks)
-            if (!spend(1+block.parameters.size()+block.instructions.size())) return {};
-        BlobFacts inputs;
-        PrefixFacts numbers;
-        auto at=lengths.find(inst.result.id);
-        for (std::size_t i=0;i<inst.operands.size();++i) {
-            auto arg=inst.operands[i],param=child->parameters[i].id;
-            // A loop-carried accumulator is not its first-iteration size.
-            if (auto it=facts.find(arg);it!=facts.end() && !it->second.root) inputs.emplace(param,it->second);
-            if (at!=lengths.end() && at->second.contains(arg)) numbers.emplace(param,at->second.at(arg));
-        }
-        auto [it,fresh]=loops.try_emplace(child);
-        if (fresh && child->blocks.size()>=3) {
-            std::vector<StraightRange> ranges;
-            loop_visits(*child,functions,{},&ranges);
-            for (auto& range:ranges)
-                it->second.loops.emplace(range.header,ListWorkPlan::Loop{range.trips,std::move(range.body)});
-        }
-        std::optional<BlobSize> result;
-        run(*child,it->second,{},nullptr,false,std::move(inputs),numbers,&result);
-        return result;
+CallResult BlobAnalysis::call(const Instruction& inst,const BlobFacts& facts,const PrefixFacts& values) {
+    if (!remaining || active.size()>8) return {};
+    if (functions.empty())
+        for (const auto& fn:module.get().functions) functions.emplace(fn.name,&fn);
+    const auto* child=functions.at(inst.callee);
+    if (std::find(active.begin(),active.end(),child)!=active.end()) return {};
+    auto spend=[&](std::size_t amount) {
+        if (amount>remaining) {remaining=0;return false;}
+        remaining-=amount;
+        return true;
+    };
+    if (!spend(1+child->parameters.size())) return {};
+    for (const auto& block:child->blocks)
+        if (!spend(1+block.parameters.size()+block.instructions.size())) return {};
+    BlobFacts inputs;
+    PrefixFacts numbers;
+    for (std::size_t i=0;i<inst.operands.size();++i) {
+        auto arg=inst.operands[i],param=child->parameters[i].id;
+        // A loop-carried accumulator is not its first-iteration size.
+        if (auto it=facts.find(arg);it!=facts.end() && !it->second.root) inputs.emplace(param,it->second);
+        if (auto it=values.find(arg);it!=values.end()) numbers.emplace(param,it->second);
     }
-};
+    if (inst.result.type==Type::natural(64)) {
+        active.push_back(child);
+        auto result=prefix_sizes(*child,register_types(*child),numbers,inputs,nullptr,this);
+        active.pop_back();
+        return {{},result.returned};
+    }
+    auto [it,fresh]=loops.try_emplace(child);
+    if (fresh && child->blocks.size()>=3) {
+        std::vector<StraightRange> ranges;
+        loop_visits(*child,functions,{},&ranges);
+        for (auto& range:ranges)
+            it->second.loops.emplace(range.header,ListWorkPlan::Loop{range.trips,std::move(range.body)});
+    }
+    std::optional<BlobSize> result;
+    run(*child,it->second,{},nullptr,false,std::move(inputs),numbers,&result);
+    return {result,{}};
+}
 
 BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit,
                            BlobReservations* reservations,bool suggest,BlobFacts facts,
@@ -1238,7 +1316,7 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
     active.push_back(&fn);
     BlobPlan reports;
     CallLengths lengths;
-    const auto conversions=conversion_sizes(fn,numbers,facts,&lengths);
+    const auto conversions=conversion_sizes(fn,numbers,facts,&lengths,this);
     // Process a range as one node. Other cycles stay unresolved rather than
     // publishing a speculative size from their first incoming edge.
     std::vector<std::size_t> incoming(fn.blocks.size());
@@ -1271,7 +1349,7 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
         for (const auto& inst:block.instructions) {
             if (!byte_parts(inst.result.type)) continue;
             if (inst.op==Op::Call) {
-                if (auto output=call(inst,facts,lengths)) {
+                if (auto output=call(inst,facts,lengths[inst.result.id]).blob) {
                     facts.emplace(inst.result.id,*output);
                     if (!returned && inst.result.type.is_blob()) {
                         auto size=output->bytes;

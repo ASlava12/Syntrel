@@ -1898,6 +1898,103 @@ assert x.byte_length() == 16
 
     check_call_sizes()
 
+    def check_length_calls():
+        packet = """function encoded_length(n: UInt[64]) -> UInt[64]:
+    return 1 + n * 2
+
+function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires n <= 6
+    val used = encoded_length(n)
+    return block.to_bytes(used)
+
+val block = array.fill(65 as UInt[8], 32)
+val small = pack(block, 3)
+val large = pack(block, 6)
+assert small.byte_length() == 7
+assert large.byte_length() == 13
+"""
+        plan = plan_for(packet, "--blob-bytes", "12")
+        assert "dynamic prefix: 1 to 13 bytes on success" in plan, plan
+        assert "return size: 7 bytes" in plan, plan
+        assert "return size: 13 bytes | result above --blob-bytes limit 12" in plan, plan
+        for mode in ("start", "start-jit"):
+            error = run(mode, "--blob-bytes", "12", source, error="E_LIMIT")[1]
+            assert "needs 13 bytes" in error and "main.lsyn:7:12" in error, error
+        for report in profiles():
+            assert "Bytes from array (output) | 20 bytes | calls 2 | max 13" in report, report
+
+        # Byte lengths and element counts have different units. Also check
+        # two invocations of a wrapper reaching different numeric returns.
+        plan = plan_for("""function wrap(borrow text: Text) -> Text:
+    return "[" + text + "]"
+
+function size(borrow text: Text) -> UInt[64]:
+    return text.byte_length()
+
+function width(borrow items: List[Bytes]) -> UInt[64]:
+    return items.length() * 2
+
+function clipped(n: UInt[64]) -> UInt[64]:
+    if n > 6:
+        return 12
+    return n * 2
+
+function suffix(used: UInt[64]) -> UInt[64]:
+    return clipped(used) + 1
+
+val a = array.fill(65 as UInt[8], 32)
+assert a.to_bytes(size(wrap("я"))).byte_length() == 4
+assert a.to_bytes(width([b"", b"xy", b""])).byte_length() == 6
+assert a.to_bytes(suffix(3)).byte_length() == 7
+assert a.to_bytes(suffix(9)).byte_length() == 13
+""")
+        for length in (4, 6, 7, 13):
+            assert f"payload copied: {length} bytes" in plan, plan
+        for report in profiles():
+            for length in (4, 6, 7, 13):
+                assert f"Bytes from array (output) | {length} bytes" in report, report
+
+        # The first pass sees i == 0. A backedge reopens the other return.
+        plan = plan_for("""function width(n: UInt[64]) -> UInt[64]:
+    if n == 0:
+        return 2
+    return 7
+
+function pack(borrow a: Array[UInt[8], 32], count: UInt[64]) -> UInt[64]:
+    var i: UInt[64] = 0
+    var total: UInt[64] = 0
+    while i < count:
+        total += a.to_bytes(width(i)).byte_length()
+        i += 1
+    return total
+
+val a = array.fill(0 as UInt[8], 32)
+assert pack(a, 3) == 16
+""", "--blob-bytes", "5")
+        assert "2 to 7 bytes on success | may exceed --blob-bytes limit 5" in plan, plan
+        for report in profiles():
+            assert "Bytes from array (output) | 16 bytes | calls 3 | max 7" in report, report
+
+        plan = plan_for("""function width(n: UInt[64]) -> UInt[64]:
+    if n == 0:
+        return 2
+    return width(n - 1) + 1
+
+val a = array.fill(0 as UInt[8], 32)
+assert a.to_bytes(width(3)).byte_length() == 5
+""")
+        assert "dynamic prefix:" in plan and "payload copied:" not in plan, plan
+        for n, expected in [(7, "payload copied: 15 bytes"), (20, "prefix length 41 exceeds array length 32"),
+                            (2**64 - 1, "dynamic prefix:")]:
+            plan = plan_for(f"""function count(n: UInt[64]) -> UInt[64]:
+    return n * 2 + 1
+val a = array.fill(0 as UInt[8], 32)
+ignore a.to_bytes(count({n}))
+""")
+            assert expected in plan, plan
+
+    check_length_calls()
+
     variable_join = """function frame(borrow a: Array[UInt[8], 32], flag: Bool, n: UInt[64]) -> Bytes:
     requires n <= 3
     val parts = if flag:
