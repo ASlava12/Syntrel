@@ -1017,10 +1017,13 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_arguments.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "b = inout", "10:16"),
         ("index_argument.lsyn", None, ("2:19", "8:8"), "index passed here", "column = 1", "8:36"),
         ("index_calculation.lsyn", None, ("4:19", "7:8"), "index computed here", "    val pos", "2:17"),
+        ("index_branch.lsyn", None, ("7:15", "9:8"), "index computed here", "    val pos", "2:17"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "index_argument.lsyn":
             branch = branch.replace("column = 0", "column = 1")
+        if example == "index_branch.lsyn":
+            branch = branch.replace("lookup(0, true)", "lookup(0, false)").replace("    return", "\n    return")
         if example == "index_calculation.lsyn":
             branch = branch.replace("rows, 0, 0", "rows, 1, 0").replace("    return", "\n    return")
         if example == "data_cost_condition.lsyn":

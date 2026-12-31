@@ -188,6 +188,45 @@ with tempfile.TemporaryDirectory() as work:
         "val apply: (Int, Int, List[List[Int]]) -> Int effects [] = read_cell\nassert apply(1, 1, rows)")
     check_bounds(indirect_index, ["2:19", "5:12", "9:8"], "(index 1, length 1)", ["--trace"], "9:14")
 
+    branch = example.with_name("index_branch.lsyn").read_text().replace("lookup(0, true)", "lookup(0, false)")
+    for flags in ([], ["--trace"], ["--data-cost"], ["--trace", "--steps", "10000"]):
+        check_bounds(branch, ["6:15", "8:8"], "(index 1, length 1)", flags, "", "2:17")
+    parameter = branch.replace("c + 1", "c").replace("lookup(0, false)", "lookup(1, false)")
+    check_bounds(parameter, ["6:15"], "(index 1, length 1)", origin="8:15")
+    forwarded = ("function at(items: List[Int], pos: Int) -> Int:\n    return items[pos]\n\n"
+                 + parameter.replace("return row[pos]", "return at(row, pos)"))
+    check_bounds(forwarded, ["2:17", "9:12", "11:8"], "(index 1, length 1)", ["--trace"], "11:15")
+    worker = branch.split("assert lookup")[0] + """function test() -> Int:
+    effects [suspend]
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => lookup(0, false))
+        val second = group.spawn(() => lookup(0, true))
+        (group.join(first), group.join(second))
+    return a + b
+
+ignore test()
+"""
+    check_bounds(worker, ["6:15", "10:5", "16:8"], "(index 1, length 1)", ["--trace"], "", "2:17")
+    # Equal results from distinct definitions do not have a common origin.
+    mixed = branch.replace("val pos", "var pos").replace("row = [1, 2]", "pos = c + 1")
+    for other in ("c + 1", "1", "c"):
+        check_bounds(mixed.replace("        pos = c + 1", "        pos = " + other),
+                     ["6:15"], "(index 1, length 1)", origin="")
+    loop = """function lookup(c: Int, count: Int) -> Int:
+    val pos = c + 1
+    var i = 0
+    var row = [1]
+    while i < count:
+        row[0] = i
+        i = i + 1
+    return row[pos]
+
+assert lookup(0, 3) == 2
+"""
+    check_bounds(loop, ["8:15", "10:8"], "(index 1, length 1)", ["--trace"], "", "2:17")
+    changed = loop.replace("val pos", "var pos").replace("row[0] = i", "pos = pos + 1")
+    check_bounds(changed, ["8:15"], "(index 4, length 1)", origin="")
+
     # Both jobs fail. Keep the first observed job's value, source and trace.
     for flags in ([], ["--trace"], ["--data-cost"]):
         check_bounds(bounds_tasks, ["3:5", "12:5", "18:8"],

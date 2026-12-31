@@ -47,6 +47,19 @@ inline bool index_calculation(const Instruction& inst) {
     }
 }
 
+// Only block inputs whose incoming values have one common definition.
+struct IndexOrigin {
+    const Instruction* calculation{};
+    std::size_t parameter{};
+    bool operator==(const IndexOrigin&) const = default;
+};
+using IndexOrigins=std::unordered_map<Reg,IndexOrigin>;
+IndexOrigins index_origins(const Function& fn);
+inline IndexOrigin joined_index(const IndexOrigins& origins,Reg input) {
+    auto it=origins.find(input);
+    return it==origins.end()?IndexOrigin{}:it->second;
+}
+
 // Keyed by the update's unique result register across the function.
 struct ListOwner {
     std::vector<RelatedSpan> notes;

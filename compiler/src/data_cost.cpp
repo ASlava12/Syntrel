@@ -7,6 +7,53 @@
 #include <unordered_set>
 
 namespace lang::detail {
+IndexOrigins index_origins(const Function& fn) {
+    // A missing entry is unresolved. An empty origin is final: either the
+    // input is opaque or two paths disagree. Never ignore a literal edge.
+    std::unordered_set<Reg> inputs;
+    for (const auto& block:fn.blocks)
+        for (const auto& param:block.parameters)
+            if (param.type.is_integer()) inputs.insert(param.id);
+    if (inputs.empty()) return {};
+
+    IndexOrigins definitions,origins;
+    for (std::size_t i=0;i<fn.visible_parameter_count();++i)
+        if (fn.parameters[i].type.is_integer()) definitions.emplace(fn.parameters[i].id,IndexOrigin{nullptr,i+1});
+    for (const auto& block:fn.blocks)
+        for (const auto& inst:block.instructions)
+            if (index_calculation(inst)) definitions.emplace(inst.result.id,IndexOrigin{&inst,0});
+
+    std::unordered_map<Reg,std::vector<Reg>> users;
+    std::deque<Reg> pending;
+    auto merge=[&](Reg target,IndexOrigin incoming) {
+        auto [it,fresh]=origins.try_emplace(target,incoming);
+        if (!fresh) {
+            if (it->second==IndexOrigin{} || it->second==incoming) return;
+            it->second={};
+        }
+        pending.push_back(target);
+    };
+    for (const auto& block:fn.blocks) for (const auto& edge:block.exit.edges) {
+        const auto& params=fn.blocks[edge.target].parameters;
+        for (std::size_t i=0;i<params.size();++i) {
+            if (!params[i].type.is_integer()) continue;
+            auto source=edge.arguments[i];
+            if (inputs.contains(source)) users[source].push_back(params[i].id);
+            else merge(params[i].id,joined_index(definitions,source));
+        }
+    }
+    // A loop may carry its initial definition unchanged. Each input can
+    // change at most twice, including a late conflict on a backedge.
+    while (!pending.empty()) {
+        auto source=pending.front();
+        pending.pop_front();
+        auto origin=origins.at(source);
+        if (auto it=users.find(source);it!=users.end())
+            for (auto target:it->second) merge(target,origin);
+    }
+    return origins;
+}
+
 WorkOperation work_operation(Op op) {
     switch (op) {
     case Op::List: return WorkOperation::Literal;

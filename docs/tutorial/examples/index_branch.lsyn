@@ -1,0 +1,8 @@
+function lookup(c: Int, long_row: Bool) -> Int:
+    val pos = c + 1
+    var row = [1]
+    if long_row:
+        row = [1, 2]
+    return row[pos]
+
+assert lookup(0, true) == 2

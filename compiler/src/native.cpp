@@ -605,6 +605,7 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
     const auto start=sites.size();
     auto extra=unit.callee_sites.begin();
     const auto owners=explain_work?detail::list_owners(*code.module,fn):detail::ListOwners{};
+    auto origins=failures?detail::index_origins(fn):detail::IndexOrigins{};
     // Replay has no LLVM register table. Retain only the source-type bit
     // needed to distinguish Text from, for example, List[Char].
     std::unordered_set<Reg> text;
@@ -615,6 +616,9 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
         for (std::size_t pc=0;pc<block.instructions.size();++pc) {
             const auto& inst=block.instructions[pc];
             sites.push_back(instruction_site(code,fn,n,pc,profile,explain_work,owners,[&](Reg r){return text.contains(r);}));
+            if (auto input=detail::index_operand(inst))
+                if (auto* calc=detail::joined_index(origins,*input).calculation)
+                    sites.push_back({calc->span,fn.name,{},{}});
             if (failures || (profile && inst.multiple_lists))
                 for (const auto& span:inst.argument_sites) sites.push_back({span,fn.name,{},{}});
             if (inst.result.type.is_text()) text.insert(inst.result.id);
@@ -650,6 +654,7 @@ class Generator {
     bool profile_costs_{};
     bool failure_details_{};
     uint32_t index_parameter_{},index_calculation_{};
+    detail::IndexOrigins index_origins_;
     ExecutionLimits process_limits_;
     std::optional<ProcessSource> artifact_source_;
     NativeEntry entry_;
@@ -1145,9 +1150,12 @@ class Generator {
         llvm::Value* next=b_.getInt32(0);
         if (call && outer && !call->span.file.starts_with("<std.") && call->span.file!=detail::iteration_file) {
             advance=b_.CreateIsNotNull(arg);
-            for (std::size_t i=1;i+call_argument_offset(call->op)<=call->operands.size();++i)
-                if (auto param=detail::forwarded_parameter(*outer,*call,i))
-                    next=b_.CreateSelect(b_.CreateICmpEQ(arg,b_.getInt32(i)),b_.getInt32(param),next);
+            auto offset=call_argument_offset(call->op);
+            for (std::size_t i=1;i+offset<=call->operands.size();++i) {
+                auto param=detail::forwarded_parameter(*outer,*call,i);
+                if (!param) param=detail::joined_index(index_origins_,call->operands[offset+i-1]).parameter;
+                if (param) next=b_.CreateSelect(b_.CreateICmpEQ(arg,b_.getInt32(i)),b_.getInt32(param),next);
+            }
         }
         // The trace already contains whole call sites. Publish an extra
         // position only when it selects a specific argument of that call.
@@ -3822,6 +3830,7 @@ class Generator {
         }
         const bool explain_work=profile_costs_ || (failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX);
         const auto owners=explain_work?detail::list_owners(*code_.module,f):detail::ListOwners{};
+        if (failure_details_) index_origins_=detail::index_origins(f);
         for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
             b_.SetInsertPoint(blocks[n]);
             const auto& block=f.blocks[n];
@@ -3866,7 +3875,14 @@ class Generator {
                 if (failure_details_) {
                     if (auto input=detail::index_operand(inst)) {
                         index_parameter_=detail::index_parameter(f,*input);
-                        if (!index_parameter_) index_calculation_=calculations.lookup(*input);
+                        if (!index_parameter_) {
+                            auto joined=detail::joined_index(index_origins_,*input);
+                            index_parameter_=joined.parameter;
+                            // Block order need not match dominance order. Emit
+                            // the position locally and repeat it in replay_sites.
+                            index_calculation_=joined.calculation?site(joined.calculation->span,f.name):
+                                                calculations.lookup(*input);
+                        }
                     }
                     if (detail::index_calculation(inst)) calculations[inst.result.id]=location;
                 }
