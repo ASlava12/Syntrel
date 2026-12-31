@@ -1,0 +1,9 @@
+var text = ""
+var pieces: List[Text] = []
+for i in range(0 as UInt[64], 64):
+    val previous = pieces
+    pieces.append("я")
+    assert previous.length() == i
+    text = text + "я"
+assert text == "".join(pieces)
+assert text.byte_length() == 128

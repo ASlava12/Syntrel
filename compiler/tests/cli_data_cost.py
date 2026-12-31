@@ -71,6 +71,49 @@ for example, limit, work, position in ((lesson, 392, 352, ":6:5"),
 
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "main.lsyn"
+    # The common mode must use exactly the same passes, budgets and caches.
+    example = lesson.with_name("optimize_data.lsyn")
+    all_data = "--optimize-data"
+    passes = ("--optimize-list-lengths", "--reserve-list-growth", "--reserve-blob-growth")
+    for mode in ("check", "start", "start-jit", "build"):
+        assert all_data in run("--help", mode)[0]
+        run(mode, all_data, all_data, example, error="duplicate --optimize-data")
+    assert run("check", all_data, example)[1] == ""
+    for mode in ("check", "start", "start-jit"):
+        flags = passes[:1] if mode == "start" else passes
+        expected = run(mode, *flags, "--data-cost", example)
+        assert expected == run(mode, all_data, "--data-cost", example)
+        assert expected == run(mode, "--data-cost", *flags, all_data, example)
+        assert expected == run(mode, all_data, *flags, "--data-cost", example)
+        if mode == "check":
+            assert "entry list work: 2208 logical bytes" in expected[1]
+            assert "if 64 slots fit" in expected[1] and "with exclusive reserve: 128" in expected[1]
+            assert "fallback: if the buffer" in expected[1] and "possible quadratic work" not in expected[1]
+        else:
+            assert run(mode, all_data, example) == ("", "")
+            assert "list work: 72800 |" in run(mode, "--data-cost", example)[1]
+            for budget, limit, site in (("--list-work-bytes", "2207", ":5:5"), ("--blob-bytes", "63", ":7:17")):
+                error = run(mode, all_data, budget, limit, example, error="E_LIMIT")
+                assert f"optimize_data.lsyn{site}" in error[1], error
+                assert error == run(mode, *flags, budget, limit, example, error="E_LIMIT")
+    output = Path(work) / "combined"
+    def profile():
+        report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr
+        assert "list work: 2208 |" in report and "new slot buffers: 1 | reserved 512 bytes | old slots copied 0 bytes" in report, report
+        assert "payload copied: 128 bytes | shared 4032 bytes" in report, report
+        return report
+    for level in ("-O0", "-O2"):
+        run("build", level, *passes, "--data-cost", example, output)
+        expected = profile()
+        run("build", all_data, level, "--data-cost", example, output)
+        assert profile() == expected
+    for mode, extra, reused in (("check", [example], "0 checked"),
+                                ("build", ["--data-cost", example, output], "AOT object reused")):
+        result = subprocess.run([cli, mode, "--session", all_data, *extra], input="\n:quit\n",
+                                check=True, capture_output=True, text=True, timeout=30)
+        assert reused in result.stdout, result
+    assert profile() == expected
+
     bounds = "E_INDEX if reached"
     def check_index_plan(program, failure, sources=1):
         source.write_text(program)

@@ -451,6 +451,49 @@ syntrel start-jit --list-work-bytes 430 data_cost_owner.lsyn
 в строке 2. Список `b` сохраняет старое значение `a` при любом значении
 `flag`. Замените `change(true)` на `change(false)` и повторите запуск.
 
+### Как включить оптимизацию данных
+
+Откройте [optimize_data.lsyn](examples/optimize_data.lsyn). Цикл
+64 раза добавляет букву «я» в список и в строку. На каждом шаге
+программа проверяет прежнюю длину списка. В конце она сравнивает
+строку с результатом `join`.
+
+Выполните команды из каталога `examples`. Первая покажет план
+без запуска, следующие две позволят сравнить измерения.
+
+```sh
+syntrel check --data-cost --optimize-data optimize_data.lsyn
+syntrel start-jit --data-cost optimize_data.lsyn
+syntrel start-jit --data-cost --optimize-data optimize_data.lsyn
+```
+
+| Показатель | Обычный запуск | С `--optimize-data` |
+| --- | ---: | ---: |
+| Работа со списком, логические байты | 72 800 | 2208 |
+| Новые буферы в строке `append` | 64 | 1 |
+| Копирование старых ячеек списка, байты на 64-разрядной сборке | 16 128 | 0 |
+| Копирование в строке `Text concat`, байты | 4160 | 128 |
+
+Компилятор сохраняет прежнюю длину, а при первом добавлении среда
+запрашивает место для всего списка и отдельно для растущей строки.
+Если резерв не помещается или память нужна другим владельцам,
+среда может вернуться к обычному копированию. Время выполнения
+из этих чисел напрямую не следует.
+
+Для сборки без отчёта выполните команду ниже.
+
+```sh
+syntrel build --optimize-data optimize_data.lsyn app
+```
+
+Режим выключен по умолчанию. В интерпретаторе `start` он сохраняет
+прежнюю длину списка. Нативные буферы используются в `start-jit`
+и `build`. Если нужны только отдельные преобразования, выберите
+[сохранение длины](#как-убрать-копию-без-изменения-исходника)
+через `--optimize-list-lengths`, [резерв для списка](#как-выделить-один-буфер-для-цикла)
+через `--reserve-list-growth` или [резерв для Text и Bytes](#как-собирать-строку-в-одном-буфере)
+через `--reserve-blob-growth`.
+
 ### Как ветвление меняет стоимость append
 
 Откройте [data_cost_condition.lsyn](examples/data_cost_condition.lsyn).
@@ -1151,7 +1194,7 @@ syntrel start-jit --data-cost --reserve-list-growth list_range_buffers.lsyn
 сначала сохраняет прежнюю длину списка, затем рассчитывает резерв.
 
 ```sh
-syntrel start-jit --data-cost --optimize-list-lengths --reserve-list-growth list_length_optimization.lsyn
+syntrel start-jit --data-cost --optimize-data list_length_optimization.lsyn
 ```
 
 Для 64 добавлений в пустой список вы увидите один буфер на 512 байт

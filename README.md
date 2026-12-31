@@ -214,15 +214,24 @@ syntrel start-jit --data-cost docs/tutorial/examples/data_cost.lsyn
 Если [длину вычислили в разных ветвях](docs/tutorial/README.md#как-проверить-индекс-после-ветвления), план покажет возможные источники индекса, когда все пути ведут к выходу за границы.
 При известных размерах план [показывает стоимость одного обновления списка](docs/tutorial/README.md#сколько-стоит-обновление-списка) в логических байтах. Сравните `reuse` и `detach`, чтобы оценить цену копирования.
 В [примере со старой длиной](docs/tutorial/examples/list_work_plan.lsyn) план предлагает сохранить `items.length()` перед `append`. Цена добавления снижается со 152 до 40 логических байт.
-Чтобы компилятор сам [сохранил прежнюю длину](docs/tutorial/README.md#как-убрать-копию-без-изменения-исходника), добавьте `--optimize-list-lengths` к `check`, `start`, `start-jit` или `build`. Флаг меняет расход ресурсов, поэтому по умолчанию он выключен.
+
+Для [оптимизации списков, строк и байтов](docs/tutorial/README.md#как-включить-оптимизацию-данных) достаточно одного флага `--optimize-data`. Сравните два запуска [одного примера](docs/tutorial/examples/optimize_data.lsyn).
+
+```sh
+syntrel start-jit --data-cost docs/tutorial/examples/optimize_data.lsyn
+syntrel start-jit --data-cost --optimize-data docs/tutorial/examples/optimize_data.lsyn
+```
+
+В этом примере число буферов для 64 добавлений в список снижается с 64 до одного. Чтобы применить оптимизации в сборке без профилирования, выполните `syntrel build --optimize-data main.lsyn app`. По умолчанию режим выключен, поскольку он может изменить расход ресурсов.
+
+Компилятор может [сохранить прежнюю длину](docs/tutorial/README.md#как-убрать-копию-без-изменения-исходника) и обновить список на месте.
 В [примере с двумя ветвями](docs/tutorial/examples/list_length_branches.lsyn) это сокращает работу со списками с 528 до 304 логических байт.
 План учитывает [размеры на разных путях](docs/tutorial/README.md#как-оценить-обновление-после-вызова-функции). Например, если в обеих ветвях по два элемента, но строки занимают разное число байтов, можно оценить сдвиг при вставке.
 Для [оценки цикла до запуска](docs/tutorial/README.md#как-сравнить-стоимость-цикла-с-бюджетом) выполните `syntrel check --data-cost --list-work-bytes 319 docs/tutorial/examples/list_work_range.lsyn`. Восемь добавлений требуют 320 логических байт.
 Чтобы [предсказать рост буфера](docs/tutorial/README.md#когда-списку-понадобится-новый-буфер), выполните `syntrel check --data-cost --list-elements 5 docs/tutorial/examples/list_buffer_growth.lsyn`.
 В [примере с двумя добавлениями за итерацию](docs/tutorial/README.md#сколько-буферов-потребуется-за-цикл) `syntrel check --data-cost --list-elements 8 docs/tutorial/examples/list_range_buffers.lsyn` укажет на второе добавление третьей итерации.
-Чтобы [выделить один буфер для цикла](docs/tutorial/README.md#как-выделить-один-буфер-для-цикла), добавьте `--reserve-list-growth` к `check --data-cost`, `start-jit` или `build`. По умолчанию резервирование выключено.
+В учебнике показано, как [выделить один буфер для цикла](docs/tutorial/README.md#как-выделить-один-буфер-для-цикла) и [собирать строку в одном буфере](docs/tutorial/README.md#как-собирать-строку-в-одном-буфере).
 Чтобы [найти превышение размера строки](docs/tutorial/README.md#как-найти-превышение-размера-строки), выполните `syntrel check --data-cost --blob-bytes 63 docs/tutorial/examples/data_cost_loop.lsyn`. План укажет на 32-ю итерацию.
-Для [сборки строк в одном буфере](docs/tutorial/README.md#как-собирать-строку-в-одном-буфере) сравните `syntrel start-jit --data-cost docs/tutorial/examples/data_cost_loop.lsyn` с запуском, добавив `--reserve-blob-growth` перед именем файла.
 Строка [`entry list work`](docs/tutorial/README.md#как-узнать-бюджет-программы) учитывает и создание списка. В этом примере нужно 352 логических байта. Пометка `at least` указывает нижнюю границу.
 При разных расходах план показывает диапазон, если известны обе границы. С [лимитом 300](docs/tutorial/README.md#где-закончится-бюджет) в примере `list_work_entry.lsyn` он указывает третью итерацию второго вызова `fill()`.
 При исчерпании `--list-work-bytes` сообщение показывает цену операции и остаток бюджета в логических байтах.

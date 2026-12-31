@@ -227,7 +227,11 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
     }
     std::cerr<<"Data plan | collection updates, slices and joins | bounds | no execution\n";
     detail::ListPlans estimates;
-    std::unordered_map<const Function*,detail::BlobPlan> blobs;
+    struct BlobCosts {
+        detail::BlobPlan reports;
+        detail::BlobReservations reservations;
+    };
+    std::unordered_map<const Function*,BlobCosts> blobs;
     auto show=[&](const Span& span,std::string_view note) {
         auto src=project.sources().find(span.file);
         if (src==project.sources().end()) location(span,{},{},note);
@@ -260,15 +264,18 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         }
         const auto& block=site.fn->blocks[site.block];
         const auto& inst=block.instructions[site.pc];
+        bool reserved_concat=false;
         if (inst.result.type.is_blob() && (inst.op==Op::Add || inst.op==Op::TextJoin || inst.op==Op::JoinList)) {
             auto [entry,fresh]=blobs.try_emplace(site.fn);
+            auto& costs=entry->second;
             if (fresh) {
                 auto [it,missing]=estimates.try_emplace(site.fn);
                 if (missing) it->second=detail::list_work_plan(module,*site.fn,budget);
-                detail::BlobReservations hints;
-                entry->second=detail::blob_work_plan(*site.fn,it->second,blob_limit,reserve_blobs?&hints:nullptr);
+                costs.reports=detail::blob_work_plan(*site.fn,it->second,blob_limit,
+                                                     reserve_blobs?&costs.reservations:nullptr);
             }
-            if (auto note=entry->second.find(inst.result.id);note!=entry->second.end())
+            reserved_concat=costs.reservations.contains(inst.result.id);
+            if (auto note=costs.reports.find(inst.result.id);note!=costs.reports.end())
                 std::cerr<<"    "<<note->second<<"\n";
         }
         const detail::ListEstimate* estimate=nullptr;
@@ -307,7 +314,9 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                 if (auto summary=plan.summaries.extract(range->second);summary)
                     std::cerr<<"    "<<summary.mapped()<<"\n";
         }
-        if (site.growing) {
+        if (site.growing && reserved_concat) {
+            std::cerr<<"    fallback: if the buffer cannot be reserved or stays shared, repeated concatenation can still copy a growing prefix or suffix\n";
+        } else if (site.growing) {
             std::cerr<<"    possible quadratic work: ";
             if (inst.result.type.is_blob())
                 std::cerr<<"repeated concatenation can copy a growing prefix or suffix. Collect parts in output order and join once\n";
@@ -2823,7 +2832,9 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="start" || command=="start-jit" || command=="check" || command=="build")
         out<<entry_help;
     if (command=="check" || command=="start" || command=="start-jit" || command=="build")
-        out<<"  --optimize-list-lengths saves old lengths before eligible list updates. Resource costs can change.\n";
+        out<<"  --optimize-data saves list lengths and enables eligible native buffer reservations.\n"
+           <<"  Resource costs can change. Use --data-cost to compare. The interpreter only saves lengths.\n"
+           <<"  --optimize-list-lengths saves old lengths before eligible list updates.\n";
     if (command=="check" || command=="start-jit" || command=="build")
         out<<"  --reserve-list-growth requests one native buffer for eligible range appends (check with --data-cost).\n"
            <<"  --reserve-blob-growth reuses native storage for linear Text/Bytes concatenation in range loops.\n";
@@ -3058,7 +3069,7 @@ int main(int argc,char** argv) {
         }
         const bool emit_process=command=="emit-process";
         bool elide=false;
-        bool optimize_lengths=false;
+        bool optimize_data=false,optimize_lengths=false;
         bool reserve_growth=false,reserve_blobs=false;
         std::string build_target;
         std::optional<NativeOptimization> optimization;
@@ -3082,9 +3093,10 @@ int main(int argc,char** argv) {
                     if (name!="macos-universal" && (!platform || build_target==name))
                         throw Diagnostic("E_TARGET","unsupported build target (see syntrel build --help)");
                 } else if ((command=="check" || command=="start" || command=="start-jit" || command=="build") &&
-                           option=="--optimize-list-lengths") {
-                    if (optimize_lengths) throw Diagnostic("E_ARGUMENT","duplicate --optimize-list-lengths");
-                    optimize_lengths=true;
+                           (option=="--optimize-data" || option=="--optimize-list-lengths")) {
+                    auto& enabled=option=="--optimize-data"?optimize_data:optimize_lengths;
+                    if (enabled) throw Diagnostic("E_ARGUMENT","duplicate "+std::string(option));
+                    enabled=true;
                 } else if ((command=="check" || command=="start-jit" || command=="build") &&
                            option=="--reserve-list-growth") {
                     if (reserve_growth) throw Diagnostic("E_ARGUMENT","duplicate --reserve-list-growth");
@@ -3139,9 +3151,16 @@ int main(int argc,char** argv) {
             throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
         if (command=="check" && reserve_growth && !data_cost)
             throw Diagnostic("E_ARGUMENT","check --reserve-list-growth requires --data-cost");
-        process_options.reserve_list_growth=reserve_growth;
         if (command=="check" && reserve_blobs && !data_cost)
             throw Diagnostic("E_ARGUMENT","check --reserve-blob-growth requires --data-cost");
+        // Expand once after parsing so overlapping switches are order-independent.
+        // The interpreter shares the MIR pass but has no native buffers.
+        if (optimize_data) {
+            optimize_lengths=true;
+            if (command=="start-jit" || command=="build" || (command=="check" && data_cost))
+                reserve_growth=reserve_blobs=true;
+        }
+        process_options.reserve_list_growth=reserve_growth;
         process_options.reserve_blob_growth=reserve_blobs;
         process_options.target=build_target;
         process_options.process_limits=execution;
