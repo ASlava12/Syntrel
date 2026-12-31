@@ -1050,6 +1050,8 @@ struct PrefixSummary {
 };
 struct CallLengths {
     bool trace_calls;
+    // For a traced helper, record only exits with one feasible successor.
+    std::vector<const Edge*> selected{};
     std::unordered_map<Reg,PrefixFacts> values{};
     bool needs(const Instruction& inst) const {
         return inst.op==Op::Call && (trace_calls || byte_parts(inst.result.type));
@@ -1067,6 +1069,8 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
     std::vector<Incoming> inputs(fn.blocks.size());
     std::vector<unsigned> predecessors;
     const bool trace=analysis && analysis->notes;
+    const bool flags=calls && calls->trace_calls;
+    auto tracked=[&](const Type& type){return type==u64 || (flags && type==Type::boolean());};
     if (trace) {
         predecessors.resize(fn.blocks.size());
         for (const auto& block:fn.blocks)
@@ -1103,11 +1107,13 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
             auto it=defs.find(condition);
             while (it!=defs.end() && it->second->op==Op::Not) {
                 truth=!truth;
-                it=defs.find(it->second->operands.front());
+                condition=it->second->operands.front();
+                it=defs.find(condition);
             }
+            if (flags && get(condition).single()) return get(condition).lo==truth;
             if (it==defs.end()) return true;
             const auto& test=*it->second;
-            if (test.operands.size()!=2 || *types.at(test.operands[0])!=u64) return true;
+            if (test.operands.size()!=2 || !tracked(*types.at(test.operands[0]))) return true;
             auto x=test.operands[0],y=test.operands[1];
             auto op=test.op;
             if (op==Op::Equal || op==Op::NotEqual) {
@@ -1159,9 +1165,22 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 } else if (auto size=blob_result(inst,local)) local.emplace(r,*size);
             }
             if (calls && calls->needs(inst)) {
-                for (auto arg:args) if (*types.at(arg)==u64) calls->values[r][arg]=get(arg);
+                for (auto arg:args) if (tracked(*types.at(arg))) calls->values[r][arg]=get(arg);
             }
             if (inst.op==Op::Require || inst.op==Op::Assert) refine(args[0],true,facts);
+            if (flags && inst.result.type==Type::boolean()) {
+                if (inst.op==Op::Constant) {
+                    auto bit=inst.literal->bits.getZExtValue();
+                    facts[r]={bit,bit};
+                } else if (inst.op==Op::Not || is_ordering(inst.op) ||
+                           inst.op==Op::Equal || inst.op==Op::NotEqual) {
+                    // A comparison can itself be an argument of a nested call.
+                    PrefixFacts scratch;
+                    if (!refine(r,false,scratch)) facts[r]={1,1};
+                    else if (!refine(r,true,scratch)) facts[r]={0,0};
+                }
+                continue;
+            }
             if (inst.result.type!=u64) continue;
             if (inst.op==Op::Constant || inst.op==Op::ArrayLength) {
                 const auto n=inst.op==Op::Constant?inst.literal->bits.getZExtValue():types.at(args[0])->extent;
@@ -1190,11 +1209,14 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
         // Replace provisional exit facts if a later predecessor widens them.
         if (fn.result==u64 && block.exit.kind==ExitKind::Return)
             exits[id]=get(*block.exit.value);
+        const Edge* selected=nullptr;
         for (std::size_t k=0;k<block.exit.edges.size();++k) {
             const auto& edge=block.exit.edges[k];
             auto& target=inputs[edge.target];
             PrefixFacts adjusted;
             if (block.exit.kind==ExitKind::Branch && !refine(*block.exit.value,k==0,adjusted)) continue;
+            // MIR terminators have at most two successors.
+            selected=selected?nullptr:&edge;
             bool changed=!target.visits;
             const auto& params=fn.blocks[edge.target].parameters;
             for (std::size_t i=0;i<params.size();++i) {
@@ -1215,7 +1237,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                     }
                     continue;
                 }
-                if (params[i].type!=u64) continue;
+                if (!tracked(params[i].type)) continue;
                 auto next=adjusted.contains(arg)?adjusted.at(arg):get(arg);
                 if (trace && predecessors[edge.target]>1) next.path.clear();
                 auto [it,first]=target.values.emplace(params[i].id,next);
@@ -1231,6 +1253,8 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 target.queued=true;
             }
         }
+        // A loop backedge can invalidate a previously unique successor.
+        if (calls && !calls->selected.empty()) calls->selected[id]=selected;
     }
     if (fn.result==u64 && !exits.empty()) {
         auto result=exits.begin()->second;
@@ -1254,7 +1278,7 @@ using Conversions=std::unordered_map<Reg,Conversion>;
 Conversions conversion_sizes(const Function& fn,const PrefixFacts& numbers={},const BlobFacts& blobs={},
                              CallLengths* calls=nullptr,BlobAnalysis* analysis=nullptr) {
     std::vector<const Instruction*> sites;
-    bool need_prefixes=false;
+    bool need_prefixes=calls && !calls->selected.empty();
     for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
         if (inst.op==Op::ArrayToBytes || inst.op==Op::WriteBE || inst.op==Op::WriteLE)
             sites.push_back(&inst);
@@ -1463,9 +1487,8 @@ CallResult BlobAnalysis::call(const Instruction& inst,const BlobFacts& facts,con
     PrefixFacts numbers;
     for (std::size_t i=0;i<inst.operands.size();++i) {
         auto arg=inst.operands[i],param=child->parameters[i].id;
-        // Preserve the outer root only through a straight-line helper.
-        // An inner loop would have its own register space and growth.
-        if (auto it=facts.find(arg);it!=facts.end() && (!it->second.root || (trace && child->blocks.size()==1)))
+        // A traced helper checks for a unique path before using a growing argument.
+        if (auto it=facts.find(arg);it!=facts.end() && (!it->second.root || trace))
             inputs.emplace(param,it->second);
         if (auto it=values.find(arg);it!=values.end()) numbers.emplace(param,it->second);
     }
@@ -1497,7 +1520,22 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
     BlobFacts invariant;
     if (trace) for (const auto& [r,value]:facts)
         if (!value.root) invariant.emplace(r,value);
+    if (trace && fn.blocks.size()>1) lengths.selected.resize(fn.blocks.size());
     const auto conversions=conversion_sizes(fn,numbers,trace?invariant:facts,&lengths,this);
+    std::unordered_set<const Block*> known;
+    const Block* selected_return=nullptr;
+    if (trace) {
+        BlockId id=0;
+        while (known.insert(&fn.blocks[id]).second) {
+            const auto& block=fn.blocks[id];
+            if (block.exit.kind==ExitKind::Return) {selected_return=&block;break;}
+            if (lengths.selected.empty() || !lengths.selected[id]) break;
+            id=lengths.selected[id]->target;
+        }
+        // A loop inside the callee has its own register space. Keep the
+        // caller's growth only when we can follow one path all the way out.
+        if (!selected_return) facts=std::move(invariant);
+    }
     // Process a range as one node. Other cycles stay unresolved rather than
     // publishing a speculative size from their first incoming edge.
     std::vector<std::size_t> incoming(fn.blocks.size());
@@ -1524,9 +1562,8 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
         if (!--incoming[edge.target]) pending.push_back(edge.target);
     };
     auto evaluate=[&](const Block& block,std::vector<LoopSite>* sites) {
-        // Only the entry block is unconditional. Never treat mutually
-        // exclusive branches as a sequence of operations.
-        auto parent=trace && &block==&fn.blocks.front()?trace:nullptr;
+        // Stop tracing at an unresolved split, even if its arms rejoin.
+        auto parent=trace && known.contains(&block)?trace:nullptr;
         for (const auto& inst:block.instructions) {
             if (inst.op==Op::Call) {
                 std::optional<CallTrace> nested;
@@ -1599,6 +1636,17 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
         auto id=pending.front();
         pending.pop_front();
         const auto& block=fn.blocks[id];
+        if (selected_return) {
+            // Unselected predecessors must not delay a merge or contribute
+            // payload sizes to the selected return.
+            evaluate(block,nullptr);
+            if (&block!=selected_return) {
+                const auto& edge=*lengths.selected[id];
+                forward(edge,false);
+                pending.push_back(edge.target);
+            }
+            continue;
+        }
         auto found=plan.loops.find(id);
         if (found==plan.loops.end()) {
             evaluate(block,nullptr);
@@ -1754,8 +1802,9 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
     if (returned) {
         // Missing facts on any normal exit invalidate the entire summary.
         for (const auto& block:fn.blocks) if (block.exit.kind==ExitKind::Return) {
+            if (selected_return && &block!=selected_return) continue;
             auto it=facts.find(*block.exit.value);
-            if (it==facts.end() || (it->second.root && !trace)) {returned->reset();break;}
+            if (it==facts.end() || (it->second.root && !selected_return)) {returned->reset();break;}
             if (!*returned) *returned=it->second;
             else (*returned)->include(it->second);
         }

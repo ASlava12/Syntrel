@@ -4063,6 +4063,32 @@ assert packet.byte_length() == 13
 до `data + b"ab"`. Проверьте место остановки командой
 `syntrel start --blob-bytes 5 wrap.lsyn`.
 
+### Как аргумент меняет место превышения
+
+Сохраните пример в `step.lsyn`.
+
+```lsyn
+function step(borrow packet: Bytes, n: UInt[64]) -> Bytes:
+    if n <= 3:
+        return packet + b"x"
+    return packet + b"END"
+
+var packet = b"H"
+for i in range(4):
+    packet = step(packet, 4)
+assert packet.byte_length() == 13
+```
+
+Запустите `syntrel check --data-cost --blob-bytes 4 step.lsyn`.
+При аргументе 4 функция добавляет по три байта. Первый проход даёт
+разрешённые 4 байта, второй потребует 7. Подсказка `value built here`
+указывает на строку с `b"END"`.
+
+Замените вызов на `step(packet, 3)`, а ожидаемую длину в проверке
+на 5. Повторите команду. Теперь подсказка ведёт к `b"x"`, и превышение
+ожидается на четвёртом проходе. Проверьте это командой
+`syntrel start --blob-bytes 4 step.lsyn`.
+
 ### Как извлечь часть пакета
 
 В заголовке пакета часто указана длина данных. Когда начало уже

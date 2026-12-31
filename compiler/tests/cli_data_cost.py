@@ -2276,6 +2276,88 @@ assert packet.byte_length() == 9
         assert "inside call:" not in plan_for(identity, "--blob-bytes", "1")
 
     check_loop_calls()
+
+    def check_call_branches():
+        step = """function step(borrow packet: Bytes, n: UInt[64]) -> Bytes:
+    if n <= 3:
+        return packet + b"x"
+    return packet + b"END"
+
+"""
+        loop = """var packet = b"H"
+for i in range(4):
+    packet = step(packet, 4)
+assert packet.byte_length() == 13
+"""
+        first = "first estimated limit crossing in loop | direct call"
+        for n, line, column, iteration, size in [(3, 3, 23, 4, 5), (4, 4, 19, 2, 7)]:
+            program = step + loop.replace("packet, 4", f"packet, {n}")
+            for flags in ((), ("--optimize-data",)):
+                report = plan_for(program, "--blob-bytes", "4", *flags)
+                assert first in report and f"iteration {iteration} | needs {size} bytes" in report, report
+                where = f"main.lsyn:{line}:{column}"
+                assert where in report.split("value built here:")[1].splitlines()[0], report
+                for mode in ("start", "start-jit"):
+                    error = run(mode, "--blob-bytes", "4", *flags, source, error="E_LIMIT")[1]
+                    assert where in error and f"needs {size} bytes" in error, error
+        short = step + loop.replace("packet, 4", "packet, 3").replace("== 13", "== 5")
+        assert "inside call:" not in plan_for(short, "--blob-bytes", "5")
+        run("start", "--blob-bytes", "5", source)
+
+        # Two calls in one loop must not share the selected return.
+        twice = step + loop.replace("packet = step(packet, 4)",
+                                    "packet = step(packet, 3)\n    packet = step(packet, 4)").replace("== 13", "== 17")
+        for limit, caller, origin in [(4, 9, "4:19"), (5, 8, "3:23")]:
+            report = plan_for(twice, "--blob-bytes", str(limit))
+            assert f"main.lsyn:{caller}:14" in report.splitlines()[1], report
+            assert f"main.lsyn:{origin}" in report.split("value built here:", 1)[1].splitlines()[0], report
+            error = run("start-jit", "--blob-bytes", str(limit), source, error="E_LIMIT")[1]
+            assert f"main.lsyn:{origin}" in error, error
+
+        # Only one side is feasible for every value in the first interval.
+        bounded = step + """function work(n: UInt[64]) -> Bytes:
+    requires n >= 4
+    var packet = b"H"
+    for i in range(4):
+        packet = step(packet, n)
+    return packet
+assert work(4).byte_length() == 13
+"""
+        report = plan_for(bounded, "--blob-bytes", "6")
+        assert first in report and "iteration 2 | needs 7 bytes" in report, report
+        assert "inside call:" not in plan_for(bounded.replace(">= 4", ">= 3"), "--blob-bytes", "6")
+
+        # A known comparison is passed through a Bool parameter. At the
+        # merge, the unselected predecessor must not supply a payload.
+        by_flag = """function choose(borrow data: Bytes, short: Bool) -> Bytes:
+    val tag = if short:
+        b"x"
+    else:
+        b"END"
+    return data + tag
+
+function step(borrow packet: Bytes, n: UInt[64]) -> Bytes:
+    return choose(packet, not (3 < n))
+
+"""
+        for condition in ("not (3 < n)", "false"):
+            report = plan_for(by_flag.replace("not (3 < n)", condition) + loop, "--blob-bytes", "6")
+            assert "iteration 2 | needs 7 bytes" in report and "main.lsyn:6:17" in report, report
+            assert "called here:" in report and "value built here:" in report, report
+        assert "inside call:" not in plan_for(by_flag.replace("not (3 < n)", "true") + loop, "--blob-bytes", "6")
+
+        # The first visit is not proof that the flag stays true on a backedge.
+        varying = by_flag + """var packet = b"H"
+var short = true
+for i in range(4):
+    packet = choose(packet, short)
+    short = false
+assert packet.byte_length() == 11
+"""
+        assert "inside call:" not in plan_for(varying, "--blob-bytes", "4")
+        assert "needs 5 bytes" in run("start", "--blob-bytes", "4", source, error="E_LIMIT")[1]
+
+    check_call_branches()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
