@@ -947,6 +947,40 @@ syntrel start --data-cost --optimize-list-lengths list_length_branches.lsyn
 Попробуйте заменить вторую проверку на `assert previous[0] == 1`
 и сравните отчёты ещё раз.
 
+### Когда списку понадобится новый буфер
+
+Откройте [list_buffer_growth.lsyn](examples/list_buffer_growth.lsyn).
+В списке два элемента типа `UInt[8]`. Каждая ячейка занимает один
+байт, так что значения из плана легко сравнить с измерениями.
+
+```sh
+syntrel check --data-cost --list-elements 5 list_buffer_growth.lsyn
+syntrel start-jit --data-cost --list-elements 5 list_buffer_growth.lsyn
+```
+
+Первое добавление показывает `reuse` и `new buffer` одновременно.
+Список можно обновить на месте, но обе ячейки заняты. Для трёх
+элементов нужно от трёх до четырёх ячеек. В этом запуске среда
+резервирует четыре и копирует два байта.
+
+У следующего добавления план пишет `if insufficient space`.
+В нашем запуске четвёртый элемент помещается в запасную ячейку,
+поэтому в отчёте видно `new slot buffers: 0`. Для пятого элемента
+среда резервирует пять ячеек и копирует четыре байта. У других
+типов размер ячейки может отличаться. План считает ячейки, а JIT
+показывает байты.
+
+Снизьте лимит до четырёх и повторите проверку без запуска.
+
+```sh
+syntrel check --data-cost --list-elements 4 list_buffer_growth.lsyn
+```
+
+Строка `items.append(5)` получит пометку
+`exceeds --list-elements if reached`. Проверка не исполняет программу.
+Если выполнение дойдёт до этого добавления с тем же лимитом,
+оно завершится с `E_LIMIT`.
+
 ### Как оценить обновление после вызова функции
 
 В [list_work_flow.lsyn](examples/list_work_flow.lsyn) функция `choose`

@@ -150,7 +150,8 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
     show(error.span,"here");
     show_related(error,trace,show);
 }
-void show_data_plan(const VerifiedModule& module,const SourceProject& project,std::optional<std::size_t> budget) {
+void show_data_plan(const VerifiedModule& module,const SourceProject& project,std::optional<std::size_t> budget,
+                    std::optional<std::size_t> elements) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
     struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0; std::vector<const Instruction*> lengths{};};
     std::map<Key,Site> sites;
@@ -265,7 +266,25 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             if (fresh) plan=detail::list_work_plan(module,*site.fn,budget);
             if (auto cost=plan.updates.find(inst.result.id);cost!=plan.updates.end()) {
                 estimate=&cost->second;
-                std::cerr<<"    logical bytes per update: "<<estimate->text<<"\n";
+                if (!estimate->text.empty()) std::cerr<<"    logical bytes per update: "<<estimate->text<<"\n";
+                if (auto growth=estimate->growth) {
+                    const auto& g=*growth;
+                    auto upper=std::min(g.upper,elements.value_or(SIZE_MAX));
+                    if (upper<g.required) {
+                        std::cerr<<"    exceeds --list-elements if reached: needs "<<g.required
+                                 <<" elements, limit "<<upper<<"\n";
+                    } else {
+                        std::cerr<<"    native buffer per update: ";
+                        if (g.certain) std::cerr<<"new buffer";
+                        else {
+                            std::cerr<<"if insufficient space";
+                            if (g.can_detach) std::cerr<<" or detached";
+                        }
+                        std::cerr<<" | reserve "<<g.required;
+                        if (upper!=g.required) std::cerr<<".."<<upper;
+                        std::cerr<<" slots | old slots copied "<<g.old_slots<<"\n";
+                    }
+                }
             }
             if (auto range=plan.range_ids.find(site.block);range!=plan.range_ids.end())
                 if (auto summary=plan.summaries.extract(range->second);summary)
@@ -2742,7 +2761,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
              <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
-             <<"  syntrel check [--data-cost [--list-work-bytes N]] [--trace] [file|directory]\n"
+             <<"  syntrel check [--data-cost [--list-work-bytes N] [--list-elements N]] [--trace] [file|directory]\n"
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
@@ -2788,7 +2807,7 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="check" || command=="start" || command=="start-jit" || command=="build")
         out<<"  --optimize-list-lengths saves old lengths before eligible list updates. Resource costs can change.\n";
-    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n";
+    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
@@ -3067,7 +3086,7 @@ int main(int argc,char** argv) {
                 } else if (command=="test" && option=="--wall-ms") {
                     if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
                     execution.wall_ms=wall_limit(argv[++first]);
-                } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost" || option=="--list-work-bytes") && read_budget(first)) continue;
+                } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost" || option=="--list-work-bytes" || option=="--list-elements") && read_budget(first)) continue;
                 else if (option=="--session" && (command=="build" || command=="check" || command=="prove") && !session) session=true;
                 else if (option=="--") {
                     if (optional_entry && first+1==argc) {usage(); return 2;}
@@ -3083,6 +3102,8 @@ int main(int argc,char** argv) {
         NativeOptions process_options;
         if (command=="check" && budgets.contains("list-work-bytes") && !data_cost)
             throw Diagnostic("E_ARGUMENT","check --list-work-bytes requires --data-cost");
+        if (command=="check" && budgets.contains("list-elements") && !data_cost)
+            throw Diagnostic("E_ARGUMENT","check --list-elements requires --data-cost");
         if (session && !build_target.empty())
             throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
         process_options.target=build_target;
@@ -3187,7 +3208,8 @@ int main(int argc,char** argv) {
         if (optimize_lengths) detail::optimize_list_lengths(module);
         if (command=="check") {
             if (data_cost) show_data_plan(module,project,budgets.contains("list-work-bytes")?
-                std::optional{execution.list_work_bytes}:std::nullopt);
+                std::optional{execution.list_work_bytes}:std::nullopt,
+                budgets.contains("list-elements")?std::optional{execution.list_elements}:std::nullopt);
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
             return 0;
         }

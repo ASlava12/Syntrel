@@ -136,12 +136,13 @@ bool collection_update(const Instruction& inst) {
 
 namespace {
 // Keep only facts common to every incoming value. A missing map entry is
-// unvisited, whereas an empty Shape has already lost all three facts.
+// unvisited, whereas an empty Shape has already lost all facts.
 using Size=std::optional<std::size_t>;
 struct Shape {
     Size count;
     Size payload; // Excludes slots and the outer header.
     Size uniform; // Payload of any one element, for removal/replacement.
+    bool full=false; // Proven native slot capacity == count on every path.
     bool merge(Shape other) {
         bool changed=false;
         auto agree=[&](Size& a,Size b) {
@@ -150,6 +151,7 @@ struct Shape {
         agree(count,other.count);
         agree(payload,other.payload);
         agree(uniform,other.uniform);
+        if (full && !other.full) {full=false;changed=true;}
         return changed;
     }
 };
@@ -284,6 +286,7 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
             } else {
                 for (auto r:args) result=join(result,one(r));
             }
+            result.full=true;
             lists.insert_or_assign(id,result);
             if (!depth && inst.op==Op::List) {
                 auto bytes=charge(element,result,true);
@@ -305,6 +308,21 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
             else retained.payload={};
         }
         auto result=join(retained,extra);
+        const bool materialize=inst.transferred.empty();
+        const bool can_detach=!materialize && inst.op!=Op::ListAppend;
+        // A successful fresh build has no spare slots. A consuming extension
+        // may keep its old buffer or grow to at most twice the old count
+        // (or the required length, if larger). Runtime limits may cap growth.
+        // Never inherit spare capacity from the right operand via join().
+        result.full=materialize || (replace && input.full);
+        std::optional<ListEstimate::Growth> growth;
+        if (!remove && !replace && result.count && input.count) {
+            auto n=*input.count,required=*result.count;
+            auto upper=materialize?required:std::max(required,n>SIZE_MAX/2?SIZE_MAX:2*n);
+            if (input.full && upper==required) result.full=true;
+            if (!depth && required>n)
+                growth=ListEstimate::Growth{n,required,upper,materialize || input.full,can_detach};
+        }
         lists.insert_or_assign(id,result);
         if (depth) continue; // Only the root needs formatted update costs.
         auto full=charge(element,result,true);
@@ -319,10 +337,10 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
                 local=add(local,charge(element,{*input.count-index,0,{}},false));
             }
         }
-        const bool materialize=inst.transferred.empty();
-        const bool can_detach=!materialize && inst.op!=Op::ListAppend;
-        if (materialize && !full) continue;
-        if (!materialize && !local && !(can_detach && full)) continue;
+        if (materialize ? !full : !local && !(can_detach && full)) {
+            if (growth) costs.emplace(id,ListEstimate{{},{},{},{},growth});
+            continue;
+        }
         auto show=[](Size bytes) {return bytes?std::to_string(*bytes):std::string("unknown");};
         std::string text;
         if (materialize) text="materialize "+show(full);
@@ -336,7 +354,7 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
         if (can_detach && remove) minimum=local && full?std::min(local,full):Size{};
         auto maximum=minimum;
         if (can_detach) maximum=local && full?std::max(local,full):Size{};
-        ListEstimate estimate{std::move(text),minimum,maximum};
+        ListEstimate estimate{std::move(text),minimum,maximum,{},growth};
         if (materialize && local && *local<*full) estimate.after_length_snapshot=local;
         costs.emplace(id,std::move(estimate));
     }

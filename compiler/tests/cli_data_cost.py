@@ -141,6 +141,51 @@ ignore symbol(true)
     crowded = "var b = [0]\n" + "b.append(1)\n" * 24 + prefix + "ignore a[n]\n"
     assert "showing 20 of 25" in check_index_plan(crowded, True)
 
+    growth = lesson.with_name("list_buffer_growth.lsyn").read_text()
+    source.write_text(growth)
+    assert "--list-elements" in run("--help", "check")[0]
+    run("check", "--list-elements", "5", source, error="requires --data-cost")
+    plan = run("check", "--data-cost", source)[1]
+    assert "new buffer | reserve 3..4 slots | old slots copied 2" in plan, plan
+    assert "if insufficient space | reserve 4..6 slots | old slots copied 3" in plan, plan
+    assert "if insufficient space | reserve 5..8 slots | old slots copied 4" in plan, plan
+    plan = run("check", "--list-elements", "5", "--data-cost", "--list-work-bytes", "197", source)[1]
+    assert "reserve 5 slots | old slots copied 4" in plan and "exceeds" not in plan, plan
+    plan = run("check", "--data-cost", "--list-elements", "4", source)[1]
+    assert "main.lsyn:4:1" in plan and "exceeds --list-elements if reached: needs 5 elements, limit 4" in plan, plan
+    assert "old slots copied 4" not in plan, plan
+    for mode in ("start", "start-jit"):
+        assert "main.lsyn:4:1" in run(mode, "--list-elements", "4", source, error="E_LIMIT")[1]
+    # UInt[8] has one byte per slot. The middle append fits in spare space.
+    output = Path(work) / "growth"
+    run("build", "--list-elements", "5", "--data-cost", source, output)
+    for report in (run("start-jit", "--data-cost", "--list-elements", "5", source)[1],
+                   subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr):
+        for size, copied in ((4, 2), (0, 0), (5, 4)):
+            assert f"reserved {size} bytes | old slots copied {copied} bytes" in report, report
+    for op, reserve, actual in (("items.insert(0, 7)", "3..4", 4), ("items = items + [7,8,9]", "5", 5)):
+        source.write_text(f"var items: List[UInt[8]] = [1,2]\n{op}\nignore items\n")
+        plan = run("check", "--data-cost", source)[1]
+        assert f"new buffer | reserve {reserve} slots | old slots copied 2" in plan, plan
+        report = run("start-jit", "--data-cost", source)[1]
+        assert f"reserved {actual} bytes | old slots copied 2 bytes" in report, report
+    # Equal lengths do not imply equal capacities after a control-flow join.
+    source.write_text("""function choose(flag: Bool):
+    var a = [1, 2]
+    a.append(3)
+    if flag:
+        a = [4, 5, 6]
+    a.append(7)
+    assert a.length() == 4
+
+choose(true)
+choose(false)
+""")
+    plan = run("check", "--data-cost", source)[1]
+    assert "if insufficient space" in plan and "new buffer | reserve 4" not in plan, plan
+    source.write_text("var a = [1, 2]\nval old = a\na.append(3)\nignore old[0]\n")
+    assert "new buffer | reserve 3 slots | old slots copied 2" in run("check", "--data-cost", source)[1]
+
     loop_program = lesson.with_name("list_work_range.lsyn").read_text()
     source.write_text(loop_program)
     assert "--list-work-bytes" in run("--help", "check")[0]

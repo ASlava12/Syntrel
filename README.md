@@ -218,6 +218,7 @@ syntrel start-jit --data-cost docs/tutorial/examples/data_cost.lsyn
 В [примере с двумя ветвями](docs/tutorial/examples/list_length_branches.lsyn) это сокращает работу со списками с 528 до 304 логических байт.
 План учитывает [размеры на разных путях](docs/tutorial/README.md#как-оценить-обновление-после-вызова-функции). Например, если в обеих ветвях по два элемента, но строки занимают разное число байтов, можно оценить сдвиг при вставке.
 Для [оценки цикла до запуска](docs/tutorial/README.md#как-сравнить-стоимость-цикла-с-бюджетом) выполните `syntrel check --data-cost --list-work-bytes 319 docs/tutorial/examples/list_work_range.lsyn`. Восемь добавлений требуют 320 логических байт.
+Чтобы [предсказать рост буфера](docs/tutorial/README.md#когда-списку-понадобится-новый-буфер), выполните `syntrel check --data-cost --list-elements 5 docs/tutorial/examples/list_buffer_growth.lsyn`.
 Строка [`entry list work`](docs/tutorial/README.md#как-узнать-бюджет-программы) учитывает и создание списка. В этом примере нужно 352 логических байта. Пометка `at least` указывает нижнюю границу.
 При разных расходах план показывает диапазон, если известны обе границы. С [лимитом 300](docs/tutorial/README.md#где-закончится-бюджет) в примере `list_work_entry.lsyn` он указывает третью итерацию второго вызова `fill()`.
 При исчерпании `--list-work-bytes` сообщение показывает цену операции и остаток бюджета в логических байтах.

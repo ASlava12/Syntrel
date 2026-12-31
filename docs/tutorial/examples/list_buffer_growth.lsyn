@@ -1,0 +1,5 @@
+var items: List[UInt[8]] = [1, 2]
+items.append(3)
+items.append(4)
+items.append(5)
+assert items.length() == 5

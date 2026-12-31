@@ -15,6 +15,11 @@ struct ListEstimate {
     std::optional<std::size_t> minimum;
     std::optional<std::size_t> maximum;
     std::optional<std::size_t> after_length_snapshot{};
+    struct Growth {
+        std::size_t old_slots,required,upper;
+        bool certain,can_detach;
+    };
+    std::optional<Growth> growth{};
 };
 struct ListWorkPlan {
     struct Loop {std::uint64_t trips;std::vector<BlockId> body;};
