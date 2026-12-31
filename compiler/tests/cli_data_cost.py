@@ -43,17 +43,27 @@ run("check", "--session", "--data-cost", lesson, error="E_ARGUMENT")
 assert "--data-cost" in run("--help", "start-jit")[0]
 assert run("start-jit", lesson) == ("", "")
 run("start-jit", "--data-cost", "--data-cost", lesson, error="duplicate --data-cost")
+
+def logical_rows(report):
+    return [line for line in report.splitlines()[1:] if not line.startswith("    new slot buffers:")]
+
+
 for example in (lesson, lesson.with_name("data_cost_branch.lsyn"), lesson.with_name("data_cost_calls.lsyn"),
                 lesson.with_name("data_cost_loop.lsyn")):
     summary = run("start", "--data-cost", example)[1].splitlines()[1:]
     out, native = run("start-jit", "--data-cost", example)
-    assert not out and "JIT totals" in native and native.splitlines()[1:] == summary, native
+    assert not out and "JIT totals" in native and logical_rows(native) == summary, native
+    if example == lesson:
+        assert "new slot buffers: 4 | reserved 120 bytes | old slots copied 56 bytes" in native, native
+        assert "new slot buffers: 1 | reserved 72 bytes | old slots copied 64 bytes" in native, native
 for example, limit, work, position in ((lesson, 392, 352, ":6:5"),
                                       (lesson.with_name("data_cost_calls.lsyn"), 224, 224, ":4:13")):
     out, err = run("start-jit", "--data-cost", "--list-work-bytes", str(limit), example, error="E_LIMIT")
     assert not out and "Data cost (partial) | JIT totals" in err and f"list work: {work} |" in err, err
     assert "called from:" in err and example.name + position in err, err
     assert "append (materialize)" not in err and "append (reuse)" in err, err
+    if example == lesson:
+        assert err.count("new slot buffers:") == 1 and "old slots copied 56 bytes" in err, err
 
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "main.lsyn"
@@ -80,6 +90,30 @@ aliases()
     assert "append (detach shared)" in run("start", "--data-cost", source)[1]
     detached = run("start-jit", "--data-cost", source)[1]
     assert "append (detach) | 152 bytes" in detached, detached
+    assert "new slot buffers: 1 | reserved 24 bytes | old slots copied 16 bytes" in detached, detached
+
+    # Equal buffer sizes do not imply reuse when the header changed.
+    source.write_text("""function aliases():
+    var a = [1, 2]
+    a.append(3)
+    val nested = [a]
+    a.append(4)
+    assert nested[0] == [1, 2, 3]
+aliases()
+""")
+    detached = run("start-jit", "--data-cost", source)[1]
+    assert "new slot buffers: 1 | reserved 32 bytes | old slots copied 24 bytes" in detached, detached
+
+    source.write_text("""function spare():
+    var items: List[UInt[8]] = [1, 2]
+    items.append(3)
+    items.append(4)
+    assert items.length() == 4
+spare()
+""")
+    spare = run("start-jit", "--data-cost", source)[1]
+    assert "new slot buffers: 1 | reserved 4 bytes | old slots copied 2 bytes" in spare, spare
+    assert "new slot buffers: 0 | reserved 0 bytes | old slots copied 0 bytes" in spare, spare
 
     source.write_text("""function build():
     var text = ""
@@ -97,7 +131,7 @@ build()
     out, costs = run("start", "--data-cost", source)
     assert out == "яя-ok\n"
     jit_out, jit_costs = run("start-jit", "--data-cost", source)
-    assert jit_out == out and jit_costs.splitlines()[1:] == costs.splitlines()[1:], jit_costs
+    assert jit_out == out and logical_rows(jit_costs) == costs.splitlines()[1:], jit_costs
     for row in ("Text concat (output) | 72 bytes | calls 8 | max 16",
                 "Bytes concat (output) | 36 bytes", "Text join (output) | 7 bytes",
                 "Text slice (output) | 4 bytes", "Bytes slice (output) | 4 bytes"):
@@ -189,7 +223,7 @@ assert outer[0] == 2 and outer[1] == 3
 """)
     report = run("start", "--data-cost", source)[1]
     nested = run("start-jit", "--data-cost", source)[1]
-    assert nested.splitlines()[1:] == report.splitlines()[1:], nested
+    assert logical_rows(nested) == report.splitlines()[1:], nested
     for charge, line in ((200, "val inner"), (80, "val outer")):
         row = report.split(f"append (reuse) | {charge} bytes")[1].split("inside:")[0]
         assert line in row, report
@@ -258,7 +292,11 @@ build()
     assert "each append" in plan and "save length()" in plan, plan
     costs = run("start", "--data-cost", source)[1]
     jit_costs = run("start-jit", "--data-cost", source)[1]
-    assert jit_costs.splitlines()[1:] == costs.splitlines()[1:], jit_costs
+    assert logical_rows(jit_costs) == costs.splitlines()[1:], jit_costs
+    # Front and back insertion and right extension grow the same buffers.
+    # Shifts and the added suffix do not count as relocation of old slots.
+    assert jit_costs.count("new slot buffers: 4 | reserved 240 bytes | old slots copied 120 bytes") == 3, jit_costs
+    assert "new slot buffers: 8 | reserved 352 bytes | old slots copied 64 bytes" in jit_costs, jit_costs
     for expected in ("insert (shift) | 1472", "insert (reuse) | 320", "list concat (reuse) | 1440",
                      "list concat (reuse) | 320", "append (materialize) | 2016"):
         assert expected in costs, costs
@@ -350,7 +388,7 @@ match raw.to_array(4096):
 """)
     arrays = run("start-jit", "--data-cost", source)[1]
     assert arrays.count("array (materialize) | 135200 bytes") == 2 and "raw.to_array" in arrays, arrays
-    assert arrays.splitlines()[1:] == run("start", "--data-cost", source)[1].splitlines()[1:], arrays
+    assert logical_rows(arrays) == run("start", "--data-cost", source)[1].splitlines()[1:], arrays
 
 
 def execute(path, *args, status=0):

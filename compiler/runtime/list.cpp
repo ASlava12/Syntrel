@@ -319,6 +319,9 @@ uint64_t syntrel_list_live(const syntrel_list_context* c) {return c->account.liv
 uint64_t syntrel_list_peak(const syntrel_list_context* c) {return c->account.peak;}
 uint64_t syntrel_list_work(const syntrel_list_context* c) {return c->work;}
 uint64_t syntrel_list_physical(const syntrel_list_context* c) {return c->physical;}
+uint64_t syntrel_list_slot_bytes(const syntrel_list* v,uint32_t used_only) {
+    return used_only?v->count*v->descriptor->stride:v->slots.size();
+}
 uint64_t syntrel_list_length(const syntrel_list* v) {return v->count;}
 uint64_t syntrel_list_encoded_size(const syntrel_list* v) {return v->wire_bytes;}
 void syntrel_list_charge(const syntrel_list* v,Charge* out) {*out=v?v->charge:Charge{};}

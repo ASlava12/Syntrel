@@ -1887,7 +1887,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     }
     throw Diagnostic("E_INTERNAL","interpreter stack unexpectedly empty");
 }
-void DataCosts::record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,
+DataCosts::Row& DataCosts::record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,
                        const Span* caller) {
     const bool internal=caller && library_site(span) && !caller->file.empty();
     const auto& at=internal?*caller:span;
@@ -1896,6 +1896,7 @@ void DataCosts::record(const Span& span,std::string_view operation,std::string_v
     if (row.calls!=SIZE_MAX) ++row.calls;
     row.bytes+=std::min(bytes,SIZE_MAX-row.bytes);
     row.largest=std::max(row.largest,bytes);
+    return row;
 }
 Value interpret(const VerifiedModule& module,std::string_view entry,const std::vector<Value>& arguments,
                 ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,DataCosts* costs) {

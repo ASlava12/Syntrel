@@ -215,7 +215,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     }
 }
 void show_data_summary(const ExecutionMetrics& metrics,bool partial,bool jit) {
-    std::cerr<<"Data cost"<<(partial?" (partial)":"")<<(jit?" | JIT totals":"")<<" | logical bytes, not heap allocations\n"
+    std::cerr<<"Data cost"<<(partial?" (partial)":"")<<(jit?" | JIT totals":"")<<(jit?" | logical bytes, slot buffers shown separately\n":" | logical bytes, not heap allocations\n")
              <<"  list work: "<<metrics.list_work_bytes
              <<" | peak live: List "<<metrics.peak_list_bytes<<", Text/Bytes "<<metrics.peak_blob_bytes
              <<", Int "<<metrics.peak_bigint_bytes<<"\n";
@@ -240,6 +240,7 @@ void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,cons
         const auto& row=rows[i]->second;
         std::cerr<<"  "<<operation<<" ("<<mode<<") | "<<row.bytes<<" bytes | calls "<<row.calls
                  <<" | max "<<row.largest<<"\n";
+        row.slots.print(std::cerr);
         auto show=[&](const Span& span,std::string_view label) {
             auto source=project.sources().find(span.file);
             if (source==project.sources().end()) location(span,{},{},label);

@@ -3414,8 +3414,12 @@ class Generator {
         // Ownership transfer alone cannot tell whether storage detached.
         return inst.transferred.empty()?K::Materialize:K::Update;
     }
+    llvm::Value* slot_bytes(llvm::Value* list,bool used=false) {
+        return runtime("syntrel_list_slot_bytes",i64(),{ptr(),i32()},{list,b_.getInt32(used)});
+    }
     void emit_cost(detail::CostKind kind,Op op,uint32_t location,llvm::Value* before,llvm::Value* result,
-                   llvm::Value* original,llvm::Value* shifted) {
+                   llvm::Value* original,llvm::Value* shifted,
+                   llvm::Value* capacity=nullptr,llvm::Value* occupied=nullptr) {
         using K=detail::CostKind;
         auto tag=[&](K k){return b_.getInt32(static_cast<uint32_t>(k));};
         llvm::Value* mode=tag(kind);
@@ -3435,8 +3439,20 @@ class Generator {
                     op==Op::Slice || op==Op::TrySlice?(text?"Text slice":"Bytes slice"):
                     (text?"Text join":"Bytes join");
             }
-            runtime("syntrel_profile_cost",b_.getVoidTy(),{i32(),ptr(),i32(),i64()},
-                {site_number(location),b_.CreateGlobalString(llvm::StringRef(label),"cost.op"),mode,bytes});
+            llvm::Value* allocation=b_.getInt64(detail::SlotCosts::unmeasured);
+            if (occupied) {
+                allocation=slot_bytes(result);
+                // extend_consuming swaps buffers only on growth. A fresh
+                // header always owns a new buffer, even for equal sizes.
+                if (capacity) {
+                    auto* unchanged=b_.CreateAnd(b_.CreateICmpEQ(result,original),
+                                                 b_.CreateICmpEQ(capacity,allocation));
+                    allocation=b_.CreateSelect(unchanged,b_.getInt64(0),allocation);
+                }
+            }
+            runtime("syntrel_profile_cost",b_.getVoidTy(),{i32(),ptr(),i32(),i64(),i64(),i64()},
+                {site_number(location),b_.CreateGlobalString(llvm::StringRef(label),"cost.op"),mode,bytes,
+                 allocation,occupied?occupied:b_.getInt64(0)});
         };
         if (before) {
             auto* after=runtime("syntrel_list_work",i64(),{ptr()},{list_context_});
@@ -3626,11 +3642,18 @@ class Generator {
                 for (auto r : inst.operands) args.push_back(regs.at(r));
                 auto cost=detail::CostKind::None;
                 llvm::Value *before=nullptr,*previous_caller=nullptr,*shifted=nullptr;
+                llvm::Value *capacity=nullptr,*occupied=nullptr;
                 if (profile_costs_) {
                     cost=cost_kind(inst,inst.operands.empty()?nullptr:&types.at(inst.operands[0]));
                     if (cost!=detail::CostKind::None && cost!=detail::CostKind::Text && cost!=detail::CostKind::Bytes) {
                         if (list_context_) before=runtime("syntrel_list_work",i64(),{ptr()},{list_context_});
                         else cost=detail::CostKind::None;
+                    }
+                    if (before && (inst.op==Op::ListAppend || inst.op==Op::ListAppendCow ||
+                                   inst.op==Op::ListInsert || inst.op==Op::Add)) {
+                        // Read both sizes before ownership can be consumed.
+                        occupied=slot_bytes(args[0],true);
+                        if (!inst.transferred.empty()) capacity=slot_bytes(args[0]);
                     }
                     if (is_call(inst.op) && !inst.span.file.starts_with("<std.") && inst.span.file!=detail::iteration_file)
                         previous_caller=runtime("syntrel_profile_caller",i32(),{i32()},{site_number(location)});
@@ -4218,7 +4241,7 @@ class Generator {
                 }
                 if (previous_caller) runtime("syntrel_profile_caller",i32(),{i32()},{previous_caller});
                 if (cost!=detail::CostKind::None)
-                    emit_cost(cost,inst.op,location,before,value,args.empty()?nullptr:args[0],shifted);
+                    emit_cost(cost,inst.op,location,before,value,args.empty()?nullptr:args[0],shifted,capacity,occupied);
                 if (has_cow && creates_local_list(inst.op) && inst.result.type.is_list())
                     local_results.emplace(inst.result.id,b_.getInt32(1));
                 else if (has_cow && forwards_local_list(inst.op,inst.result.type))

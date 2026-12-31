@@ -49,6 +49,8 @@ uint64_t syntrel_list_live(const syntrel_list_context*);
 uint64_t syntrel_list_peak(const syntrel_list_context*);
 uint64_t syntrel_list_work(const syntrel_list_context*);
 uint64_t syntrel_list_physical(const syntrel_list_context*);
+// Native profiler only. Includes spare slots unless used_only is set.
+uint64_t syntrel_list_slot_bytes(const syntrel_list*,uint32_t used_only);
 uint64_t syntrel_list_length(const syntrel_list*);
 uint64_t syntrel_list_encoded_size(const syntrel_list*);
 void syntrel_list_charge(const syntrel_list*,syntrel_payload_charge* out);

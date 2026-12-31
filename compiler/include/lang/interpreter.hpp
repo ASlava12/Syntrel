@@ -1,6 +1,7 @@
 #pragma once
 #include "lang/mir.hpp"
 #include <map>
+#include "lang/data_profile.hpp"
 #include <tuple>
 #include "lang/native_abi.h"
 
@@ -27,9 +28,10 @@ struct DataCosts {
                           std::string,std::uint64_t,std::uint64_t>;
     struct Row {
         std::size_t calls{},bytes{},largest{};
+        detail::SlotCosts slots;
     };
     std::map<Site,Row> sites;
-    void record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,
+    Row& record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,
                 const Span* caller=nullptr);
 };
 
