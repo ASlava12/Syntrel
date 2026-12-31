@@ -1,0 +1,7 @@
+var a: List[UInt[64]] = []
+for i in range(0 as UInt[64], 64):
+    val old = a
+    a.append(i)
+    assert old.length() == i
+assert a.length() == 64
+assert a[63] == 63

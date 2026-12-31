@@ -6,6 +6,7 @@
 
 namespace lang::detail {
 std::unordered_set<Reg> growing_copies(const Function& fn);
+std::size_t optimize_list_lengths(VerifiedModule& module);
 WorkOperation work_operation(Op op);
 std::string_view list_operation(Op op);
 bool collection_update(const Instruction& inst);

@@ -2537,7 +2537,7 @@ int proof_session(const char* path,const char* name,std::size_t budget,const std
     }
 }
 
-int project_session(const char* input,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={},bool elide=false,bool profile=false) {
+int project_session(const char* input,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={},bool elide=false,bool profile=false,bool optimize_lengths=false) {
     const auto limits=frontend::local_input;
     const auto object_budget=destination?budget/2:0;
     CompilerSession compiler(SessionLimits{{limits.numeric,limits.nesting},budget});
@@ -2556,6 +2556,7 @@ int project_session(const char* input,std::size_t budget,const std::string& mani
             if (!manifest.empty()) packages.emplace(manifest,lock_mode);
             auto path=program_path(input,packages?&*packages:nullptr);
             auto checked=compiler.compile(project.load(path,limits,packages?&*packages:nullptr));
+            if (optimize_lengths) detail::optimize_list_lengths(checked.module);
             if (destination) {
                 const auto removed=elide?elide_proven_ranges(checked.module):0;
                 const auto built=build_project(checked.module,project,path,*destination,&objects,options,profile);
@@ -2785,6 +2786,8 @@ bool command_help(std::ostream& out,std::string_view command) {
     }
     if (command=="start" || command=="start-jit" || command=="check" || command=="build")
         out<<entry_help;
+    if (command=="check" || command=="start" || command=="start-jit" || command=="build")
+        out<<"  --optimize-list-lengths saves old lengths before eligible list updates. Resource costs can change.\n";
     if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
@@ -3016,6 +3019,7 @@ int main(int argc,char** argv) {
         }
         const bool emit_process=command=="emit-process";
         bool elide=false;
+        bool optimize_lengths=false;
         std::string build_target;
         std::optional<NativeOptimization> optimization;
         bool session=false;
@@ -3037,6 +3041,10 @@ int main(int argc,char** argv) {
                         name.starts_with("macos-") || name=="openbsd-x64";
                     if (name!="macos-universal" && (!platform || build_target==name))
                         throw Diagnostic("E_TARGET","unsupported build target (see syntrel build --help)");
+                } else if ((command=="check" || command=="start" || command=="start-jit" || command=="build") &&
+                           option=="--optimize-list-lengths") {
+                    if (optimize_lengths) throw Diagnostic("E_ARGUMENT","duplicate --optimize-list-lengths");
+                    optimize_lengths=true;
                 } else if ((emit_process || command=="build") && option=="--elide-proven") {
                     if (elide) throw Diagnostic("E_ARGUMENT","duplicate --elide-proven");
                     elide=true;
@@ -3087,8 +3095,8 @@ int main(int argc,char** argv) {
             if (data_cost && command=="check") throw Diagnostic("E_ARGUMENT","--data-cost requires a single check without --session");
             auto budget=cache_budget.value_or(SessionLimits{}.cache_bytes);
             if (command=="prove" && argc==4) return proof_session(argv[2],argv[3],budget,manifest,lock_mode);
-            if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options);
-            if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options,elide,data_cost);
+            if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options,false,false,optimize_lengths);
+            if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options,elide,data_cost,optimize_lengths);
             usage();
             return 2;
         }
@@ -3176,6 +3184,7 @@ int main(int argc,char** argv) {
             return run_proof(project,std::move(functions),argv[3],request);
         }
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
+        if (optimize_lengths) detail::optimize_list_lengths(module);
         if (command=="check") {
             if (data_cost) show_data_plan(module,project,budgets.contains("list-work-bytes")?
                 std::optional{execution.list_work_bytes}:std::nullopt);

@@ -260,6 +260,45 @@ choose(true)
             for row in observed:
                 assert row in report, report
 
+    opt = "--optimize-list-lengths"
+    for driver in ("check", "start", "start-jit", "build"):
+        assert opt in run("--help", driver)[0]
+    repeated_append = lesson.with_name("list_length_optimization.lsyn").read_text()
+    source.write_text(repeated_append)
+    run("check", opt, opt, source, error="duplicate --optimize-list-lengths")
+    assert "entry list work: 2592 logical bytes" in run("check", opt, "--data-cost", source)[1]
+    for mode in ("start", "start-jit"):
+        original = run(mode, "--data-cost", source)[1]
+        optimized = run(mode, opt, "--data-cost", source)[1]
+        assert "list work: 85280 |" in original and "list work: 2592 |" in optimized, (original, optimized)
+        assert "append (reuse) | 2560 bytes | calls 64 | max 40" in optimized, optimized
+        run(mode, "--list-work-bytes", "2592", source, error="E_LIMIT")
+        run(mode, opt, "--list-work-bytes", "2592", source)
+        denied = run(mode, opt, "--list-work-bytes", "2591", source, error="E_LIMIT")[1]
+        assert "main.lsyn:4:5" in denied and "needs 40 logical bytes, 39 remaining" in denied, denied
+    output = Path(work) / "optimized"
+    for level in ("-O0", "-O2"):
+        run("build", level, opt, "--data-cost", source, output)
+        report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr
+        assert "list work: 2592 |" in report and "append (reuse)" in report, report
+    session = subprocess.run([cli, "build", "--session", opt, "--data-cost", source, output],
+                             input="\n:quit\n", text=True, capture_output=True, check=True, timeout=30)
+    assert "AOT object reused" in session.stdout, session
+    report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr
+    assert "list work: 2592 |" in report and source.read_text() == repeated_append
+    # More than one read must keep the original value even across intervening writes.
+    source.write_text("""var a = [1, 2]
+val old = a
+a.append(3)
+val mid = a
+a.append(4)
+assert mid.length() == 3
+assert old.length() == 2
+assert old.length() + mid.length() == 5
+assert a[2] == 3 and a[3] == 4
+""")
+    for mode in ("start", "start-jit"):
+        assert "list work: 192 |" in run(mode, opt, "--data-cost", source)[1]
     example = lesson.with_name("list_work_plan.lsyn").read_text()
     def check_saving(program, before, after, calls=1):
         saved = before - after
@@ -274,6 +313,12 @@ choose(true)
             return int(run(mode, "--data-cost", source)[1].split("list work: ")[1].split()[0])
         for mode in ("start", "start-jit"):
             assert measured(mode, program) - measured(mode, fixed) == saved * calls, program
+            if calls == 1 and "for " not in program:
+                expect = measured(mode, fixed)
+                source.write_text(program)
+                report = run(mode, opt, "--data-cost", source)[1]
+                assert f"list work: {expect} |" in report, (program, report)
+                source.write_text(fixed)
         assert "saving " not in run("check", "--data-cost", source)[1]
 
     check_saving(example, 152, 40)
@@ -311,7 +356,9 @@ change(false)
         source.write_text(program)
         plan = run("check", "--data-cost", source)[1]
         assert "saving " not in plan and "save length()" not in plan, (program, plan)
-        run("start", source)
+        assert plan == run("check", opt, "--data-cost", source)[1], program
+        for mode in ("start", "start-jit"):
+            assert run(mode, opt, "--data-cost", source) == run(mode, "--data-cost", source), program
 
     check_work(example, ["materialize 152", "in place 104 | detach 192", "in place 128 | detach 152"],
                ["append (materialize) | 152 bytes", "insert (shift) | 104 bytes",

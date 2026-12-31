@@ -685,6 +685,75 @@ EntryEstimate entry_list_work(const VerifiedModule& module,std::optional<std::si
     return {};
 }
 
+// Hoist pure length reads, not their consumers. The estimate can select a
+// profitable site but never authorizes a transfer: independently check the
+// last use and verify the rewritten module before any backend sees it.
+std::size_t optimize_list_lengths(VerifiedModule& module) {
+    std::optional<Module> rewritten;
+    std::size_t changes=0;
+    for (std::size_t f=0;f<module.get().functions.size();++f) {
+        const auto& fn=module.get().functions[f];
+        std::optional<ListWorkPlan> prices;
+        std::optional<std::unordered_set<Reg>> exclusive;
+        for (std::size_t b=0;b<fn.blocks.size();++b) {
+            const auto& block=fn.blocks[b];
+            const auto& code=block.instructions;
+            if (std::none_of(code.begin(),code.end(),[](const auto& inst){return inst.op==Op::ListLength;}))
+                continue;
+            std::unordered_set<Reg> live;
+            if (block.exit.value) live.insert(*block.exit.value);
+            for (const auto& edge:block.exit.edges) live.insert(edge.arguments.begin(),edge.arguments.end());
+            std::unordered_map<Reg,std::vector<std::size_t>> lengths;
+            std::unordered_map<std::size_t,std::vector<std::size_t>> moves;
+            for (std::size_t i=code.size();i--;) {
+                const auto& inst=code[i];
+                if (inst.op==Op::ListLength) {
+                    lengths[inst.operands.front()].push_back(i);
+                    continue;
+                }
+                if (inst.result.type.is_list() && collection_update(inst) && inst.transferred.empty()) {
+                    auto source=inst.operands.front();
+                    if (!live.contains(source) && lengths.contains(source) &&
+                        std::count(inst.operands.begin(),inst.operands.end(),source)==1) {
+                        bool eligible=false;
+                        if (inst.op==Op::ListAppend) {
+                            // Even an empty input saves the outer list header.
+                            if (!exclusive) exclusive=exclusive_lists(fn);
+                            eligible=exclusive->contains(source);
+                        } else {
+                            if (!prices) prices=list_work_plan(module,fn,{});
+                            auto cost=prices->updates.find(inst.result.id);
+                            eligible=cost!=prices->updates.end() && cost->second.after_length_snapshot.has_value();
+                        }
+                        if (eligible) moves.emplace(i,std::move(lengths.at(source)));
+                    }
+                }
+                live.insert(inst.operands.begin(),inst.operands.end());
+            }
+            if (moves.empty()) continue;
+            if (!rewritten) rewritten=module.get();
+            auto& out=rewritten->functions[f].blocks[b].instructions;
+            out.clear();
+            std::vector<bool> moved(code.size());
+            for (std::size_t i=0;i<code.size();++i) {
+                if (moved[i]) continue;
+                auto move=moves.find(i);
+                if (move!=moves.end()) {
+                    for (auto j=move->second.rbegin();j!=move->second.rend();++j) {
+                        out.push_back(code[*j]);
+                        moved[*j]=true;
+                    }
+                    ++changes;
+                }
+                out.push_back(code[i]);
+                if (move!=moves.end()) out.back().transferred={0};
+            }
+        }
+    }
+    if (rewritten) module=VerifiedModule::verify(std::move(*rewritten));
+    return changes;
+}
+
 // A CFG loop alone says nothing about growth. Track only edges that preserve
 // a sequence or extend it, including block argument renaming. Registers are
 // unique within a verified function. Resets, slices and calls break the chain.
