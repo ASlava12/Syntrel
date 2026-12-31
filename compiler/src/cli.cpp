@@ -286,6 +286,11 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                     }
                 }
             }
+            if (auto loop=plan.buffers.find(inst.result.id);loop!=plan.buffers.end()) {
+                auto note=detail::range_buffer_cost(loop->second,elements);
+                if (!note.span.file.empty()) show(note.span,note.label);
+                else if (!note.label.empty()) std::cerr<<"    "<<note.label<<"\n";
+            }
             if (auto range=plan.range_ids.find(site.block);range!=plan.range_ids.end())
                 if (auto summary=plan.summaries.extract(range->second);summary)
                     std::cerr<<"    "<<summary.mapped()<<"\n";

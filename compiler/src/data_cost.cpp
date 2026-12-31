@@ -191,7 +191,7 @@ Shape ListAnalysis::run(unsigned depth) {
         // Never publish speculative costs if the worklist cannot converge
         // within budget. The caller treats an incomplete result as unknown.
         auto spend=[&](std::size_t n) {
-            if (n>fuel) {costs.clear();fuel=0;return false;}
+            if (n>fuel) {costs.clear();lists.clear();fuel=0;return false;}
             fuel-=n;
             return true;
         };
@@ -438,6 +438,108 @@ void check_length_snapshots(const Function& fn,ListWorkPlan& plan) {
 }
 }
 
+namespace {
+// Follow only chains of appends through a complete straight-line traversal.
+// A reset, an opaque call producing a list, or a switch of ownership mode
+// breaks the chain. Closing it at the same header parameter is essential.
+void range_buffers(const Function& fn,const std::vector<StraightRange>& ranges,
+                   const std::unordered_map<Reg,Shape>& lists,ListWorkPlan& plan) {
+    if (ranges.empty()) return;
+    std::unordered_map<BlockId,BlockId> back;
+    for (const auto& range:ranges) back.emplace(range.header,range.body.back());
+    std::unordered_map<Reg,Shape> initial;
+    for (BlockId b=0;b<fn.blocks.size();++b) for (const auto& edge:fn.blocks[b].exit.edges) {
+        auto loop=back.find(edge.target);
+        if (loop==back.end() || loop->second==b) continue;
+        const auto& params=fn.blocks[edge.target].parameters;
+        for (std::size_t i=0;i<params.size();++i) if (params[i].type.is_list()) {
+            auto it=lists.find(edge.arguments[i]);
+            auto input=it==lists.end()?Shape{}:it->second;
+            auto [entry,fresh]=initial.emplace(params[i].id,input);
+            if (!fresh) entry->second.merge(input);
+        }
+    }
+    struct Chain {
+        Reg root;
+        const Instruction* last=nullptr;
+    };
+    for (const auto& range:ranges) {
+        const auto& header=fn.blocks[range.header];
+        std::unordered_map<Reg,Chain> chains;
+        std::unordered_map<const Instruction*,const Instruction*> previous;
+        for (const auto& p:header.parameters)
+            if (initial.contains(p.id) && initial.at(p.id).count) chains.emplace(p.id,Chain{p.id});
+        if (chains.empty()) continue;
+        const Edge* edge=&header.exit.edges.front();
+        for (auto b:range.body) {
+            const auto& block=fn.blocks[b];
+            for (std::size_t i=0;i<block.parameters.size();++i)
+                if (auto it=chains.find(edge->arguments[i]);it!=chains.end())
+                    chains.emplace(block.parameters[i].id,it->second);
+            for (const auto& inst:block.instructions) {
+                if (inst.op!=Op::ListAppend) continue;
+                auto it=chains.find(inst.operands.front());
+                if (it==chains.end()) continue;
+                auto chain=it->second;
+                if (chain.last && chain.last->transferred.empty()!=inst.transferred.empty()) continue;
+                previous.emplace(&inst,chain.last);
+                chain.last=&inst;
+                chains.emplace(inst.result.id,chain);
+            }
+            edge=&block.exit.edges.front();
+        }
+        for (std::size_t i=0;i<header.parameters.size();++i) {
+            auto it=chains.find(edge->arguments[i]);
+            if (it==chains.end()) continue;
+            const auto& chain=it->second;
+            if (!chain.last || chain.root!=header.parameters[i].id) continue;
+            auto input=initial.at(chain.root);
+            bool materialize=chain.last->transferred.empty();
+            if (!materialize && !input.full) continue;
+            ListWorkPlan::Buffers loop{*input.count,range.trips,materialize,{}};
+            for (auto op=chain.last;op;op=previous.at(op)) loop.appends.push_back(op);
+            std::reverse(loop.appends.begin(),loop.appends.end());
+            auto first=loop.appends.front()->result.id;
+            plan.buffers.emplace(first,std::move(loop));
+        }
+    }
+}
+}
+
+RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<std::size_t> elements) {
+    const auto& [start,trips,materialize,appends]=loop;
+    const auto per_trip=appends.size();
+    if (elements && start>*elements) return {};
+    if (elements && trips>(*elements-start)/per_trip) {
+        auto room=*elements-start;
+        return {"range list exceeds --list-elements if reached: iteration "+std::to_string(room/per_trip+1)+
+               ", append "+std::to_string(room%per_trip+1)+" of "+std::to_string(per_trip)+
+               " | limit "+std::to_string(*elements),appends[room%per_trip]->span};
+    }
+    if (trips>(UINT64_MAX-start)/per_trip) return {};
+    auto n=trips*per_trip;
+    auto buffers=n;
+    llvm::APInt copied(128,0);
+    if (materialize) {
+        // Sum the old lengths start .. start+n-1, without unrolling.
+        copied=llvm::APInt(128,start)*n;
+        if (n) copied+=(llvm::APInt(128,n)*(n-1)).lshr(1);
+    } else {
+        buffers=0;
+        for (auto capacity=start;capacity<start+n;) {
+            ++buffers;
+            copied+=capacity;
+            if (capacity>UINT64_MAX/2) break;
+            capacity=capacity?2*capacity:1;
+        }
+    }
+    llvm::SmallString<48> digits;
+    copied.toStringUnsigned(digits);
+    std::string text="range appends: "+std::to_string(n);
+    if (!materialize) text+=" (assuming doubling)";
+    return {text+" | new slot buffers: "+std::to_string(buffers)+" | old slots copied "+digits.str().str(),{}};
+}
+
 ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget) {
     std::size_t call_budget=1000000;
     ListAnalysis analysis{module,call_budget,fn};
@@ -453,6 +555,7 @@ ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std:
     ListWorkPlan plan;
     plan.updates=std::move(analysis.costs);
     check_length_snapshots(fn,plan);
+    range_buffers(fn,ranges,analysis.lists,plan);
     for (const auto& range:ranges) {
         plan.loops.emplace(range.header,ListWorkPlan::Loop{range.trips,range.body});
         // Up to 32 bits of instruction count and two 64-bit factors.

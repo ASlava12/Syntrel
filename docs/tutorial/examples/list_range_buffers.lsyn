@@ -1,0 +1,5 @@
+var a: List[UInt[8]] = [0,1,2]
+for i in range(5):
+    a.append(4)
+    a.append(5)
+assert a.length() == 13

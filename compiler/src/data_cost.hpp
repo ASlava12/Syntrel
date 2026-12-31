@@ -24,10 +24,17 @@ struct ListEstimate {
 struct ListWorkPlan {
     struct Loop {std::uint64_t trips;std::vector<BlockId> body;};
     std::unordered_map<BlockId,Loop> loops;
+    struct Buffers {
+        std::uint64_t start,trips;
+        bool materialize;
+        std::vector<const Instruction*> appends;
+    };
+    std::unordered_map<Reg,Buffers> buffers;
     std::unordered_map<Reg,ListEstimate> updates;
     std::unordered_map<BlockId,std::size_t> range_ids;
     std::unordered_map<std::size_t,std::string> summaries;
 };
+RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<std::size_t> elements);
 ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget);
 using ListPlans=std::unordered_map<const Function*,ListWorkPlan>;
 struct EntryEstimate {

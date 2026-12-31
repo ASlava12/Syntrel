@@ -217,13 +217,36 @@ choose(false)
                  "for j in range(2):\n        a.append(1)"):
         source.write_text(loop_program.replace("a.append(i)", body))
         plan = run("check", "--data-cost", "--list-work-bytes", "1", source)[1]
-        assert "completed range" not in plan and "exceeds" not in plan, plan
+        assert "completed range" not in plan and "range appends:" not in plan and "exceeds" not in plan, plan
     source.write_text(loop_program.replace("a.append(i)", "a.append(1)\n    a.append(2)").replace("== 8", "== 16"))
     plan = run("check", "--data-cost", "--list-work-bytes", "639", source)[1]
     assert plan.count("completed range") == 1 and "640 logical bytes | exceeds" in plan, plan
     source.write_text("var a = [1, 2]\nfor i in range(3):\n    a[0] = 4\nignore a\n")
     plan = run("check", "--data-cost", "--list-work-bytes", "119", source)[1]
     assert "at least 120 logical bytes | exceeds" in plan, plan
+
+    # A range summary follows the same list through the backedge. A reset
+    # inside the loop invalidates the geometric model.
+    double = lesson.with_name("list_range_buffers.lsyn").read_text()
+    source.write_text(double)
+    plan = run("check", "--data-cost", source)[1]
+    assert plan.count("range appends:") == 1, plan
+    assert "range appends: 10 (assuming doubling) | new slot buffers: 3 | old slots copied 21" in plan, plan
+    plan = run("check", "--data-cost", "--list-elements", "8", source)[1]
+    assert any("iteration 3, append 2 of 2 | limit 8:" in line and "main.lsyn:4:5" in line
+               for line in plan.splitlines()), plan
+    assert "range appends:" not in plan, plan
+    for mode in ("start", "start-jit"):
+        error = run(mode, "--list-elements", "8", source, error="E_LIMIT")[1]
+        assert "main.lsyn:4:5" in error, error
+    source.write_text(double.replace("    a.append(4)", "    a = [1]"))
+    assert "range appends:" not in run("check", "--data-cost", source)[1]
+    source.write_text(loop_program.replace("range(8)", "range(0)"))
+    assert "new slot buffers: 0 | old slots copied 0" in run("check", "--data-cost", source)[1]
+    source.write_text(loop_program.replace("range(8)", "range(5)").replace(
+        "for i", "var b = [0,1,2]\nfor i").replace("a.append(i)", "a.append(i)\n    b.append(4)"))
+    plan = run("check", "--data-cost", source)[1]
+    assert "new slot buffers: 4 | old slots copied 7" in plan and "new slot buffers: 2 | old slots copied 9" in plan, plan
 
     def entry_work(program, count, exact=True, upper=None):
         source.write_text(program)
@@ -309,7 +332,12 @@ choose(true)
     for driver in ("check", "start", "start-jit", "build"):
         assert opt in run("--help", driver)[0]
     repeated_append = lesson.with_name("list_length_optimization.lsyn").read_text()
+    huge = 2**64 - 2
+    source.write_text(repeated_append.replace(", 64):", f", {huge}):"))
+    assert f"old slots copied {huge*(huge-1)//2}" in run("check", "--data-cost", source)[1]
     source.write_text(repeated_append)
+    assert "new slot buffers: 64 | old slots copied 2016" in run("check", "--data-cost", source)[1]
+    assert "new slot buffers: 7 | old slots copied 63" in run("check", opt, "--data-cost", source)[1]
     run("check", opt, opt, source, error="duplicate --optimize-list-lengths")
     assert "entry list work: 2592 logical bytes" in run("check", opt, "--data-cost", source)[1]
     for mode in ("start", "start-jit"):
@@ -317,6 +345,9 @@ choose(true)
         optimized = run(mode, opt, "--data-cost", source)[1]
         assert "list work: 85280 |" in original and "list work: 2592 |" in optimized, (original, optimized)
         assert "append (reuse) | 2560 bytes | calls 64 | max 40" in optimized, optimized
+        if mode == "start-jit":
+            assert "new slot buffers: 64 | reserved 16640 bytes | old slots copied 16128 bytes" in original, original
+            assert "new slot buffers: 7 | reserved 1016 bytes | old slots copied 504 bytes" in optimized, optimized
         run(mode, "--list-work-bytes", "2592", source, error="E_LIMIT")
         run(mode, opt, "--list-work-bytes", "2592", source)
         denied = run(mode, opt, "--list-work-bytes", "2591", source, error="E_LIMIT")[1]
