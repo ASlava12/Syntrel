@@ -12,7 +12,7 @@ bool collection_update(const Instruction& inst);
 struct ListEstimate {
     std::string text;
     std::optional<std::size_t> minimum;
-    bool exact;
+    std::optional<std::size_t> maximum;
 };
 struct ListWorkPlan {
     struct Loop {std::uint64_t trips;std::vector<BlockId> body;};
@@ -23,7 +23,11 @@ struct ListWorkPlan {
 };
 ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget);
 using ListPlans=std::unordered_map<const Function*,ListWorkPlan>;
-std::string entry_list_work(const VerifiedModule& module,std::optional<std::size_t> budget,ListPlans& plans);
+struct EntryEstimate {
+    std::string text;
+    std::vector<RelatedSpan> notes;
+};
+EntryEstimate entry_list_work(const VerifiedModule& module,std::optional<std::size_t> budget,ListPlans& plans);
 
 // Only an unchanged visible input can carry attribution across a call.
 inline std::size_t forwarded_parameter(const Function& fn,const Instruction& call,std::size_t arg) {

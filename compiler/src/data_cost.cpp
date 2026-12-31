@@ -284,8 +284,10 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
                 for (auto r:args) result=join(result,one(r));
             }
             lists.insert_or_assign(id,result);
-            if (!depth && inst.op==Op::List)
-                costs.emplace(id,ListEstimate{{},charge(element,result,true),true});
+            if (!depth && inst.op==Op::List) {
+                auto bytes=charge(element,result,true);
+                costs.emplace(id,ListEstimate{{},bytes,bytes});
+            }
             continue;
         }
         if (!collection_update(inst)) continue;
@@ -331,7 +333,9 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
         // shifting a wide slot can cost more than an empty result.
         Size minimum=materialize?full:local;
         if (can_detach && remove) minimum=local && full?std::min(local,full):Size{};
-        costs.emplace(id,ListEstimate{std::move(text),minimum,!can_detach || (full && full==local)});
+        auto maximum=minimum;
+        if (can_detach) maximum=local && full?std::max(local,full):Size{};
+        costs.emplace(id,ListEstimate{std::move(text),minimum,maximum});
     }
 }
 }
@@ -362,7 +366,7 @@ ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std:
             auto it=plan.updates.find(inst.result.id);
             if (it==plan.updates.end() || !it->second.minimum) {exact=false;continue;}
             total+=*it->second.minimum;
-            exact&=it->second.exact;
+            exact&=it->second.minimum==it->second.maximum;
         }
         if (!has_updates || (!exact && total.isZero() && range.trips)) continue;
         total*=range.trips;
@@ -385,18 +389,27 @@ namespace {
 // disprove a proposed budget, but can never certify that it is sufficient.
 struct PathWork {
     llvm::APInt bytes{192,0};
-    bool exact=true;
+    std::optional<llvm::APInt> maximum{bytes};
+
+    bool exact() const {return maximum && bytes==*maximum;}
     void add(const PathWork& other,std::uint64_t times=1) {
         if (!times) return;
-        bool mul=false,sum=false;
-        auto amount=other.bytes.umul_ov(llvm::APInt(bytes.getBitWidth(),times),mul);
-        bytes=bytes.uadd_ov(amount,sum);
-        if (mul || sum) bytes.setAllBits();
-        exact&=other.exact && !mul && !sum;
+        auto accumulate=[&](llvm::APInt& current,const llvm::APInt& increment) {
+            bool mul=false,sum=false;
+            auto amount=increment.umul_ov(llvm::APInt(current.getBitWidth(),times),mul);
+            current=current.uadd_ov(amount,sum);
+            return !mul && !sum;
+        };
+        if (!accumulate(bytes,other.bytes)) {
+            bytes.setAllBits();
+            maximum.reset();
+        }
+        if (maximum && (!other.maximum || !accumulate(*maximum,*other.maximum))) maximum.reset();
     }
     void merge(const PathWork& other) {
-        exact&=other.exact && bytes==other.bytes;
         if (other.bytes.ult(bytes)) bytes=other.bytes;
+        if (!other.maximum) maximum.reset();
+        else if (maximum && other.maximum->ugt(*maximum)) maximum=other.maximum;
     }
 };
 
@@ -405,12 +418,14 @@ struct EntryWork {
     std::optional<std::size_t> budget;
     ListPlans& plans;
     std::unordered_map<const Function*,PathWork> totals{};
+    // Only needed for locating the first charge beyond a requested budget.
+    std::unordered_map<const Instruction*,PathWork> charges{};
     // Bound the number of additional function plans kept for the entry.
     std::size_t remaining=128;
 
     PathWork analyze(const Function& fn,unsigned depth) {
         PathWork unknown;
-        unknown.exact=false;
+        unknown.maximum.reset();
         if (auto it=totals.find(&fn);it!=totals.end()) return it->second;
         if (depth>8 || !remaining) return unknown;
         --remaining;
@@ -428,21 +443,25 @@ struct EntryWork {
             PathWork work;
             for (const auto& inst:fn.blocks[id].instructions) {
                 const auto op=inst.op;
+                PathWork cost;
                 if (op==Op::Call) {
-                    work.add(analyze(module.function(inst.callee),depth+1));
+                    cost=analyze(module.function(inst.callee),depth+1);
                 } else if (op==Op::List || (inst.result.type.is_list() && collection_update(inst))) {
                     auto price=plan.updates.find(inst.result.id);
-                    if (price==plan.updates.end() || !price->second.minimum) work.exact=false;
+                    if (price==plan.updates.end() || !price->second.minimum) cost=unknown;
                     else {
-                        work.add(PathWork{llvm::APInt(192,*price->second.minimum)});
-                        work.exact&=price->second.exact;
+                        cost.bytes=llvm::APInt(192,*price->second.minimum);
+                        if (price->second.maximum) cost.maximum=llvm::APInt(192,*price->second.maximum);
+                        else cost.maximum.reset();
                     }
                 } else if (op==Op::CallIndirect || op==Op::TaskGroup || op==Op::ProcessPipeline ||
                            inst.result.type.indirect_array() ||
                            ((op==Op::Slice || op==Op::TrySlice) && types.at(inst.operands[0])->is_collection()) ||
                            ((op==Op::Equal || op==Op::NotEqual) && types.at(inst.operands[0])->has_list_equality())) {
-                    work.exact=false;
-                }
+                    cost=unknown;
+                } else continue;
+                if (budget && (!cost.exact() || !cost.bytes.isZero())) charges.emplace(&inst,cost);
+                work.add(cost);
             }
             return work;
         };
@@ -492,21 +511,95 @@ struct EntryWork {
         totals.at(&fn)=returned.value_or(unknown);
         return totals.at(&fn);
     }
+
+    // Replay only the deterministic prefix. Calls are charged once at
+    // their caller unless the crossing lies inside that call.
+    void locate(const Function& fn,std::uint64_t left,std::vector<RelatedSpan>& notes,
+                unsigned depth=0,std::uint64_t iteration=0) const {
+        if (depth>8 || !plans.contains(&fn)) return;
+        const auto& loops=plans.at(&fn).loops;
+        auto consume=[&](BlockId b) {
+            for (const auto& inst:fn.blocks[b].instructions) {
+                auto it=charges.find(&inst);
+                if (it==charges.end()) continue;
+                const auto& cost=it->second;
+                if (cost.bytes.ugt(left) && inst.op==Op::Call) {
+                    locate(module.function(inst.callee),left,notes,depth+1,iteration);
+                    if (!notes.empty()) notes.push_back({"budget caller",inst.span});
+                    return false;
+                }
+                if (!cost.exact()) return false;
+                if (cost.bytes.ugt(left)) {
+                    if (inst.span.file.empty() || inst.span.file.front()=='<') return false;
+                    auto label="first over budget: needs "+std::to_string(cost.bytes.getZExtValue())+
+                        " logical bytes, "+std::to_string(left)+" remaining";
+                    if (iteration) label+=", iteration "+std::to_string(iteration);
+                    notes.push_back({std::move(label),inst.span});
+                    return false;
+                }
+                left-=cost.bytes.getZExtValue();
+            }
+            return true;
+        };
+        BlockId id=0;
+        for (std::size_t visited=0;visited<fn.blocks.size();++visited) {
+            const auto& exit=fn.blocks[id].exit;
+            if (auto loop=loops.find(id);loop!=loops.end()) {
+                const auto& range=loop->second;
+                PathWork pass;
+                auto count=[&](BlockId b) {
+                    for (const auto& inst:fn.blocks[b].instructions)
+                        if (auto it=charges.find(&inst);it!=charges.end()) pass.add(it->second);
+                };
+                count(id);
+                for (auto b:range.body) count(b);
+                // Skip whole iterations arithmetically, never unroll a range.
+                if (range.trips && !pass.exact()) return;
+                if (range.trips && !pass.bytes.isZero()) {
+                    auto skip=pass.bytes.ugt(left)?0:std::min(range.trips,left/pass.bytes.getZExtValue());
+                    if (skip) left-=skip*pass.bytes.getZExtValue();
+                    if (skip<range.trips) {
+                        iteration=skip+1;
+                        if (!consume(id)) return;
+                        for (auto b:range.body) if (!consume(b)) return;
+                        return;
+                    }
+                }
+                if (!consume(id)) return; // final guard
+                id=exit.edges[1].target;
+            } else {
+                if (!consume(id) || exit.kind!=ExitKind::Jump) return;
+                id=exit.edges.front().target;
+            }
+        }
+    }
 };
 }
 
-std::string entry_list_work(const VerifiedModule& module,std::optional<std::size_t> budget,ListPlans& plans) {
+EntryEstimate entry_list_work(const VerifiedModule& module,std::optional<std::size_t> budget,ListPlans& plans) {
     for (const auto& fn:module.get().functions) {
         if ((!fn.entry_attribute && !fn.implicit_script) || fn.imported_entry) continue;
-        auto work=EntryWork{module,budget,plans}.analyze(fn,0);
-        if (work.bytes.isZero()) return {};
-        llvm::SmallString<64> digits;
-        work.bytes.toStringUnsigned(digits);
-        std::string text="  entry list work: ";
-        if (!work.exact) text+="at least ";
-        text+=digits.str().str()+" logical bytes";
-        if (budget && work.bytes.ugt(*budget)) text+=" | exceeds --list-work-bytes "+std::to_string(*budget);
-        return text;
+        EntryWork analysis{module,budget,plans};
+        auto work=analysis.analyze(fn,0);
+        if (work.bytes.isZero() && (!work.maximum || work.maximum->isZero())) return {};
+        auto decimal=[](const llvm::APInt& bytes) {
+            llvm::SmallString<64> digits;
+            bytes.toStringUnsigned(digits);
+            return digits.str().str();
+        };
+        EntryEstimate estimate{"  entry list work: ",{}};
+        auto& text=estimate.text;
+        if (!work.maximum) text+="at least ";
+        text+=decimal(work.bytes);
+        if (work.maximum && !work.exact()) text+=" to "+decimal(*work.maximum);
+        text+=" logical bytes";
+        if (budget && work.bytes.ugt(*budget)) {
+            text+=" | exceeds --list-work-bytes "+std::to_string(*budget);
+            analysis.locate(fn,*budget,estimate.notes);
+        } else if (budget && work.maximum && work.maximum->ugt(*budget)) {
+            text+=" | may exceed --list-work-bytes "+std::to_string(*budget);
+        }
+        return estimate;
     }
     return {};
 }

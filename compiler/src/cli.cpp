@@ -226,16 +226,18 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
     }
     std::cerr<<"Data plan | collection updates, slices and joins | bounds | no execution\n";
     detail::ListPlans estimates;
-    if (auto text=detail::entry_list_work(module,budget,estimates);!text.empty()) std::cerr<<text<<"\n";
+    auto show=[&](const Span& span,std::string_view note) {
+        auto src=project.sources().find(span.file);
+        if (src==project.sources().end()) location(span,{},{},note);
+        else location(span,src->first,src->second,note);
+    };
+    auto entry=detail::entry_list_work(module,budget,estimates);
+    if (!entry.text.empty()) std::cerr<<entry.text<<"\n";
+    for (const auto& note:entry.notes) show(note.span,note.label);
     unsigned count=0;
     for (const auto& [key,site]:sites) {
         if (count++==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
         const auto& [priority,file,begin,end,label]=key;
-        auto show=[&](const Span& span,std::string_view note) {
-            auto src=project.sources().find(span.file);
-            if (src==project.sources().end()) location(span,{},{},note);
-            else location(span,src->first,src->second,note);
-        };
         show({file,begin,end},label);
         if (!site.lengths.empty()) {
             std::set<std::tuple<std::string_view,uint64_t,uint64_t>> sources;

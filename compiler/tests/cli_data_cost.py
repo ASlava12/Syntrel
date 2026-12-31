@@ -180,21 +180,52 @@ ignore symbol(true)
     plan = run("check", "--data-cost", "--list-work-bytes", "119", source)[1]
     assert "at least 120 logical bytes | exceeds" in plan, plan
 
-    def entry_work(program, count, exact=True):
+    def entry_work(program, count, exact=True, upper=None):
         source.write_text(program)
         plan = run("check", "--data-cost", "--list-work-bytes", str(count-1), source)[1]
-        lower = "" if exact else "at least "
-        label = f"entry list work: {lower}{count} logical bytes"
+        amount = str(count) if exact else f"at least {count}" if upper is None else f"{count} to {upper}"
+        label = f"entry list work: {amount} logical bytes"
         assert label + f" | exceeds --list-work-bytes {count-1}" in plan, plan
         boundary = run("check", "--data-cost", "--list-work-bytes", str(count), source)[1]
-        assert label + "\n" in boundary, boundary
+        if upper is None:
+            assert label + "\n" in boundary, boundary
+        else:
+            assert label + f" | may exceed --list-work-bytes {count}" in boundary, boundary
+            assert "first over budget" not in plan + boundary, (plan, boundary)
+            enough = run("check", "--data-cost", "--list-work-bytes", str(upper), source)[1]
+            assert label + "\n" in enough, enough
         for mode in ("start", "start-jit"):
             profile = run(mode, "--data-cost", source)[1]
             actual = int(profile.split("list work: ")[1].split()[0])
             assert actual == count if exact else actual >= count, profile
+            if upper is not None:
+                assert actual <= upper, profile
 
     entry = lesson.with_name("list_work_entry.lsyn").read_text()
     entry_work(entry, 456)
+    for limit, needed, left, site, caller, iteration in (
+            (31, 32, 31, "2:28", "7:1", None),
+            (32, 40, 0, "4:9", "7:1", 1),
+            (151, 40, 39, "4:9", "7:1", 3),
+            (152, 32, 0, "2:28", "8:1", None),
+            (300, 40, 36, "4:9", "8:1", 3),
+            (304, 112, 0, "9:13", None, None),
+            (416, 40, 0, "10:1", None, None)):
+        flags = ["--list-work-bytes", str(limit)]
+        plan = run("check", "--data-cost", *flags, source)[1]
+        observed = run("start", "--trace", *flags, source, error="E_LIMIT")[1]
+        detail = f"needs {needed} logical bytes, {left} remaining"
+        assert detail in observed and "first over budget: " + detail in plan, (observed, plan)
+        assert f"main.lsyn:{site}" in observed and f"main.lsyn:{site}" in plan, (observed, plan)
+        assert ("budget caller" in plan) == bool(caller), plan
+        if caller:
+            assert f"main.lsyn:{caller}" in observed and f"main.lsyn:{caller}" in plan, (observed, plan)
+        assert (", iteration " in plan) == bool(iteration), plan
+        if iteration:
+            assert f", iteration {iteration}:" in plan, plan
+    entry_work("var a = [1, 2]\na[0] = 4\nignore a\n", 152, False, 224)
+    entry_work("var a = [1]\nignore a.remove_at(0)\n", 104)
+
     entry_work("function unused():\n    ignore [1, 2, 3, 4, 5]\n\n" + entry, 456)
     entry_work("function make():\n    ignore [1, 2]\n\nfor i in range(3):\n    make()\n    ignore [3]\n", 552)
     entry_work("ignore [1]\nfor i in range(0):\n    ignore [3, 4]\n", 72)
@@ -207,8 +238,8 @@ ignore symbol(true)
 
 choose(true)
 """
-    entry_work(branch, 184, False)
-    entry_work(branch.replace("choose(true)", "choose(false)"), 184, False)
+    entry_work(branch, 184, False, 224)
+    entry_work(branch.replace("choose(true)", "choose(false)"), 184, False, 224)
     entry_work(branch.replace("[3, 4, 5]", "[3, 4]"), 184)
     entry_work("val a = [1, 2]\nassert a == a\n", 112, False)
     entry_work("ignore [1]\n" * 25, 1800)
