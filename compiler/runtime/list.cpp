@@ -453,7 +453,7 @@ enum class AppendMode { Exclusive, CheckPins, Detach };
 // A single element and a list suffix share the same allocation, copy
 // and pin transaction. The payload is borrowed until publication.
 static syntrel_list* extend_consuming(syntrel_list_context* c,syntrel_list* a,const uint8_t* slot,
-                                       const syntrel_list* suffix,AppendMode mode,uint64_t shift=0) {
+                                       const syntrel_list* suffix,AppendMode mode,uint64_t shift=0,uint64_t hint=0) {
     if (!a || a->identity || !a->pins || (mode==AppendMode::Exclusive && a->pins!=1) ||
         (suffix?(suffix->identity || suffix->descriptor!=a->descriptor):!slot)) return fail(c,SYNTREL_INTERNAL);
     const auto count=suffix?suffix->count:1;
@@ -502,7 +502,17 @@ static syntrel_list* extend_consuming(syntrel_list_context* c,syntrel_list* a,co
             const auto available=(c->physical_limit-c->physical)/d->stride;
             const auto capacity=std::min({c->maximum,available,std::max(length,2*a->count)});
             if (capacity<length) return fail(c,SYNTREL_LIST_PHYSICAL);
-            std::vector<uint8_t> next(capacity*d->stride);
+            // Charge the actual append first. Never fail an otherwise valid
+            // operation just because a speculative reservation cannot fit.
+            std::vector<uint8_t> next;
+            if (hint>capacity && hint<=c->maximum && hint<=available &&
+                hint<=SYNTREL_LIST_RESERVE_BYTES/d->stride &&
+                hint-a->count<=(c->account.limit-c->account.live)/d->logical_slot &&
+                hint-a->count<=(c->work_limit-c->work)/d->logical_slot) {
+                try {next.resize(hint*d->stride);}
+                catch (const std::bad_alloc&) {} // Retry at the ordinary size.
+            }
+            if (next.empty()) next.resize(capacity*d->stride);
             if (offset) std::memcpy(next.data(),a->slots.data(),offset);
             std::memcpy(next.data()+offset,slot,bytes);
             c->physical+=next.size()-a->slots.size();
@@ -677,6 +687,9 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     c->work+=work;
     commit(c,post);c->status=SYNTREL_OK;
     return a;
+}
+syntrel_list* syntrel_list_append_reserved(syntrel_list_context* c,syntrel_list* a,const uint8_t* slot,uint64_t capacity) {
+    return extend_consuming(c,a,slot,nullptr,AppendMode::Exclusive,0,capacity);
 }
 syntrel_list* syntrel_list_append_owned(syntrel_list_context* c,syntrel_list* a,const uint8_t* slot) {
     return extend_consuming(c,a,slot,nullptr,AppendMode::Exclusive);

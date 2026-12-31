@@ -1,4 +1,5 @@
 #include "data_cost.hpp"
+#include "lang/list_runtime.h"
 #include "loop_visits.hpp"
 #include "list_ownership.hpp"
 #include <llvm/ADT/SmallString.h>
@@ -506,7 +507,16 @@ void range_buffers(const Function& fn,const std::vector<StraightRange>& ranges,
 }
 }
 
-RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<std::size_t> elements) {
+std::uint64_t range_reservation(const ListWorkPlan::Buffers& loop) {
+    const auto& [start,trips,materialize,appends]=loop;
+    if (materialize || trips>(UINT64_MAX-start)/appends.size()) return 0;
+    auto n=trips*appends.size();
+    // Only request space if ordinary doubling would grow more than once.
+    if (start+n>SYNTREL_LIST_RESERVE_BYTES) return 0; // Even a one-byte slot cannot fit.
+    return n>std::max<std::uint64_t>(1,start)?start+n:0;
+}
+
+RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<std::size_t> elements,bool reserve) {
     const auto& [start,trips,materialize,appends]=loop;
     const auto per_trip=appends.size();
     if (elements && start>*elements) return {};
@@ -518,6 +528,9 @@ RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<st
     }
     if (trips>(UINT64_MAX-start)/per_trip) return {};
     auto n=trips*per_trip;
+    if (reserve && range_reservation(loop))
+        return {"range appends: "+std::to_string(n)+" (if "+std::to_string(start+n)+
+                " slots fit) | new slot buffers: 1 | old slots copied "+std::to_string(start),{}};
     auto buffers=n;
     llvm::APInt copied(128,0);
     if (materialize) {

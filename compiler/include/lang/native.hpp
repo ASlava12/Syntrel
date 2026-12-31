@@ -21,6 +21,7 @@ struct NativeOptions {
     // Only the JIT process host and executable launcher supply this hook.
     // Raw process objects must link without a diagnostic runtime.
     bool failure_details{};
+    bool reserve_list_growth{}; // Lazy capacity hints for exclusive range appends.
     friend bool operator==(const NativeOptions&,const NativeOptions&)=default;
 };
 struct NativeSite {

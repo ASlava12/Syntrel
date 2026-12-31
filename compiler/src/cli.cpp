@@ -151,7 +151,7 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
     show_related(error,trace,show);
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project,std::optional<std::size_t> budget,
-                    std::optional<std::size_t> elements) {
+                    std::optional<std::size_t> elements,bool reserve) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
     struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0; std::vector<const Instruction*> lengths{};};
     std::map<Key,Site> sites;
@@ -287,7 +287,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                 }
             }
             if (auto loop=plan.buffers.find(inst.result.id);loop!=plan.buffers.end()) {
-                auto note=detail::range_buffer_cost(loop->second,elements);
+                auto note=detail::range_buffer_cost(loop->second,elements,reserve);
                 if (!note.span.file.empty()) show(note.span,note.label);
                 else if (!note.label.empty()) std::cerr<<"    "<<note.label<<"\n";
             }
@@ -2812,6 +2812,8 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="check" || command=="start" || command=="start-jit" || command=="build")
         out<<"  --optimize-list-lengths saves old lengths before eligible list updates. Resource costs can change.\n";
+    if (command=="check" || command=="start-jit" || command=="build")
+        out<<"  --reserve-list-growth requests one native buffer for eligible range appends (check with --data-cost).\n";
     if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
@@ -3044,6 +3046,7 @@ int main(int argc,char** argv) {
         const bool emit_process=command=="emit-process";
         bool elide=false;
         bool optimize_lengths=false;
+        bool reserve_growth=false;
         std::string build_target;
         std::optional<NativeOptimization> optimization;
         bool session=false;
@@ -3069,6 +3072,10 @@ int main(int argc,char** argv) {
                            option=="--optimize-list-lengths") {
                     if (optimize_lengths) throw Diagnostic("E_ARGUMENT","duplicate --optimize-list-lengths");
                     optimize_lengths=true;
+                } else if ((command=="check" || command=="start-jit" || command=="build") &&
+                           option=="--reserve-list-growth") {
+                    if (reserve_growth) throw Diagnostic("E_ARGUMENT","duplicate --reserve-list-growth");
+                    reserve_growth=true;
                 } else if ((emit_process || command=="build") && option=="--elide-proven") {
                     if (elide) throw Diagnostic("E_ARGUMENT","duplicate --elide-proven");
                     elide=true;
@@ -3111,6 +3118,9 @@ int main(int argc,char** argv) {
             throw Diagnostic("E_ARGUMENT","check --list-elements requires --data-cost");
         if (session && !build_target.empty())
             throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
+        if (command=="check" && reserve_growth && !data_cost)
+            throw Diagnostic("E_ARGUMENT","check --reserve-list-growth requires --data-cost");
+        process_options.reserve_list_growth=reserve_growth;
         process_options.target=build_target;
         process_options.process_limits=execution;
         if (data_cost && command=="build") process_options.process_limits.trace_calls=true;
@@ -3214,7 +3224,7 @@ int main(int argc,char** argv) {
         if (command=="check") {
             if (data_cost) show_data_plan(module,project,budgets.contains("list-work-bytes")?
                 std::optional{execution.list_work_bytes}:std::nullopt,
-                budgets.contains("list-elements")?std::optional{execution.list_elements}:std::nullopt);
+                budgets.contains("list-elements")?std::optional{execution.list_elements}:std::nullopt,reserve_growth);
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
             return 0;
         }

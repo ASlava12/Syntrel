@@ -664,6 +664,8 @@ class Generator {
     unsigned integer_bits_;
     bool process_;
     bool profile_costs_{};
+    bool reserve_list_growth_{};
+    std::unordered_map<Reg,std::uint64_t> reservations_;
     bool failure_details_{};
     uint32_t index_parameter_{},index_calculation_{};
     detail::IndexOrigins index_origins_;
@@ -2254,7 +2256,11 @@ class Generator {
         }
         case Op::Add:return checked_list(runtime("syntrel_list_concat",ptr(),{ptr(),ptr(),ptr()},
             {list_context_,list,args[1]}),error_site,location,result,inst.op);
-        case Op::ListAppend:return checked_list(runtime(inst.transferred.empty()?"syntrel_list_append":"syntrel_list_append_owned",ptr(),{ptr(),ptr(),ptr()},
+        case Op::ListAppend:
+            if (auto it=reservations_.find(inst.result.id);it!=reservations_.end())
+                return checked_list(runtime("syntrel_list_append_reserved",ptr(),{ptr(),ptr(),ptr(),i64()},
+                    {list_context_,list,element_slot(element,args[1]),b_.getInt64(it->second)}),error_site,location,result,inst.op);
+            return checked_list(runtime(inst.transferred.empty()?"syntrel_list_append":"syntrel_list_append_owned",ptr(),{ptr(),ptr(),ptr()},
             {list_context_,list,element_slot(element,args[1])}),error_site,location,result,inst.op);
         case Op::CheckIndex:case Op::ReplaceIndex: {
             auto* index=normalized_index(args[1],types.at(inst.operands[1]));
@@ -3839,6 +3845,15 @@ class Generator {
                 parameter_owned.append(owned);
                 if (!owned.empty()) parameter_registers.emplace(p.id,std::move(owned));
             } else handles(p.type,regs.at(p.id),parameter_owned);
+        }
+        reservations_.clear();
+        if (reserve_list_growth_ && f.blocks.size()>=3 && code_.module) {
+            auto plan=detail::list_work_plan(*code_.module,f,{});
+            for (const auto& [reg,loop]:plan.buffers) {
+                auto capacity=detail::range_reservation(loop);
+                if (capacity && capacity<=SYNTREL_LIST_RESERVE_BYTES/slot_stride(loop.appends.front()->result.type.elements.front()))
+                    reservations_.emplace(reg,capacity);
+            }
         }
         const bool explain_work=profile_costs_ || (failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX);
         const auto owners=explain_work?detail::list_owners(*code_.module,f):detail::ListOwners{};
@@ -5446,6 +5461,7 @@ public:
               const NativeOptions& options,bool process=false,std::optional<ProcessSource> source={})
         : context_(context),module_(module),b_(context),code_(code),root_(root),
           integer_bits_(std::min(options.integer_bits,4096u)),process_(process),
+          reserve_list_growth_(options.reserve_list_growth),
           failure_details_(process && options.failure_details),process_limits_(options.process_limits),artifact_source_(source),
           entry_(detail::describe_native_entry(root_,process_)),guarded_stack_(process && options.process_limits.call_depth==SIZE_MAX) {}
     // A library probe needs the process runtime slots but has no entry

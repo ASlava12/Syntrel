@@ -99,6 +99,9 @@ const uint8_t* syntrel_shared_get(const syntrel_list*);
 syntrel_list* syntrel_list_concat(syntrel_list_context*,const syntrel_list*,const syntrel_list*);
 /* Consumes one exclusive local list on success. Failure leaves it intact. */
 syntrel_list* syntrel_list_append_owned(syntrel_list_context*,syntrel_list*,const uint8_t* slot);
+// Hints are optional and bounded, even with unlimited execution budgets.
+#define SYNTREL_LIST_RESERVE_BYTES (1024u * 1024u)
+syntrel_list* syntrel_list_append_reserved(syntrel_list_context*,syntrel_list*,const uint8_t* slot,uint64_t capacity);
 syntrel_list* syntrel_list_remove_at(syntrel_list_context*,const syntrel_list*,int64_t index);
 syntrel_list* syntrel_list_insert(syntrel_list_context*,const syntrel_list*,int64_t index,const uint8_t* slot);
 /* Consumes one owned occurrence, detaching from any remaining owners. */

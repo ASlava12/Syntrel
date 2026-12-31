@@ -229,6 +229,21 @@ choose(false)
     # inside the loop invalidates the geometric model.
     double = lesson.with_name("list_range_buffers.lsyn").read_text()
     source.write_text(double)
+    reserve = "--reserve-list-growth"
+    for driver in ("check", "start-jit", "build"):
+        assert reserve in run("--help", driver)[0]
+    run("check", reserve, source, error="requires --data-cost")
+    run("start-jit", reserve, reserve, source, error="duplicate --reserve-list-growth")
+    plan = run("check", reserve, "--data-cost", source)[1]
+    assert "range appends: 10 (if 13 slots fit) | new slot buffers: 1 | old slots copied 3" in plan, plan
+    report = run("start-jit", reserve, "--data-cost", source)[1]
+    assert "list work: 461 |" in report and "new slot buffers: 1 | reserved 13 bytes | old slots copied 3 bytes" in report, report
+    assert "new slot buffers: 0 | reserved 0 bytes | old slots copied 0 bytes" in report, report
+    assert "main.lsyn:4:5" in run("start-jit", reserve, "--list-elements", "8", source, error="E_LIMIT")[1]
+    source.write_text(double.replace("range(5)", "range(0)").replace("== 13", "== 3"))
+    assert "slots fit" not in run("check", reserve, "--data-cost", source)[1]
+    assert run("start-jit", reserve, "--data-cost", source) == run("start-jit", "--data-cost", source)
+    source.write_text(double)
     plan = run("check", "--data-cost", source)[1]
     assert plan.count("range appends:") == 1, plan
     assert "range appends: 10 (assuming doubling) | new slot buffers: 3 | old slots copied 21" in plan, plan
@@ -353,6 +368,23 @@ choose(true)
         denied = run(mode, opt, "--list-work-bytes", "2591", source, error="E_LIMIT")[1]
         assert "main.lsyn:4:5" in denied and "needs 40 logical bytes, 39 remaining" in denied, denied
     output = Path(work) / "optimized"
+    # Retaining the old list prevents reservation until length extraction.
+    assert "slots fit" not in run("check", reserve, "--data-cost", source)[1]
+    assert run("start-jit", reserve, "--data-cost", source) == run("start-jit", "--data-cost", source)
+    expected = "new slot buffers: 1 | reserved 512 bytes | old slots copied 0 bytes"
+    assert expected in run("start-jit", opt, reserve, "--data-cost", source)[1]
+    for budget, limit in (("--list-work-bytes", "2591"), ("--list-live-bytes", "2591"), ("--list-elements", "63")):
+        baseline = run("start-jit", opt, budget, limit, source, error="E_LIMIT")
+        assert baseline == run("start-jit", opt, reserve, budget, limit, source, error="E_LIMIT"), baseline
+    for level in ("-O0", "-O2"):
+        run("build", level, opt, reserve, "--data-cost", source, output)
+        report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr
+        assert expected in report and "list work: 2592 |" in report, report
+    session = subprocess.run([cli, "build", "--session", opt, reserve, "--data-cost", source, output],
+                             input="\n:quit\n", text=True, capture_output=True, check=True, timeout=30)
+    assert "AOT object reused" in session.stdout, session
+    report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr
+    assert expected in report, report
     for level in ("-O0", "-O2"):
         run("build", level, opt, "--data-cost", source, output)
         report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr

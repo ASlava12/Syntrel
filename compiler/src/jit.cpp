@@ -350,6 +350,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_list_concat);
         REGISTER(syntrel_list_append);
         REGISTER(syntrel_list_append_owned);
+        REGISTER(syntrel_list_append_reserved);
         REGISTER(syntrel_list_append_cow);
         REGISTER(syntrel_list_remove_at);
         REGISTER(syntrel_list_remove_at_cow);

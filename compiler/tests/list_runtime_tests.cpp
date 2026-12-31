@@ -50,6 +50,33 @@ void array_slices() {
           "array reverse stride under exact result budget");
     check(syntrel_list_live(c.get())==104 && syntrel_list_work(c.get())==104,"charge only selected elements");
 }
+void reserved_append() {
+    const syntrel_list_descriptor d{4,36,0,nullptr,[](const uint8_t*)->uint64_t{return 4;}};
+    auto append=[&](uint64_t max,uint64_t live,uint64_t work,uint64_t hint,uint64_t expected) {
+        auto c=context(max,live,work);
+        auto* a=syntrel_list_create(c.get(),&d,nullptr,0,1);
+        uint32_t first=42;
+        check(a && syntrel_list_append_reserved(c.get(),a,bytes(first),hint)==a,"reserved append succeeds");
+        check(syntrel_list_physical(c.get())==expected*4 && syntrel_list_slot_bytes(a,1)==4,"only capacity is reserved");
+        check(syntrel_list_live(c.get())==68 && syntrel_list_work(c.get())==68 &&
+              load<uint32_t>(a,0)==42 && syntrel_list_encoded_size(a)==12,"reservation leaves logical accounting intact");
+        release(c.get(),ref(a));
+        check(!syntrel_list_physical(c.get()),"release reserved slots");
+    };
+    append(8,1024,1024,8,8);
+    append(7,1024,1024,8,1);
+    append(8,68,1024,8,1);
+    append(8,1024,68,8,1);
+    append(8,1024,1024,UINT64_MAX,1);
+    append(300000,20000000,20000000,300000,1);
+    auto c=context(8,1024,32);
+    auto* a=syntrel_list_create(c.get(),&d,nullptr,0,1);
+    uint32_t value=7;
+    check(!syntrel_list_append_reserved(c.get(),a,bytes(value),8) &&
+          syntrel_list_status(c.get())==SYNTREL_LIST_WORK && !syntrel_list_physical(c.get()) &&
+          !syntrel_list_length(a),"reject first append before reserving");
+    release(c.get(),ref(a));
+}
 void owned_append() {
     const syntrel_list_descriptor d{4,36,0,nullptr,[](const uint8_t*)->uint64_t{return 4;}};
     auto c=context(8,1024,32+5*36);
@@ -837,6 +864,6 @@ void shared_slots() {
 
 }
 int main() {
-    try {cow_remove();cow_insert();cow_updates();cow_append();owned_append();array_repeat();array_slices();fixed();limits();mixed();direct_transfers();atomic_cross_kind();builders();prescan();shared_slots();deep_release();std::cout<<"List runtime: "<<checks<<" checks, 0 failures\n";}
+    try {cow_remove();cow_insert();cow_updates();cow_append();reserved_append();owned_append();array_repeat();array_slices();fixed();limits();mixed();direct_transfers();atomic_cross_kind();builders();prescan();shared_slots();deep_release();std::cout<<"List runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }
