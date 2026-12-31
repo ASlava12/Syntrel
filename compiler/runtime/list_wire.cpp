@@ -153,8 +153,8 @@ extern "C" int32_t syntrel_list_prescan(syntrel_list_context* c,const syntrel_wi
     Scan scan{bytes,size,*offset};
     int32_t code;
     try { code=scan.value(type); }
-    catch (const std::bad_alloc&) { return c->status=SYNTREL_LIST_MEMORY; }
-    catch (const std::length_error&) { return c->status=SYNTREL_LIST_MEMORY; }
+    catch (const std::bad_alloc&) { c->rejected_live=0;return c->status=SYNTREL_LIST_MEMORY; }
+    catch (const std::length_error&) { c->rejected_live=0;return c->status=SYNTREL_LIST_MEMORY; }
     if (code!=SYNTREL_OK) return c->status=code;
     code=syntrel_list_preflight_value(c,&scan.summary);
     if (code==SYNTREL_OK) *offset=scan.offset;

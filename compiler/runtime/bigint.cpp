@@ -1,5 +1,6 @@
 #include "task_memory.hpp"
 #include "lang/bigint_runtime.h"
+#include "lang/data_profile.hpp"
 #include "lang/decimal.hpp"
 #include "lang/execution_limits.hpp"
 
@@ -365,6 +366,7 @@ struct syntrel_big_context {
     syntrel_payload_account account;
     syntrel_payload_domain domain{};
     int32_t status{SYNTREL_OK};
+    uint64_t rejected{},charged{};
     syntrel_big* head{};
     // Detached from the live list, so task publication never adopts this storage.
     static constexpr std::size_t spare_words=8;
@@ -380,7 +382,17 @@ struct syntrel_big_context {
     }
 };
 namespace {
-syntrel_big* fail(syntrel_big_context* ctx,int32_t status) { ctx->status=status; return nullptr; }
+syntrel_big* fail(syntrel_big_context* ctx,int32_t status) {
+    ctx->rejected=0;
+    ctx->status=status;
+    return nullptr;
+}
+syntrel_big* deny_live(syntrel_big_context* ctx,uint64_t requested,uint64_t charged) {
+    ctx->rejected=requested;
+    ctx->charged=charged;
+    ctx->status=SYNTREL_BIGINT_MEMORY;
+    return nullptr;
+}
 void unlink(syntrel_big_context* ctx,syntrel_big* value) {
     if (value->prev) value->prev->next=value->next;
     else ctx->head=value->next;
@@ -399,7 +411,7 @@ syntrel_big* make(syntrel_big_context* ctx,Number result) {
     auto width=signed_bits(result);
     if (width>ctx->bits) return fail(ctx,SYNTREL_BIGINT_BITS);
     auto bytes=payload(width);
-    if (bytes>ctx->account.limit-ctx->account.live) return fail(ctx,SYNTREL_BIGINT_MEMORY);
+    if (bytes>ctx->account.limit-ctx->account.live) return deny_live(ctx,bytes,ctx->account.live);
     // A cancellation/bitwise operation must not retain the capacity of a
     // much wider intermediate under a tiny logical charge.
     if (result.mag.capacity()>2*result.mag.size()) {
@@ -517,6 +529,13 @@ void syntrel_big_context_destroy(syntrel_big_context* ctx) {
 }
 const syntrel_payload_domain* syntrel_big_domain(syntrel_big_context* ctx) {return &ctx->domain;}
 int32_t syntrel_big_status(const syntrel_big_context* ctx) { return ctx->status; }
+uint32_t syntrel_big_live_error(const syntrel_big_context* ctx,uint64_t* requested,uint64_t* charged,uint64_t* limit) {
+    if (ctx->status!=SYNTREL_BIGINT_MEMORY || !ctx->rejected) return 0;
+    *requested=ctx->rejected;
+    *charged=ctx->charged;
+    *limit=ctx->account.limit;
+    return static_cast<uint32_t>(lang::detail::LiveCharge::BigInt);
+}
 uint64_t syntrel_big_live(const syntrel_big_context* ctx) { return ctx->account.live; }
 uint64_t syntrel_big_peak(const syntrel_big_context* ctx) { return ctx->account.peak; }
 uint64_t syntrel_big_payload(const syntrel_big* value) { return value?payload(value->bits):0; }
@@ -621,8 +640,8 @@ syntrel_big* syntrel_big_shift(syntrel_big_context* ctx,int32_t left,const syntr
         if (a->number.mag.empty()) return make(ctx,{});
         if (a->bits>ctx->bits || count>ctx->bits-a->bits) return fail(ctx,SYNTREL_BIGINT_BITS);
         // The signed width grows by exactly count bits for nonzero input.
-        if (payload(a->bits+static_cast<uint32_t>(count))>ctx->account.limit-ctx->account.live)
-            return fail(ctx,SYNTREL_BIGINT_MEMORY);
+        auto bytes=payload(a->bits+static_cast<uint32_t>(count));
+        if (bytes>ctx->account.limit-ctx->account.live) return deny_live(ctx,bytes,ctx->account.live);
         return make(ctx,Number{a->number.neg,left_mag(a->number.mag,static_cast<uint32_t>(count))});
     });
 }
@@ -704,7 +723,7 @@ int32_t syntrel_big_transfer(syntrel_big_context* ctx,syntrel_big* const* acquir
     for (uint64_t i=0;i<n;++i) {
         if (!acquire[i]) continue;
         auto bytes=payload(acquire[i]->bits);
-        if (bytes>ctx->account.limit-post) { ctx->status=SYNTREL_BIGINT_MEMORY; return ctx->status; }
+        if (bytes>ctx->account.limit-post) { deny_live(ctx,bytes,post); return ctx->status; }
         post+=bytes;
     }
     for (uint64_t i=0;i<n;++i) if (acquire[i]) ++acquire[i]->refs;

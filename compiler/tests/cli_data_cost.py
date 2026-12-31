@@ -1337,6 +1337,55 @@ assert fork() == 10
     denied_live('val a = "я"\nval v = [a,a]\nassert v[0] == a\n', 5, 4, 2, "List elements count", 2)
     denied_live('val a = ""\nval x = a + a\nassert x == a\n', 1, 1, 1, concat, 2)
 
+    live = lesson.with_name("live_data.lsyn")
+    def check_live(program, flag, cap, needed, charged, at, effective=None, previous=False):
+        options = [flag, str(cap), program]
+        messages = [run(mode, *options, error="E_LIMIT")[1] for mode in ("start", "start-jit")]
+        app = Path(work) / "denied-live-data"
+        run("build", *options, app)
+        result = subprocess.run([app], text=True, capture_output=True, timeout=15)
+        assert result.returncode and "E_LIMIT" in result.stderr, result
+        limit = effective if effective is not None else cap
+        for message in [*messages, result.stderr]:
+            assert (f"needs {needed} logical bytes, {charged} charged, {limit-charged} remaining, "
+                    f"effective {flag} limit {limit}") in message, message
+            if at:
+                assert f"{program.name}:{at}" in message, message
+            assert ("previous value used here" in message) == previous, message
+            if previous:
+                assert "live_data.lsyn:4:16" in message, message
+        return messages
+
+    integers = "--bigint-live-bytes"
+    lists = "--list-live-bytes"
+    check_live(live, lists, 159, 96, 64, "3:1", previous=True)
+    for message in check_live(live, integers, 31, 16, 16, "3:1", previous=True):
+        assert "List elements count toward the Int budget" in message, message
+    check_live(live, integers, 39, 8, 32, "4:16")
+    for mode in ("start", "start-jit"):
+        assert "peak live: List 160, Text/Bytes 0, Int 40" in run(
+            mode, "--data-cost", lists, "160", integers, "40", live)[1]
+        run(mode, integers, "0", live, error="E_ARGUMENT")
+    source.write_text("val a = 1\nval b = a << 70\nassert b > a\n")
+    check_live(source, integers, 31, 16, 16, "2:11")
+    check_live(source, integers, 7, 8, 0, "1:9")
+    source.write_text("""function double(n: Int) -> Int:
+    return n + n
+
+function fork() -> Int:
+    effects [suspend]
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => double(2))
+        val last = group.spawn(() => double(3))
+        (group.join(first), group.join(last))
+    return a + b
+
+assert fork() == 10
+""")
+    # Failure while copying a parameter precedes entry into the worker body.
+    check_live(source, integers, 24, 8, 0, None, effective=4)
+    check_live(source, integers, 40, 8, 8, "2:14", effective=12)
+
     huge = 2**64 - 2
     source.write_text(loop.read_text().replace("range(64)", f"range({huge})"))
     assert f"range payload copied: {huge*(huge+1)} bytes" in run("check", "--data-cost", source)[1]

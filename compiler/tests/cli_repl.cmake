@@ -964,6 +964,7 @@ x
 repl([=[:complete :limits list-
 var x: List[Int] = [1, 2]
 :limits list-elements 1
+:limits bigint-live-bytes 15
 :limits list-elements 3
 x.append(3)
 x.append(3)
@@ -976,7 +977,7 @@ val other = "abc"
 text
 :reset
 :limits
-]=] 1 "list-elements\nlist-live-bytes\nlist-work-bytes\n[1, 2, 3]\n\"hello\"\nlist-elements 3\nlist-live-bytes off\nlist-work-bytes off\nblob-bytes off\nblob-live-bytes 32\n"
+]=] 1 "list-elements\nlist-live-bytes\nlist-work-bytes\n[1, 2, 3]\n\"hello\"\nlist-elements 3\nlist-live-bytes off\nlist-work-bytes off\nblob-bytes off\nblob-live-bytes 32\nbigint-live-bytes off\n"
     "E_LIMIT.*existing REPL values" "E_LIMIT.*List exceeds element budget" "E_LIMIT.*REPL retained value budget")
 
 # A large execution budget must not force a worst-case host result allocation.

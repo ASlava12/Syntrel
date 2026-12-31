@@ -222,6 +222,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_big_context_bits);
         REGISTER(syntrel_big_context_destroy);
         REGISTER(syntrel_big_status);
+        REGISTER(syntrel_big_live_error);
         REGISTER(syntrel_big_live);
         REGISTER(syntrel_big_peak);
         REGISTER(syntrel_big_payload);
@@ -328,6 +329,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_list_context_create);
         REGISTER(syntrel_list_context_destroy);
         REGISTER(syntrel_list_status);
+        REGISTER(syntrel_list_live_error);
         REGISTER(syntrel_list_live);
         REGISTER(syntrel_list_peak);
         REGISTER(syntrel_list_work);

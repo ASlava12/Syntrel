@@ -1,4 +1,5 @@
 #include "lang/numeric.hpp"
+#include "lang/call_trace.hpp"
 #include "lang/decimal.hpp"
 #include "lang/float_runtime.h"
 #include "lang/float_spelling.hpp"
@@ -365,7 +366,7 @@ Value shift(Op op,Type t,const llvm::APInt& a,const Value& count,const Span& spa
         (t.is_signed()?r.ashr(static_cast<unsigned>(n)):r.lshr(static_cast<unsigned>(n)))!=a;
     return finish(t,std::move(r),overflow,t.is_signed()&&a.isNegative(),span);
 }
-Value arbitrary_shift(Op op,const llvm::APInt& x,const Value& count,unsigned limit,const Span& span,std::size_t available) {
+Value arbitrary_shift(Op op,const llvm::APInt& x,const Value& count,unsigned limit,const Span& span,std::size_t available,std::size_t charged) {
     if (count.type.is_signed() && count.bits.isNegative())
         throw Diagnostic("E_SHIFT","negative shift count",span);
     if (x.isZero()) return bounded_bigint(llvm::APInt(1,0),limit,span);
@@ -379,17 +380,20 @@ Value arbitrary_shift(Op op,const llvm::APInt& x,const Value& count,unsigned lim
     auto n=count.bits.getLimitedValue(static_cast<std::uint64_t>(limit)+1);
     if (n>limit-bits) bigint_limit(span);
     // Minimal signed width grows exactly by n for a nonzero shift.
-    if (((bits+n+63)/64)*8>available)
-        throw Diagnostic("E_LIMIT","arbitrary Int live payload budget exhausted",span);
+    auto requested=((bits+n+63)/64)*8;
+    if (requested>available)
+        throw Diagnostic("E_LIMIT","arbitrary Int live payload budget exhausted",span,
+            {{detail::live_detail(requested,charged,charged+available,detail::LiveCharge::BigInt),
+              span,RelatedSpan::Kind::RuntimeDetail}});
     return bounded_bigint(x.sextOrTrunc(bits+static_cast<unsigned>(n)).shl(static_cast<unsigned>(n)),limit,span);
 }
-Value arbitrary(Op op,std::span<const Value* const> args,unsigned limit,const Span& span,std::size_t available) {
+Value arbitrary(Op op,std::span<const Value* const> args,unsigned limit,const Span& span,std::size_t available,std::size_t charged) {
     const auto& x=args[0]->bits;
     auto bits=x.getBitWidth();
     if (op==Op::Neg) return bounded_bigint(-x.sext(bits+1),limit,span);
     if (op==Op::BitNot) return bounded_bigint(~x,limit,span);
     const auto& y=args[1]->bits;
-    if (op==Op::Shl || op==Op::Shr) return arbitrary_shift(op,x,*args[1],limit,span,available);
+    if (op==Op::Shl || op==Op::Shr) return arbitrary_shift(op,x,*args[1],limit,span,available,charged);
     auto widest=std::max(bits,y.getBitWidth());
     if (op==Op::Mul) {
         if (x.isZero() || y.isZero()) return bounded_bigint(llvm::APInt(1,0),limit,span);
@@ -439,7 +443,7 @@ Value arbitrary(Op op,std::span<const Value* const> args,unsigned limit,const Sp
 }
 
 }
-Value evaluate(Op op,Type result,std::span<const Value* const> args,const Span& span,unsigned limit,std::size_t available) {
+Value evaluate(Op op,Type result,std::span<const Value* const> args,const Span& span,unsigned limit,std::size_t available,std::size_t charged) {
     const auto& a=*args[0];
     if (op==Op::ConvertExact) {
         if (result.is_big_integer()) {
@@ -493,7 +497,7 @@ Value evaluate(Op op,Type result,std::span<const Value* const> args,const Span& 
         return result.is_big_integer()?Value::big_integer(std::move(candidate)):
             Value::integer(result,candidate.trunc(result.bits));
     }
-    if (a.type.is_big_integer()) return arbitrary(op,args,limit,span,available);
+    if (a.type.is_big_integer()) return arbitrary(op,args,limit,span,available,charged);
     const auto& x=a.bits;
     switch (op) {
     case Op::Not: return Value::boolean(x.isZero());

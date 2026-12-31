@@ -25,16 +25,20 @@ inline std::string blob_detail(std::uint64_t needed,std::uint64_t limit,bool min
            " bytes, --blob-bytes limit "+std::to_string(limit)+")";
 }
 
-inline std::string blob_live_detail(std::uint64_t requested,std::uint64_t charged,
-                                    std::uint64_t limit,BlobCharge reason) {
+inline std::string live_detail(std::uint64_t requested,std::uint64_t charged,
+                                    std::uint64_t limit,LiveCharge reason) {
+    const char* option=reason==LiveCharge::ListStorage?"--list-live-bytes":
+        reason==LiveCharge::BigInt || reason==LiveCharge::ListBigInt?"--bigint-live-bytes":"--blob-live-bytes";
     auto text=" (needs "+std::to_string(requested)+(requested==1?" logical byte, ":" logical bytes, ")+
         std::to_string(charged)+" charged, "+std::to_string(limit-charged)+
-        " remaining, effective --blob-live-bytes limit "+std::to_string(limit)+")";
+        " remaining, effective "+option+" limit "+std::to_string(limit)+")";
     switch (reason) {
-    case BlobCharge::Concat:return text+". Both operands stay live while building the result.";
-    case BlobCharge::Join:return text+". The parts stay live while building the joined result.";
-    case BlobCharge::Retain:return text+". Another reference also counts toward the budget.";
-    case BlobCharge::List:return text+". List elements count toward the Text/Bytes budget.";
+    case LiveCharge::ListBigInt:return text+". List elements count toward the Int budget.";
+    case LiveCharge::BigInt:return text+". Int payloads are charged in 8-byte units.";
+    case LiveCharge::Concat:return text+". Both operands stay live while building the result.";
+    case LiveCharge::Join:return text+". The parts stay live while building the joined result.";
+    case LiveCharge::Retain:return text+". Another reference also counts toward the budget.";
+    case LiveCharge::List:return text+". List elements count toward the Text/Bytes budget.";
     default:return text;
     }
 }
@@ -49,7 +53,7 @@ struct ProcessFailure {
     ProcessFailure* previous;
     const std::uint32_t* slot;
     std::uint64_t low{},high{},length{};
-    enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16, ListWork=32, Computed=64, BlobBytes=128, ModeShift=8 };
+    enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16, ListWork=32, Computed=64, Payload=128, ModeShift=8 };
     std::uint32_t flags{},caller{};
     bool present{};
     explicit ProcessFailure(const std::uint32_t* site):previous(std::exchange(current,this)),slot(site) {}
@@ -85,6 +89,9 @@ struct ProcessFailure {
         std::reverse(digits.begin(),digits.end());
         return digits;
     }
+    static bool live_denial() noexcept {
+        return current && current->present && (current->flags&Payload) && (current->flags>>ModeShift);
+    }
     static CostKind work_mode() noexcept {
         return current && current->present && (current->flags&ListWork)?
                static_cast<CostKind>(current->flags>>ModeShift):CostKind::None;
@@ -101,10 +108,10 @@ struct ProcessFailure {
     static std::string describe() {
         if (!current || !current->present) return {};
         // The flags select the interpretation of the three payload words.
-        if (current->flags&BlobBytes) {
-            auto charge=static_cast<BlobCharge>(current->flags>>ModeShift);
-            if (charge!=BlobCharge::None)
-                return blob_live_detail(current->low,current->high,current->length,charge);
+        if (current->flags&Payload) {
+            auto charge=static_cast<LiveCharge>(current->flags>>ModeShift);
+            if (charge!=LiveCharge::None)
+                return live_detail(current->low,current->high,current->length,charge);
             return blob_detail(current->low,current->length,current->high!=0);
         }
         if (current->flags&ListWork)

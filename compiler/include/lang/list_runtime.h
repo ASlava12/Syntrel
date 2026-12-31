@@ -45,6 +45,8 @@ syntrel_list_context* syntrel_list_context_create(uint64_t element_limit,uint64_
     uint64_t work_limit,const syntrel_payload_domain* bigint,const syntrel_payload_domain* blob);
 void syntrel_list_context_destroy(syntrel_list_context*);
 int32_t syntrel_list_status(const syntrel_list_context*);
+// Zero for allocation failures and saturated charges.
+uint32_t syntrel_list_live_error(const syntrel_list_context*,uint64_t* requested,uint64_t* charged,uint64_t* limit);
 uint64_t syntrel_list_live(const syntrel_list_context*);
 uint64_t syntrel_list_peak(const syntrel_list_context*);
 uint64_t syntrel_list_work(const syntrel_list_context*);

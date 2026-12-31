@@ -710,7 +710,8 @@ constexpr MemoryOption memory_options[]={
     {"list-live-bytes",&ExecutionLimits::list_live_bytes,SIZE_MAX},
     {"list-work-bytes",&ExecutionLimits::list_work_bytes,SIZE_MAX},
     {"blob-bytes",&ExecutionLimits::blob_bytes,maximum_blob_bytes},
-    {"blob-live-bytes",&ExecutionLimits::blob_live_bytes,SIZE_MAX}
+    {"blob-live-bytes",&ExecutionLimits::blob_live_bytes,SIZE_MAX},
+    {"bigint-live-bytes",&ExecutionLimits::bigint_live_bytes,SIZE_MAX}
 };
 const MemoryOption* memory_option(std::string_view name) {
     for (const auto& option:memory_options) if (name==option.name) return &option;
@@ -924,7 +925,7 @@ public:
         set_memory_limit(next,assignment);
         ValueResources retained{};
         for (const auto& binding:bindings_) retained+=binding.value.resources();
-        if (retained.list>next.list_live_bytes || retained.max_list>next.list_elements ||
+        if (retained.bigint>next.bigint_live_bytes || retained.list>next.list_live_bytes || retained.max_list>next.list_elements ||
             retained.blob>next.blob_live_bytes || retained.max_blob>next.blob_bytes)
             throw Diagnostic("E_LIMIT","existing REPL values exceed requested budget");
         execution_=next;
@@ -2791,7 +2792,7 @@ void help(std::ostream& out,bool full=false) {
     out<<entry_help<<start_help<<test_help
        <<"\nApplication limits are optional. Place options before the source path.\n"
              <<"  Execution budgets for repl, test, run, jit, start, start-jit, build and build-bundle (before path):\n"
-             <<"    --list-elements N --list-live-bytes N --list-work-bytes N --blob-bytes N --blob-live-bytes N\n"
+             <<"    --list-elements N --list-live-bytes N --list-work-bytes N --blob-bytes N --blob-live-bytes N --bigint-live-bytes N\n"
              <<"  I/O for start, start-jit, build and build-bundle: --file-io-bytes N --output-bytes N --output-timeout-ms N\n"
              <<"  Optional application limits: --wall-ms N --process-attempts N\n"
              <<"  syntrel init [directory]\n"

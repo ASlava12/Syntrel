@@ -249,7 +249,8 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
     auto text=native_status_text(status,detail && detail->arithmetic?detail->arithmetic->str():std::string{},
         detail?std::string_view(detail->diagnostic):std::string_view{});
     if (status==SYNTREL_INDEX || status==SYNTREL_LIST_WORK ||
-        status==SYNTREL_BLOB_BYTES || status==SYNTREL_BLOB_MEMORY)
+        status==SYNTREL_BLOB_BYTES || status==SYNTREL_BLOB_MEMORY ||
+        status==SYNTREL_LIST_MEMORY || status==SYNTREL_BIGINT_MEMORY)
         text.message+=lang::detail::ProcessFailure::describe();
     if (text.location==NativeLocation::Entry || (text.location==NativeLocation::SiteOrEntry && !detail)) span=entry.span;
     if (text.location==NativeLocation::None) span={};
@@ -262,6 +263,10 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
             if (site.diagnostic==index_calculation_tag)
                 related.insert(related.end(),site.list_notes.begin(),site.list_notes.end());
         }
+    }
+    if (detail && detail->diagnostic.empty() && detail::ProcessFailure::live_denial()) {
+        auto notes=detail->list_hints(false);
+        related.assign(notes.begin(),notes.end());
     }
     if (status==SYNTREL_LIST_WORK && detail) {
         auto mode=detail::ProcessFailure::work_mode();

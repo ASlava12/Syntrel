@@ -39,5 +39,6 @@ std::string format_float(const Value&,const Span& span={});
 // Scalar numeric evaluation for verified operands. These operations are
 // independent of LLVM IR lowering, which has a separate implementation.
 Value evaluate(Op op,Type result,std::span<const Value* const> args,const Span& span,
-               unsigned bigint_bits=default_bigint_bits,std::size_t bigint_available=SIZE_MAX);
+               unsigned bigint_bits=default_bigint_bits,std::size_t bigint_available=SIZE_MAX,
+               std::size_t bigint_charged=0);
 } // namespace lang::numeric

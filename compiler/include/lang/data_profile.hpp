@@ -8,7 +8,7 @@ inline constexpr std::size_t cost_call_depth=6;
 // Shared between instrumented LLVM code, the JIT recorder and the standalone
 // launcher. None and Update are internal to instruction selection.
 enum class CostKind : std::uint32_t { None, Text, Bytes, Materialize, Reuse, Update, Shift, Detach, Compare, Workers, DetachShared, DetachNonlocal };
-enum class BlobCharge : std::uint32_t { None, Value, Concat, Join, Retain, List };
+enum class LiveCharge : std::uint32_t { None, Value, Concat, Join, Retain, List, ListStorage, BigInt, ListBigInt };
 enum class WorkOperation : std::uint32_t { Literal, Concat, Append, Insert, Remove, Replace, Slice, Compare, Pipeline, Array };
 constexpr const char* work_name(WorkOperation op) {
     switch (op) {

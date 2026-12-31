@@ -487,6 +487,14 @@ void direct_transfers() {
                 syntrel_blob_peak(blob.get()),syntrel_list_work(c),syntrel_list_physical(c)};
             check(status==(!(mask)?SYNTREL_OK:mask&1?SYNTREL_BIGINT_MEMORY:mask&2?SYNTREL_BLOB_MEMORY:SYNTREL_LIST_MEMORY),
                   "preflight all domains before committing either reference");
+            uint64_t requested=0,charged=0,cap=0;
+            auto denied=syntrel_list_live_error(c,&requested,&charged,&cap);
+            check(bool(denied)==bool(mask),"denial only on failed batches");
+            if (mask) {
+                check(charged==(mask&1?8u:mask&2?1u:128u),"preflight charged domain");
+                check(requested==(mask&1?(mixed?24u:16u):mask&2?(mixed?4u:2u):256u) &&
+                      requested+charged==cap+1,"selected domain exceeds cap by one");
+            }
             if (!status) check(!(mixed?syntrel_list_release_mixed(c,slot.n,slot.b,slot.b,a,a):
                                         syntrel_list_release_pair(c,a,a)),"release repeated references");
             check(!syntrel_list_retain_mixed(c,nullptr,nullptr,nullptr,nullptr,nullptr) &&

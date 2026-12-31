@@ -40,8 +40,12 @@ void ownership() {
     syntrel_big* too_many[]={a,a};
     check(syntrel_big_transfer(ctx.get(),too_many,2,nullptr,0)==SYNTREL_BIGINT_MEMORY,"transfer over budget rejected");
     check(syntrel_big_live(ctx.get())==16,"failed transfer atomic");
+    uint64_t requested=0,charged=0,limit=0;
+    check(syntrel_big_live_error(ctx.get(),&requested,&charged,&limit) &&
+          requested==8 && charged==24 && limit==24,"denied second alias after simulated first retain");
     auto* sum=syntrel_big_binary(ctx.get(),SYNTREL_BIG_ADD,a,a);
     check(sum && syntrel_big_peak(ctx.get())==24,"third slot");
+    check(!syntrel_big_live_error(ctx.get(),&requested,&charged,&limit),"no stale denial on success");
     check(encode(sum)==std::vector<uint8_t>({4,0,0,0,4}),"sum");
     syntrel_big* outgoing[]={a,a,sum};
     check(syntrel_big_transfer(ctx.get(),nullptr,0,outgoing,3)==SYNTREL_OK,"all slots released");

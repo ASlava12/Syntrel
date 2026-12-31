@@ -135,13 +135,17 @@ int32_t preflight(syntrel_list_context* c,Charge acquire,Charge release,Charge& 
     if (release.bigint>post.bigint || release.blob>post.blob || release.list>post.list) return SYNTREL_INTERNAL;
     post.bigint-=release.bigint;post.blob-=release.blob;post.list-=release.list;
     const Charge limit{c->big.account?c->big.account->limit:0,c->blob.account?c->blob.account->limit:0,c->account.limit};
-    if (acquire.bigint==maximum || acquire.bigint>limit.bigint-post.bigint) return SYNTREL_BIGINT_MEMORY;
-    if (acquire.blob==maximum || acquire.blob>limit.blob-post.blob) {
-        c->rejected_blob=acquire.blob;
-        c->charged_blob=post.blob;
-        return SYNTREL_BLOB_MEMORY;
-    }
-    if (acquire.list==maximum || acquire.list>limit.list-post.list) return SYNTREL_LIST_MEMORY;
+    auto denied=[&](uint64_t amount,uint64_t charged,int32_t code) {
+        c->rejected_live=amount;
+        c->charged_live=charged;
+        return code;
+    };
+    if (acquire.bigint==maximum || acquire.bigint>limit.bigint-post.bigint)
+        return denied(acquire.bigint,post.bigint,SYNTREL_BIGINT_MEMORY);
+    if (acquire.blob==maximum || acquire.blob>limit.blob-post.blob)
+        return denied(acquire.blob,post.blob,SYNTREL_BLOB_MEMORY);
+    if (acquire.list==maximum || acquire.list>limit.list-post.list)
+        return denied(acquire.list,post.list,SYNTREL_LIST_MEMORY);
     post.bigint+=acquire.bigint;post.blob+=acquire.blob;post.list+=acquire.list;
     return SYNTREL_OK;
 }
@@ -278,8 +282,8 @@ syntrel_list* build(syntrel_list_context* c,const syntrel_list_descriptor* d,uin
         if (consumed) unpin(c,Ref{consumed,SYNTREL_PAYLOAD_LIST});
         c->physical+=physical;publish(c,value.get(),post,work);
         return value.release();
-    } catch (const std::bad_alloc&) {return fail(c,SYNTREL_LIST_MEMORY);}
-      catch (const std::length_error&) {return fail(c,SYNTREL_LIST_MEMORY);}
+    } catch (const std::bad_alloc&) {c->rejected_live=0;return fail(c,SYNTREL_LIST_MEMORY);}
+      catch (const std::length_error&) {c->rejected_live=0;return fail(c,SYNTREL_LIST_MEMORY);}
 }
 template<class Slot>
 syntrel_list* slice(syntrel_list_context* c,const syntrel_list_descriptor* d,uint64_t count,
@@ -327,12 +331,26 @@ int32_t syntrel_list_status(const syntrel_list_context* c) {return c->status;}
 uint64_t syntrel_list_live(const syntrel_list_context* c) {return c->account.live;}
 uint64_t syntrel_list_peak(const syntrel_list_context* c) {return c->account.peak;}
 uint64_t syntrel_list_work(const syntrel_list_context* c) {return c->work;}
+uint32_t syntrel_list_live_error(const syntrel_list_context* c,uint64_t* requested,uint64_t* charged,uint64_t* limit) {
+    using lang::detail::LiveCharge;
+    if (!c->rejected_live || c->rejected_live==maximum) return 0;
+    LiveCharge kind;
+    if (c->status==SYNTREL_BIGINT_MEMORY && c->big.account) {
+        *limit=c->big.account->limit;
+        kind=LiveCharge::ListBigInt;
+    } else if (c->status==SYNTREL_BLOB_MEMORY && c->blob.account) {
+        *limit=c->blob.account->limit;
+        kind=LiveCharge::List;
+    } else if (c->status==SYNTREL_LIST_MEMORY) {
+        *limit=c->account.limit;
+        kind=LiveCharge::ListStorage;
+    } else return 0;
+    *requested=c->rejected_live;
+    *charged=c->charged_live;
+    return static_cast<uint32_t>(kind);
+}
 uint32_t syntrel_list_blob_live_error(const syntrel_list_context* c,uint64_t* requested,uint64_t* charged,uint64_t* limit) {
-    if (c->status!=SYNTREL_BLOB_MEMORY || !c->blob.account || !c->rejected_blob || c->rejected_blob==maximum) return 0;
-    *requested=c->rejected_blob;
-    *charged=c->charged_blob;
-    *limit=c->blob.account->limit;
-    return static_cast<uint32_t>(lang::detail::BlobCharge::List);
+    return c->status==SYNTREL_BLOB_MEMORY?syntrel_list_live_error(c,requested,charged,limit):0;
 }
 uint32_t syntrel_list_work_error(const syntrel_list_context* c,uint64_t* needed,uint64_t* remaining) {
     *needed=c->rejected_work;
@@ -398,8 +416,8 @@ syntrel_list_builder* syntrel_list_begin(syntrel_list_context* c,const syntrel_l
         builder->next=c->builders;if(c->builders)c->builders->previous=builder.get();
         c->builders=builder.get();c->physical+=physical;c->status=SYNTREL_OK;
         return builder.release();
-    } catch (const std::bad_alloc&) {c->status=SYNTREL_LIST_MEMORY;return nullptr;}
-      catch (const std::length_error&) {c->status=SYNTREL_LIST_MEMORY;return nullptr;}
+    } catch (const std::bad_alloc&) {c->rejected_live=0;c->status=SYNTREL_LIST_MEMORY;return nullptr;}
+      catch (const std::length_error&) {c->rejected_live=0;c->status=SYNTREL_LIST_MEMORY;return nullptr;}
 }
 int32_t syntrel_list_put(syntrel_list_context* c,syntrel_list_builder* b,const uint8_t* slot) {
     auto* value=b->value.get();
@@ -427,12 +445,11 @@ syntrel_list* syntrel_list_finish(syntrel_list_context* c,syntrel_list_builder* 
     } else {
         // Move the already-owned child register occurrences into the
         // physical object's child pins, without touching either count.
-        if (total.bigint==maximum) return fail(c,SYNTREL_BIGINT_MEMORY);
-        if (total.blob==maximum) {
-            c->rejected_blob=maximum;
-            return fail(c,SYNTREL_BLOB_MEMORY);
+        if (total.bigint==maximum || total.blob==maximum || total.list==maximum) {
+            c->rejected_live=maximum;
+            return fail(c,total.bigint==maximum?SYNTREL_BIGINT_MEMORY:
+                          total.blob==maximum?SYNTREL_BLOB_MEMORY:SYNTREL_LIST_MEMORY);
         }
-        if (total.list==maximum) return fail(c,SYNTREL_LIST_MEMORY);
         auto old=live(c);
         if (b->children.bigint>old.bigint || b->children.blob>old.blob || b->children.list>old.list)
             return fail(c,SYNTREL_INTERNAL);
@@ -547,8 +564,8 @@ static syntrel_list* extend_consuming(syntrel_list_context* c,syntrel_list* a,co
         c->work+=work;
         commit(c,post);c->status=SYNTREL_OK;
         return a;
-    } catch (const std::bad_alloc&) {return fail(c,SYNTREL_LIST_MEMORY);}
-      catch (const std::length_error&) {return fail(c,SYNTREL_LIST_MEMORY);}
+    } catch (const std::bad_alloc&) {c->rejected_live=0;return fail(c,SYNTREL_LIST_MEMORY);}
+      catch (const std::length_error&) {c->rejected_live=0;return fail(c,SYNTREL_LIST_MEMORY);}
 }
 static syntrel_list* detached(syntrel_list_context* c,bool nonlocal,syntrel_list* out) {
     // Successful builders may already have consumed the original handle.
@@ -686,8 +703,8 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
             });
             c->physical+=(a->summary.nodes.size()-previous)*sizeof(SlotSummary);
             a->wire_bytes=sat_add(8,sum.wire);
-        } catch (const std::bad_alloc&) {return fail(c,SYNTREL_LIST_MEMORY);}
-          catch (const std::length_error&) {return fail(c,SYNTREL_LIST_MEMORY);}
+        } catch (const std::bad_alloc&) {c->rejected_live=0;return fail(c,SYNTREL_LIST_MEMORY);}
+          catch (const std::length_error&) {c->rejected_live=0;return fail(c,SYNTREL_LIST_MEMORY);}
     } else {
         a->wire_bytes=sat_add(a->wire_bytes-d->encoded_size(old),d->encoded_size(slot));
     }

@@ -1,0 +1,5 @@
+var values = [1]
+val previous = values
+values.append(2)
+assert previous[0] == 1
+assert values.length() == 2

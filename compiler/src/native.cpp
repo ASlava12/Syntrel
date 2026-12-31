@@ -547,6 +547,11 @@ std::optional<Type> arithmetic_site(const Instruction& inst) {
     return {};
 }
 
+bool needs_list_notes(const ExecutionLimits& limits) {
+    return limits.list_work_bytes!=SIZE_MAX || limits.list_live_bytes!=SIZE_MAX ||
+           limits.bigint_live_bytes!=SIZE_MAX || limits.blob_live_bytes!=SIZE_MAX;
+}
+
 // A direct call into the iteration library is also its public diagnostic
 // site. Store the library's checked counter type and range assertion here
 // so a relocated site keeps its explanation, including on object reuse.
@@ -1189,6 +1194,26 @@ class Generator {
         b_.CreateBr(done);
         b_.SetInsertPoint(done);
     }
+    // A worker can reject an input before its function body runs. At that
+    // point only the first failing domain has a nonzero denial. The other
+    // readers leave all three words untouched.
+    void save_live_error(llvm::Value* record,llvm::Value* big,llvm::Value* blob,llvm::Value* list) {
+        llvm::Value* mode=b_.getInt32(0);
+        auto read=[&](const char* name,llvm::Value* context) {
+            if (!context) return;
+            auto* value=runtime(name,i32(),{ptr(),ptr(),ptr(),ptr()},
+                {context,failure_field(record,2),failure_field(record,3),failure_field(record,4)});
+            mode=b_.CreateOr(mode,value);
+        };
+        read("syntrel_big_live_error",big);
+        read("syntrel_blob_live_error",blob);
+        read("syntrel_list_live_error",list);
+        using Info=detail::ProcessFailure;
+        auto* flags=b_.CreateOr(b_.CreateShl(mode,Info::ModeShift),b_.getInt32(Info::Payload));
+        b_.CreateStore(b_.CreateSelect(b_.CreateIsNull(mode),b_.getInt32(0),flags),failure_field(record,1));
+        b_.CreateStore(b_.getInt32(0),failure_field(record,5));
+        b_.CreateStore(b_.getInt32(0),failure_field(record,6));
+    }
     void guard_code_dynamic(llvm::Value* condition, llvm::Value* steps_site_ptr, llvm::Value* location,
                     llvm::Value* failure, Type return_type,llvm::Value* child_trace=nullptr,unsigned join_site=0,
                     llvm::Value* exhausted_steps=nullptr,llvm::Value* child_failure=nullptr,
@@ -1210,7 +1235,7 @@ class Generator {
                 runtime("syntrel_blob_byte_error",b_.getVoidTy(),{ptr(),ptr(),ptr(),ptr()},
                         {blob_context_,failure_field(steps_site_ptr,2),failure_field(steps_site_ptr,3),
                          failure_field(steps_site_ptr,4)});
-                b_.CreateStore(b_.getInt32(detail::ProcessFailure::BlobBytes),failure_field(steps_site_ptr,1));
+                b_.CreateStore(b_.getInt32(detail::ProcessFailure::Payload),failure_field(steps_site_ptr,1));
                 b_.CreateStore(b_.getInt32(0),failure_field(steps_site_ptr,5));
                 b_.CreateStore(b_.getInt32(0),failure_field(steps_site_ptr,6));
                 b_.CreateBr(done);
@@ -1218,21 +1243,19 @@ class Generator {
             }
         }
         if (work_op) payload=list_context_;
-        if (failure_details_ && payload && (payload==blob_context_ || payload==list_context_) && entry_.blob_runtime) {
+        if (failure_details_ && payload) {
             // Read only the failing account, before a task refunds its credits.
             // A physical allocation failure has no logical amount to report.
-            auto* live=llvm::BasicBlock::Create(context_,"blob.live.denied",f);
-            auto* done=llvm::BasicBlock::Create(context_,"blob.live.done",f);
-            b_.CreateCondBr(b_.CreateICmpEQ(failure,status(SYNTREL_BLOB_MEMORY)),live,done);
+            auto* live=llvm::BasicBlock::Create(context_,"live.denied",f);
+            auto* done=llvm::BasicBlock::Create(context_,"live.done",f);
+            auto is=[&](int code){return b_.CreateICmpEQ(failure,status(code));};
+            auto* denied=payload==list_context_?
+                b_.CreateOr(is(SYNTREL_LIST_MEMORY),b_.CreateOr(is(SYNTREL_BIGINT_MEMORY),is(SYNTREL_BLOB_MEMORY))):
+                is(payload==blob_context_?SYNTREL_BLOB_MEMORY:SYNTREL_BIGINT_MEMORY);
+            b_.CreateCondBr(denied,live,done);
             b_.SetInsertPoint(live);
-            auto* mode=runtime(payload==list_context_?"syntrel_list_blob_live_error":"syntrel_blob_live_error",
-                i32(),{ptr(),ptr(),ptr(),ptr()},{payload,failure_field(steps_site_ptr,2),
-                failure_field(steps_site_ptr,3),failure_field(steps_site_ptr,4)});
-            using Info=detail::ProcessFailure;
-            auto* flags=b_.CreateOr(b_.CreateShl(mode,Info::ModeShift),b_.getInt32(Info::BlobBytes));
-            b_.CreateStore(b_.CreateSelect(b_.CreateIsNull(mode),b_.getInt32(0),flags),failure_field(steps_site_ptr,1));
-            b_.CreateStore(b_.getInt32(0),failure_field(steps_site_ptr,5));
-            b_.CreateStore(b_.getInt32(0),failure_field(steps_site_ptr,6));
+            save_live_error(steps_site_ptr,payload==runtime_context_?payload:nullptr,
+                            payload==blob_context_?payload:nullptr,payload==list_context_?payload:nullptr);
             b_.CreateBr(done);
             b_.SetInsertPoint(done);
         }
@@ -1287,7 +1310,7 @@ class Generator {
         guard_code(condition,error_site,location,status(failure),return_type);
     }
     llvm::Value* checked_big(llvm::Value* value,llvm::Value* error_site,std::uint32_t location,Type result) {
-        guard_code(b_.CreateIsNotNull(value),error_site,location,runtime_status(runtime_context_),result);
+        guard_code(b_.CreateIsNotNull(value),error_site,location,runtime_status(runtime_context_),result,{},runtime_context_);
         return value;
     }
     void guard_transfer(llvm::Value* code,llvm::Value* site,llvm::Value* location,Type result,llvm::Value* context) {
@@ -2624,6 +2647,7 @@ class Generator {
                 auto* bad=llvm::BasicBlock::Create(context_,"copy.failed",worker);
                 b_.CreateCondBr(b_.CreateICmpEQ(copy_status,status(0)),ready,bad);
                 b_.SetInsertPoint(bad);
+                if (failure_details_) save_live_error(field(data,2+3*i),big,blob,list);
                 b_.CreateStore(outcome(callee.result,copy_status,zero(callee.result)),field(data,3+3*i));
                 b_.CreateRet(status(2));
                 b_.SetInsertPoint(ready);
@@ -3908,7 +3932,7 @@ class Generator {
                     reservations_.emplace(reg,capacity);
             }
         }
-        const bool explain_work=profile_costs_ || (failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX);
+        const bool explain_work=profile_costs_ || (failure_details_ && needs_list_notes(process_limits_));
         const auto owners=explain_work?detail::list_owners(*code_.module,f):detail::ListOwners{};
         if (failure_details_) index_origins_=detail::index_origins(f);
         for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
@@ -6319,7 +6343,7 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
             const auto& unit=*found->second;
             for (const auto& type:unit.descriptors)
                 plan.descriptors.try_emplace(Partition::descriptor(type),type);
-            bool limited=options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX;
+            bool limited=options.failure_details && needs_list_notes(options.process_limits);
             replay_sites(code,*fn,unit,merged.sites,profile,profile || limited,options.failure_details);
             units.push_back(found->second);
             ++reused;

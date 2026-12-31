@@ -34,7 +34,8 @@ int critical(const syntrel_process_metadata& info,int32_t status,uint32_t site) 
     auto text=lang::native_status_text(status,detail?view(detail->arithmetic):std::string_view{},
         detail?view(detail->diagnostic):std::string_view{});
     if (status==SYNTREL_INDEX || status==SYNTREL_LIST_WORK ||
-        status==SYNTREL_BLOB_BYTES || status==SYNTREL_BLOB_MEMORY)
+        status==SYNTREL_BLOB_BYTES || status==SYNTREL_BLOB_MEMORY ||
+        status==SYNTREL_LIST_MEMORY || status==SYNTREL_BIGINT_MEMORY)
         text.message+=lang::detail::ProcessFailure::describe();
     process_error(text.code,text.message);
     if (text.location==lang::NativeLocation::Entry || (text.location==lang::NativeLocation::SiteOrEntry && !detail))
@@ -50,6 +51,8 @@ int critical(const syntrel_process_metadata& info,int32_t status,uint32_t site) 
                 std::cerr<<notes.substr(lang::index_calculation_tag.size());
         }
     }
+    if (detail && lang::detail::ProcessFailure::live_denial())
+        std::cerr<<lang::list_hints(view(detail->diagnostic),lang::detail::CostKind::Materialize);
     if (status==SYNTREL_LIST_WORK && detail) {
         auto raw=view(detail->diagnostic);
         std::cerr<<lang::list_hints(raw,lang::detail::ProcessFailure::work_mode());

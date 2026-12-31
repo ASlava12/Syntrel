@@ -24,6 +24,8 @@ syntrel_big_context* syntrel_big_context_create(uint32_t bit_limit,uint64_t live
 uint32_t syntrel_big_context_bits(const syntrel_big_context*);
 void syntrel_big_context_destroy(syntrel_big_context*);
 int32_t syntrel_big_status(const syntrel_big_context*);
+// Zero for allocation failures and saturated charges.
+uint32_t syntrel_big_live_error(const syntrel_big_context*,uint64_t* requested,uint64_t* charged,uint64_t* limit);
 uint64_t syntrel_big_live(const syntrel_big_context*);
 uint64_t syntrel_big_peak(const syntrel_big_context*);
 /* Borrowed domain for cross-kind List transactions. Context outlives every List. */
