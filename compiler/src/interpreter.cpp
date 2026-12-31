@@ -1778,11 +1778,21 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     }
                     break;
                 }
-                case Op::DecodeUtf8: {
-                    auto scanned=a.data.scan();
+                case Op::DecodeRange: case Op::DecodeUtf8: {
+                    std::string_view bytes=a.data;
+                    if (inst.op==Op::DecodeRange) {
+                        auto start=args[1]->bits.getZExtValue(),size=args[2]->bits.getZExtValue();
+                        if (start>bytes.size() || size>bytes.size()-start)
+                            throw Diagnostic("E_INDEX","invalid UTF-8 byte range",inst.span);
+                        bytes=bytes.substr(start,size);
+                    }
+                    const bool whole=bytes.size()==a.data.size();
+                    auto scanned=whole?a.data.scan():utf8::scan(bytes);
                     if (!scanned.error) {
-                        budget.ensure(charge(a),budget.used,inst.span);
-                        bind(frame,inst.result.id,Value::variant(inst.result.type,0,{Value::blob(Type::text(),a.data)}),budget,inst.span);
+                        budget.ensure({0,std::max<std::size_t>(1,bytes.size())},budget.used,inst.span);
+                        if (costs && inst.op==Op::DecodeRange) budget.record(inst.span,"Text decode","output",bytes.size());
+                        auto text=Value::blob(Type::text(),whole?a.data:BlobData(std::string(bytes)));
+                        bind(frame,inst.result.id,Value::variant(inst.result.type,0,{std::move(text)}),budget,inst.span);
                     } else {
                         auto offset=Value::integer(Type::natural(64),llvm::APInt(64,*scanned.error));
                         auto error=Value::variant(Type::encoding_error(),0,{std::move(offset)});

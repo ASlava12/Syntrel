@@ -100,6 +100,9 @@ uint64_t syntrel_blob_text_next(const syntrel_blob*,uint64_t offset);
 uint64_t syntrel_blob_text_bounds(const syntrel_blob*,uint64_t offset,uint32_t trim);
 uint64_t syntrel_blob_scalar_length(const syntrel_blob*); /* valid UTF-8 required */
 uint64_t syntrel_blob_utf8_error_offset(const syntrel_blob*); /* UINT64_MAX = valid */
+/* Invalid UTF-8 sets a range-relative offset and returns NULL without allocating.
+   With UINT64_MAX, a NULL result signals a runtime failure. */
+syntrel_blob* syntrel_blob_decode_range(syntrel_blob_context*,syntrel_blob*,uint64_t start,uint64_t size,uint64_t* error);
 int32_t syntrel_blob_is_utf8(const syntrel_blob*);
 /* Single-domain batches passed directly by generated code. Null slots are inert. */
 int32_t syntrel_blob_retain_one(syntrel_blob_context*,syntrel_blob*);

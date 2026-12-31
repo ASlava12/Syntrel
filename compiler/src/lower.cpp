@@ -1137,6 +1137,7 @@ private:
                     return arithmetic_constant(e.kind,expr(e.args[1]),e.args[0],e.span);
             }
             auto op=opcode(e.kind);
+            if (op==Op::DecodeUtf8 && e.args.size()==3) op=Op::DecodeRange;
             const bool equality=op==Op::Equal || op==Op::NotEqual;
             const bool comparison=(equality && e.args[0].type.is_blob()) ||
                 ((equality || is_ordering(op)) && e.args[0].type.is_big_integer());

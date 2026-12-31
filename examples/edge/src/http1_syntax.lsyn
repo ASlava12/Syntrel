@@ -29,7 +29,8 @@ public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> 
         return Some("[" + ip.format_ipv6(address) + "]")
     if raw.skip_any(HOST, start) != host_end:
         return None
-    return Some(raw[start:host_end].decode_utf8().ok()?.ascii_lower())
+    val host = borrow raw[start:host_end]
+    return Some(host.decode_utf8().ok()?.ascii_lower())
 
 # Absolute-form requests on this cleartext origin server never open an upstream connection.
 function absolute(borrow target: Bytes) -> Option[(Text, Text)]:

@@ -594,6 +594,20 @@ uint64_t syntrel_blob_scalar_length(const syntrel_blob* v) {
     auto result=scan_blob(v);
     return result.error?0:result.scalars;
 }
+syntrel_blob* syntrel_blob_decode_range(syntrel_blob_context* c,syntrel_blob* v,uint64_t start,uint64_t size,uint64_t* error) {
+    if (!error) return fail(c,SYNTREL_BAD_ARGUMENT);
+    *error=UINT64_MAX;
+    if (!v || start>v->view().size() || size>v->view().size()-start) return fail(c,SYNTREL_BAD_ARGUMENT);
+    const auto bytes=v->view().substr(start,size);
+    const bool whole=size==v->view().size();
+    auto scan=whole?scan_blob(v):lang::utf8::scan(bytes);
+    if (scan.error) {
+        *error=*scan.error;
+        return nullptr;
+    }
+    if (whole) return syntrel_blob_retain_one(c,v)==SYNTREL_OK?v:nullptr;
+    return range_copy(c,v,bytes,scan.scalars);
+}
 uint64_t syntrel_blob_utf8_error_offset(const syntrel_blob* v) {
     auto result=scan_blob(v);
     return result.error?static_cast<uint64_t>(*result.error):UINT64_MAX;

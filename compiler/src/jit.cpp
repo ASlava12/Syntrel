@@ -271,6 +271,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_blob_from_integer);
         REGISTER(syntrel_blob_index);
         REGISTER(syntrel_blob_slice);
+        REGISTER(syntrel_blob_decode_range);
         REGISTER(syntrel_blob_from_scalar);
         REGISTER(syntrel_blob_compare);
         REGISTER(syntrel_blob_byte_length);

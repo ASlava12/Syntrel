@@ -6849,13 +6849,16 @@ private:
             const bool bytes=owner.type==Type::bytes();
             const bool length=input.name=="length" || (bytes && input.name=="byte_length");
             const bool materialize=input.name==(bytes?"to_bytes":"to_list");
-            if (!length && input.name!="is_empty" && input.name!="get" && !materialize)
+            const bool decode=bytes && input.name=="decode_utf8";
+            if (!length && input.name!="is_empty" && input.name!="get" && !materialize && !decode)
                 fail("E_ACCESS",bytes?"unsupported operation on borrowed byte range; use .to_bytes() for an owned value":
                      "unsupported operation on read-only rest '"+input.args.front().name+"'",input.span);
             if (!input.specialization.empty() || input.args.size()!=(input.name=="get"?2u:1u) ||
                 std::any_of(input.labels.begin(),input.labels.end(),[](const auto& label){return !label.empty();}))
                 fail("E_ARGUMENT","invalid borrowed range arguments",input.span);
             if (length) return count;
+            if (decode) return {ExprKind::DecodeUtf8,Type::decode_result(),
+                {owner,local_value(bounds.begin,input.span),count},{},{},{},input.span};
             if (input.name=="is_empty") {
                 Expression zero{ExprKind::Literal,count.type,{},{},{},Value::integer(count.type,llvm::APInt(64,0)),input.span};
                 return {ExprKind::Equal,Type::boolean(),{std::move(count),std::move(zero)},{},{},{},input.span};

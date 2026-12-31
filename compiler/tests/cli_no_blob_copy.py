@@ -21,7 +21,7 @@ def run(*args, error=None):
 flag = "--no-blob-copy"
 assert "http1_request::parse_line" in run(flag, "parse_line", edge)
 failure = run(flag, "parse_head", edge, error="E_BLOB_COPY")
-assert "slice" in failure and "parse_preconditions" in failure and "called from http1_request::parse_head" in failure
+assert "decoding a byte range" in failure and "parse_preconditions" in failure and "called from http1_request::parse_head" in failure
 run(flag, "missing", edge, error="E_FUNCTION")
 run(flag, error="E_ARGUMENT")
 run(flag, "parse_line", flag, "parse_line", edge, error="E_ARGUMENT")

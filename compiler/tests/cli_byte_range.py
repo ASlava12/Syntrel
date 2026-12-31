@@ -229,8 +229,7 @@ assert n == 6
     run(cli, "build", "--blob-live-bytes", "8", src, app)
     run(app)
 
-    # Charge the entire incoming request once and the two 12-byte host
-    # values during decoding. Parsing the port must fit that same budget.
+    # Charge the request once and account for decoding and normalizing the host.
     syntax = Path(__file__).resolve().parents[2] / "examples/edge/src/http1_syntax.lsyn"
     (src.parent / syntax.name).write_bytes(syntax.read_bytes())
     request = "GET / HTTP/1.1\r\nHost: example.test:00080\r\nX-Pad: " + "x" * 8192 + "\r\n\r\n"
@@ -244,6 +243,7 @@ assert authority(raw, {start}, {stop}) == Some("example.test")
     for mode in ("start", "start-jit"):
         report = run(cli, mode, "--data-cost", "--blob-live-bytes", str(limit), src)
         assert f"Text/Bytes {limit}," in report, report
+        assert "Text decode (output) | 12 bytes" in report and "Bytes slice" not in report, report
         run(cli, mode, "--blob-live-bytes", str(limit - 1), src, error="E_LIMIT")
     run(cli, "build", "--data-cost", "--blob-live-bytes", str(limit), src, app)
     assert f"Text/Bytes {limit}," in run(app)
@@ -329,3 +329,49 @@ invalid(parent)
     val child = borrow parent[1:]
     """ + line + ("" if line.startswith("return") else '\n    return b""') + "\n")
         run(cli, "check", src, error="E_ACCESS")
+
+    # Errors are byte offsets relative to the window. Neither truncated
+    # characters nor invalid bytes outside it can change that interpretation.
+    src.write_text(r"""function decode(borrow raw: Bytes, first: UInt[64], stop: UInt[64]) -> Result[Text, EncodingError]:
+    val parent = borrow raw[:stop]
+    val window = borrow parent[first:]
+    return window.decode_utf8()
+
+val raw = b"\xffA\xc3\xa9\xf0\x9f\x98\x80\xff"
+assert decode(raw, 1, 8) == Ok("Aé😀")
+assert decode(raw, 1, 7) == Err(EncodingError.InvalidUtf8(3))
+assert decode(raw, 3, 8) == Err(EncodingError.InvalidUtf8(0))
+assert decode(raw, 1, 9) == Err(EncodingError.InvalidUtf8(7))
+assert decode(raw, 9, 9) == Ok("")
+assert decode(raw, 0, 9) == Err(EncodingError.InvalidUtf8(0))
+""")
+    assert "UTF-8 decode" in run(cli, "check", "--data-cost", src)
+    run(cli, "check", "--no-blob-copy", "decode", src, error="E_BLOB_COPY")
+    run(cli, "build", "--data-cost", src, app)
+    for output in (run(cli, "start", "--data-cost", src),
+                   run(cli, "start-jit", "--data-cost", src), run(app)):
+        assert "Text decode (output) | 7 bytes | calls 2" in output and "Bytes slice" not in output, output
+
+    # Bad input returns Err even when the input exhausts the live budget.
+    src.write_text(r"""val raw = b"<a\xffb>"
+val field = borrow raw[1:4]
+assert field.decode_utf8() == Err(EncodingError.InvalidUtf8(1))
+""")
+    options = ("--data-cost", "--blob-live-bytes", "5")
+    run(cli, "build", *options, src, app)
+    for output in (run(cli, "start", *options, src), run(cli, "start-jit", *options, src), run(app)):
+        assert "Text/Bytes 5," in output and "Text decode" not in output, output
+
+    # A full valid window can share storage, but the result still has a
+    # logical charge. A resource failure must never become InvalidUtf8.
+    src.write_text("""val raw = b"abc"
+val field = borrow raw[:]
+assert field.decode_utf8() == Ok("abc")
+""")
+    run(cli, "build", "--data-cost", src, app)
+    for output in (run(cli, "start-jit", "--data-cost", src), run(app)):
+        assert "copied 0 bytes | shared 3 bytes" in output, output
+    for mode in ("start", "start-jit"):
+        run(cli, mode, "--blob-live-bytes", "5", src, error="E_LIMIT")
+    run(cli, "build", "--blob-live-bytes", "5", src, app)
+    run(app, error="E_LIMIT")

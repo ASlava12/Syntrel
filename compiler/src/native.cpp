@@ -3430,12 +3430,18 @@ class Generator {
             return b_.CreateSelect(b_.CreateICmpEQ(code,status(SYNTREL_CONSOLE_OK)),
                 result_ok(result,zero(Type::unit())),result_error_value(result,err));
         }
-        case Op::DecodeUtf8: {
+        case Op::DecodeRange: case Op::DecodeUtf8: {
             auto* f=b_.GetInsertBlock()->getParent();
             auto* good=llvm::BasicBlock::Create(context_,"utf8.ok",f);
             auto* bad=llvm::BasicBlock::Create(context_,"utf8.err",f);
             auto* join=llvm::BasicBlock::Create(context_,"utf8.join",f);
-            auto* offset=runtime("syntrel_blob_utf8_error_offset",i64(),{ptr()},{value});
+            llvm::Value* offset;
+            if (inst.op==Op::DecodeRange) {
+                auto* slot=entry_alloca(i64(),"utf8.offset");
+                value=runtime("syntrel_blob_decode_range",ptr(),{ptr(),ptr(),i64(),i64(),ptr()},
+                    {blob_context_,value,args[1],args[2],slot});
+                offset=b_.CreateLoad(i64(),slot);
+            } else offset=runtime("syntrel_blob_utf8_error_offset",i64(),{ptr()},{value});
             b_.CreateCondBr(b_.CreateICmpEQ(offset,b_.getInt64(UINT64_MAX)),good,bad);
             b_.SetInsertPoint(bad);
             auto* error=b_.CreateInsertValue(zero(inst.result.type.type_arguments[1]),offset,{1,0});
@@ -3443,7 +3449,8 @@ class Generator {
             if (!inst.transferred.empty()) transfer({},Handles{{},{value},{}},error_site,location,return_type);
             auto* failure=b_.GetInsertBlock();b_.CreateBr(join);
             b_.SetInsertPoint(good);
-            if (inst.transferred.empty()) transfer(Handles{{},{value},{}},{},error_site,location,return_type);
+            if (inst.op==Op::DecodeRange) value=checked_blob(value,error_site,location,return_type);
+            else if (inst.transferred.empty()) transfer(Handles{{},{value},{}},{},error_site,location,return_type);
             auto* ok=result_ok(inst.result.type,value);
             auto* success=b_.GetInsertBlock();b_.CreateBr(join);
             b_.SetInsertPoint(join);
@@ -3703,6 +3710,7 @@ class Generator {
             if (type.is_blob()) return type.is_text()?K::Text:K::Bytes;
             if (!type.is_list()) return K::None;
             break;
+        case Op::DecodeRange:return K::Text;
         case Op::TrySlice: case Op::Slice:
             if (source->is_blob()) return source->is_text()?K::Text:K::Bytes;
             return K::Materialize;
@@ -3743,6 +3751,7 @@ class Generator {
             if (kind==K::Text || kind==K::Bytes) {
                 bool text=kind==K::Text;
                 label=op==Op::Add?(text?"Text concat":"Bytes concat"):
+                    op==Op::DecodeRange?"Text decode":
                     op==Op::Slice || op==Op::TrySlice?(text?"Text slice":"Bytes slice"):
                     (text?"Text join":"Bytes join");
             }
@@ -3754,7 +3763,7 @@ class Generator {
                 if (accumulator) {
                     auto* shared=runtime("syntrel_blob_shares_storage",i32(),{ptr(),ptr()},{accumulator,payload});
                     copied=b_.CreateSelect(b_.CreateIsNull(shared),bytes,b_.CreateSub(bytes,blob_length(accumulator)));
-                } else if (op==Op::Slice || op==Op::TrySlice) {
+                } else if (op==Op::Slice || op==Op::TrySlice || op==Op::DecodeRange) {
                     auto* shared=runtime("syntrel_blob_shares_storage",i32(),{ptr(),ptr()},{original,payload});
                     copied=b_.CreateSelect(b_.CreateIsNull(shared),bytes,b_.getInt64(0));
                 }
@@ -3791,7 +3800,7 @@ class Generator {
                 {site_number(location),b_.CreateGlobalString(llvm::StringRef(label),"cost.op"),mode,bytes,
                  allocation,copied});
         };
-        if (op==Op::TrySlice) {
+        if (op==Op::TrySlice || op==Op::DecodeRange) {
             // Err has no initialized list or blob to inspect.
             auto* fn=b_.GetInsertBlock()->getParent();
             auto* ok=llvm::BasicBlock::Create(context_,"cost.slice.ok",fn);

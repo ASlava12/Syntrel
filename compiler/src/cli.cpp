@@ -220,13 +220,15 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                     report(2,"concat: output is the sum of both byte lengths");
                 } else if (inst.op==Op::TextJoin || inst.op==Op::JoinList) {
                     report(2,"join: output includes parts and separators");
+                } else if (inst.op==Op::DecodeRange) {
+                    report(2,"UTF-8 decode: produce Text only for a valid byte range");
                 } else if (inst.op==Op::Slice || inst.op==Op::TrySlice) {
                     report(2,"slice: materialize the selected data on success");
                 }
             }
         }
     }
-    std::cerr<<"Data plan | collection updates, slices and joins | bounds | no execution\n";
+    std::cerr<<"Data plan | collection updates, slices, joins and UTF-8 decoding | bounds | no execution\n";
     detail::ListPlans estimates;
     // Preview the real, verified ownership rewrite at most once, and only
     // for a displayed materializing range that might benefit from it.
@@ -2906,7 +2908,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n  --blob-bytes N checks known Text/Bytes concatenation and join sizes.\n  --list-live-bytes N, --blob-live-bytes N and --bigint-live-bytes N check known entry-block peaks.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
-    if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
+    if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice and UTF-8 range output, and peak payloads on stderr.\n";
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
     if (command=="build" || command=="emit-process")

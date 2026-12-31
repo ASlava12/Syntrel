@@ -1648,6 +1648,10 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
             expect(args[1],inst.op==Op::FilesWriteText?Type::text():Type::bytes(),s);
         expect(inst.result.type,Type::result(Type::unit(),Type::file_error()),s);
         break;
+    case Op::DecodeRange:
+        arity(3);expect(args[0],Type::bytes(),s);
+        expect(args[1],Type::natural(64),s);expect(args[2],Type::natural(64),s);
+        expect(inst.result.type,Type::decode_result(),s);break;
     case Op::DecodeUtf8:
         arity(1);expect(args[0],Type::bytes(),s);expect(inst.result.type,Type::decode_result(),s);break;
     case Op::TryConstruct: {

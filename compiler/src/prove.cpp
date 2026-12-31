@@ -831,7 +831,7 @@ std::vector<Value> probes(const Type& type,const std::vector<const Function*>& r
         for (const auto* target:reachable) {
             if (target->result.is_array()) add(target->result.extent);
             for (const auto& block:target->blocks) for (const auto& inst:block.instructions) {
-                if (inst.op==Op::DecodeUtf8) {
+                if (inst.op==Op::DecodeUtf8 || inst.op==Op::DecodeRange) {
                     offer("A\x80");
                     offer("é\xf0\x9f");
                     offer("😀");
@@ -1526,7 +1526,7 @@ static std::string prove_contracts_impl(const VerifiedModule& module,const Funct
                 case Op::ConvertExact:
                     if (!inst.result.type.is_fixed_integer()) unknown(inst.span,"expected fixed integer widening");
                     conversion=true;break;
-                case Op::EncodeUtf8: case Op::DecodeUtf8: bytes=true;break;
+                case Op::EncodeUtf8: case Op::DecodeUtf8: case Op::DecodeRange: bytes=true;break;
                 case Op::BytesToArray: case Op::ArrayToBytes: case Op::ByteLength:
                 case Op::ArrayLength: case Op::Array: case Op::ArrayFill:
                     arrays=true;break;

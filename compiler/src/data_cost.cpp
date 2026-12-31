@@ -218,6 +218,8 @@ static const char* data_risk(const Instruction& inst,DataBound bound,const std::
     case Op::SkipAnyByte: case Op::EqIgnoreAsciiCase: case Op::StartsWith:
     case Op::EndsWith: case Op::ContainsText: case Op::ReadLE: case Op::ReadBE:
         return nullptr;
+    case Op::DecodeRange:
+        return blobs?"decoding a byte range may copy its contents into Text":nullptr;
     case Op::Slice: case Op::TrySlice: {
         const auto& type=inst.result.type;
         const auto& payload=inst.op==Op::TrySlice?type.type_arguments.front():type;

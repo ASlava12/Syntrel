@@ -698,6 +698,38 @@ void encoding() {
     check(syntrel_blob_utf8_error_offset(invalid)==3 && syntrel_blob_utf8_error_offset(low)==UINT64_MAX,"UTF-8 invalid sequence offset");
     check(syntrel_blob_compare(high,low)>0 && syntrel_blob_compare(value,value)==0,"unsigned lexicographic compare");
 }
+void decode_ranges() {
+    auto ctx=context(64,64);
+    auto* raw=make(ctx.get(),"\xff" "Aé😀" "\xff");
+    uint64_t error=0;
+    for (uint64_t start=0;start<=raw->view().size();++start) {
+        for (auto size=raw->view().size()-start;;--size) {
+            auto bytes=raw->view().substr(start,size);
+            auto scan=lang::utf8::scan(bytes);
+            auto* text=syntrel_blob_decode_range(ctx.get(),raw,start,size,&error);
+            if (scan.error) check(!text && error==*scan.error,"relative UTF-8 error");
+            else {
+                check(text && error==UINT64_MAX && text->view()==bytes &&
+                      syntrel_blob_scalar_length(text)==scan.scalars,"exact UTF-8 subrange");
+                check(!syntrel_blob_release_one(ctx.get(),text),"release decoded range");
+            }
+            check(syntrel_blob_live(ctx.get())==raw->view().size(),"decode range live bytes");
+            if (!size) break;
+        }
+    }
+    check(!syntrel_blob_decode_range(ctx.get(),raw,1,UINT64_MAX,&error) && error==UINT64_MAX &&
+          syntrel_blob_status(ctx.get())==SYNTREL_BAD_ARGUMENT,"decode rejects oversized range");
+    auto tight=context(8,8);
+    auto* partial=make(tight.get(),"aé😀z");
+    check(!syntrel_blob_decode_range(tight.get(),partial,1,1,&error) && error==0,
+          "invalid prefix does not reserve output");
+    check(!syntrel_blob_decode_range(tight.get(),partial,1,2,&error) && error==UINT64_MAX &&
+          syntrel_blob_status(tight.get())==SYNTREL_BLOB_MEMORY,"valid subrange obeys live budget");
+    auto* whole=make(ctx.get(),"aé😀z");
+    auto* alias=syntrel_blob_decode_range(ctx.get(),whole,0,8,&error);
+    check(alias==whole && error==UINT64_MAX && !syntrel_blob_release_one(ctx.get(),whole) &&
+          alias->view()=="aé😀z" && !syntrel_blob_release_one(ctx.get(),alias),"retain valid full range");
+}
 void contiguous_slices() {
     for (bool text:{false,true}) {
         auto ctx=context(8,16);
@@ -1027,6 +1059,6 @@ void cursor() {
 
 }
 int main() {
-    try {integer_text();unicode();scalar_cache();json_strings();storage_boundary();large_ranges();ascii_comparison();byte_range();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();contiguous_slices();sequences();fields();reserved_concat();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
+    try {integer_text();unicode();scalar_cache();json_strings();storage_boundary();large_ranges();ascii_comparison();byte_range();find_bytes();find_any();adopt();record_transfers();direct_transfers();single_transfers();ownership();encoding();decode_ranges();contiguous_slices();sequences();fields();reserved_concat();cache_limits();reuse();cursor();std::cout<<"Text/Bytes runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e) {std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }
