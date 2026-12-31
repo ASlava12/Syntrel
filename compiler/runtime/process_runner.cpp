@@ -38,6 +38,10 @@ int critical(const syntrel_process_metadata& info,int32_t status,uint32_t site) 
     if (text.location==lang::NativeLocation::Entry || (text.location==lang::NativeLocation::SiteOrEntry && !detail))
         location(info.entry);
     else if (detail && text.location!=lang::NativeLocation::None) location(*detail);
+    if (status==SYNTREL_INDEX && detail) {
+        auto caller=lang::detail::ProcessFailure::index_caller();
+        if (caller && caller<=info.site_count) location(info.sites[caller-1],"index passed here");
+    }
     if (status==SYNTREL_LIST_WORK && detail) {
         auto raw=view(detail->diagnostic);
         std::cerr<<lang::list_hints(raw,lang::detail::ProcessFailure::work_mode());

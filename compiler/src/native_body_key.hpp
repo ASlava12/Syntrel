@@ -108,9 +108,9 @@ public:
         for (std::size_t n=0;n<fn.blocks.size();++n) if (reached[n]) {
             const auto& [params,instructions,exit,releases]=fn.blocks[n];
             fields(params,instructions.size());
-            for (const auto& [result,op,args,literal,callee,span,index,variant,message,moved,tasks,joins,sites]:instructions) {
+            for (const auto& [result,op,args,literal,callee,span,index,variant,message,moved,tasks,joins,sites,multiple]:instructions) {
                 literal_span_=&span;
-                fields(result,op,args,literal,callee,index,variant,moved,tasks,joins.checked,sites.size());
+                fields(result,op,args,literal,callee,index,variant,moved,tasks,joins.checked,sites.size(),multiple);
                 if (op==Op::Call || op==Op::FunctionRef || op==Op::ClosureCreate)
                     signature(*definitions.at(callee));
                 for (const auto& name:tasks) {

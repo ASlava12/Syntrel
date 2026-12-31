@@ -546,8 +546,9 @@ probe(b"abcd", 1)
             def first_error(report):
                 return next(line for line in report.splitlines() if line.startswith("error[E_INDEX]"))
             assert detail in first_error(err) and first_error(jit) == first_error(aot.stderr) == first_error(err), (err,jit,aot)
-            for report in (jit, aot.stderr):
+            for report in (err, jit, aot.stderr):
                 assert report.count(detail) == 1 and "main.lsyn:3:" in report, report
+                assert report.count("index passed here:") == 1 and "main.lsyn:4:4" in report, report
 
     # The standalone process host supplies the hook. An object for an
     # external caller must still link without the launcher.
@@ -1014,8 +1015,11 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_arguments.lsyn", "400", ("2:5", "1:1"), "argument passed here", "b = inout", "10:16"),
         ("data_cost_arguments.lsyn", "400", ("2:5", "6:5", "10:1"), "Data cost (partial)", "b = inout", "10:16"),
         ("data_cost_arguments.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "b = inout", "10:16"),
+        ("index_argument.lsyn", None, ("2:19", "8:8"), "index passed here", "column = 1", "8:36"),
     ]:
         branch = lesson.with_name(example).read_text()
+        if example == "index_argument.lsyn":
+            branch = branch.replace("column = 0", "column = 1")
         if example == "data_cost_condition.lsyn":
             branch = branch.replace("if remember:\n", "if remember:\n\n")
         if example == "data_cost_parameter.lsyn":
@@ -1033,7 +1037,9 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                     if i:
                         if i == 1:
                             base = branch if example == "data_cost_forward.lsyn" else branch.replace("\n\n", "\n", 1)
-                            if example == "data_cost_arguments.lsyn":
+                            if example == "index_argument.lsyn":
+                                source.write_text(branch.replace(moved, "\n" + " " * 26 + moved))
+                            elif example == "data_cost_arguments.lsyn":
                                 # Only the argument moves. The enclosing call stays on line 10.
                                 source.write_text(branch.replace(moved, "\n     " + moved, 1))
                             else:
@@ -1050,7 +1056,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                     if i == 2:
                         assert "AOT object reused" in "".join(log), log
                         source.unlink()
-                    _, report = execute(app, status=1 if limit else 0)
+                    _, report = execute(app, status=1 if limit or example == "index_argument.lsyn" else 0)
                     assert all("main.lsyn:" + loc in report for loc in positions), report
                     assert f"main.lsyn:{int(row) + int(i > 0)}:{column}" in report, report
                     assert report.count(label) == 1, report

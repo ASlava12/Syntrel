@@ -585,7 +585,7 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
         }
     }
     if (profile && is_call(inst.op) && result.diagnostic.empty()) {
-        if (!inst.argument_sites.empty())
+        if (inst.multiple_lists)
             result.diagnostic=std::string(forwarding_tag)+std::to_string(inst.argument_sites.size())+"\n";
         for (std::size_t arg=1;arg+call_argument_offset(inst.op)<=inst.operands.size();++arg) {
             if (auto param=detail::forwarded_parameter(fn,inst,arg)) {
@@ -600,7 +600,7 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
 // Replay the site order of Generator::function with today's spans and
 // messages. Only extra callee locations depend on the lowering decisions.
 void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObject& unit,
-                  std::vector<NativeSite>& sites,bool profile,bool explain_work) {
+                  std::vector<NativeSite>& sites,bool profile,bool explain_work,bool failures) {
     const auto& reached=code.blocks.at(fn.name);
     const auto start=sites.size();
     auto extra=unit.callee_sites.begin();
@@ -615,7 +615,7 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
         for (std::size_t pc=0;pc<block.instructions.size();++pc) {
             const auto& inst=block.instructions[pc];
             sites.push_back(instruction_site(code,fn,n,pc,profile,explain_work,owners,[&](Reg r){return text.contains(r);}));
-            if (explain_work)
+            if (failures || (profile && inst.multiple_lists))
                 for (const auto& span:inst.argument_sites) sites.push_back({span,fn.name,{},{}});
             if (inst.result.type.is_text()) text.insert(inst.result.id);
             if (extra!=unit.callee_sites.end() && *extra==sites.size()-start) {
@@ -649,6 +649,7 @@ class Generator {
     bool process_;
     bool profile_costs_{};
     bool failure_details_{};
+    uint32_t index_parameter_{};
     ExecutionLimits process_limits_;
     std::optional<ProcessSource> artifact_source_;
     NativeEntry entry_;
@@ -1116,7 +1117,7 @@ class Generator {
     // The site stays at offset zero for calls and trace collection. Only
     // hosted processes use the extended record, never the public ABI slot.
     llvm::StructType* failure_record() {
-        return llvm::StructType::get(context_,{i32(),i32(),i64(),i64(),i64(),i32()});
+        return llvm::StructType::get(context_,{i32(),i32(),i64(),i64(),i64(),i32(),i32()});
     }
     llvm::Value* failure_field(llvm::Value* record,unsigned field) {
         return b_.CreateStructGEP(failure_record(),record,field);
@@ -1124,22 +1125,23 @@ class Generator {
     // Field 5 is the one-based input still being followed during unwinding.
     // Once a call supplies a local value, freeze its site. A task join is
     // a boundary, not a call with matching parameters.
-    void work_caller(llvm::Value* record,unsigned location,const Function* outer=nullptr,
+    void failure_caller(llvm::Value* record,unsigned location,const Function* outer=nullptr,
                      const Instruction* call=nullptr) {
-        if (!failure_details_ || process_limits_.list_work_bytes==SIZE_MAX) return;
+        if (!failure_details_) return;
         using Info=detail::ProcessFailure;
         auto* flags=b_.CreateLoad(i32(),failure_field(record,1));
         auto target=Info::ListWork | (static_cast<uint32_t>(detail::CostKind::DetachNonlocal)<<Info::ModeShift);
         auto* fn=b_.GetInsertBlock()->getParent();
         auto* save=llvm::BasicBlock::Create(context_,"work.caller",fn);
         auto* done=llvm::BasicBlock::Create(context_,"work.resume",fn);
-        b_.CreateCondBr(b_.CreateICmpEQ(flags,b_.getInt32(target)),save,done);
+        auto* index=b_.CreateIsNotNull(b_.CreateAnd(flags,b_.getInt32(Info::Present)));
+        b_.CreateCondBr(b_.CreateOr(index,b_.CreateICmpEQ(flags,b_.getInt32(target))),save,done);
         b_.SetInsertPoint(save);
-        auto* field=failure_field(record,3);
-        auto* word=b_.CreateLoad(i64(),field);
+        auto* field=failure_field(record,6);
+        auto* previous=b_.CreateLoad(i32(),field);
         auto* input=failure_field(record,5);
         auto* arg=b_.CreateLoad(i32(),input);
-        llvm::Value* advance=b_.CreateIsNull(b_.CreateLShr(word,Info::CallerShift));
+        llvm::Value* advance=b_.CreateAnd(b_.CreateNot(index),b_.CreateIsNull(previous));
         llvm::Value* next=b_.getInt32(0);
         if (call && outer && !call->span.file.starts_with("<std.") && call->span.file!=detail::iteration_file) {
             advance=b_.CreateIsNotNull(arg);
@@ -1149,15 +1151,16 @@ class Generator {
         }
         // The trace already contains whole call sites. Publish an extra
         // position only when it selects a specific argument of that call.
-        llvm::Value* selected=process_limits_.trace_calls?b_.getInt32(0):site_number(location);
+        llvm::Value* selected=b_.getInt32(0);
+        if (!process_limits_.trace_calls)
+            selected=b_.CreateSelect(index,b_.getInt32(0),site_number(location));
         if (call && !call->argument_sites.empty()) {
             auto* valid=b_.CreateAnd(b_.CreateIsNotNull(arg),
                                     b_.CreateICmpULE(arg,b_.getInt32(call->argument_sites.size())));
+            if (!call->multiple_lists) valid=b_.CreateAnd(valid,index);
             selected=b_.CreateSelect(valid,b_.CreateAdd(site_number(location),arg),selected);
         }
-        auto* caller=b_.CreateShl(b_.CreateZExt(selected,i64()),Info::CallerShift);
-        auto* op=b_.CreateAnd(word,b_.getInt64(UINT32_MAX));
-        b_.CreateStore(b_.CreateSelect(advance,b_.CreateOr(op,caller),word),field);
+        b_.CreateStore(b_.CreateSelect(advance,selected,previous),field);
         b_.CreateStore(next,input);
         b_.CreateBr(done);
         b_.SetInsertPoint(done);
@@ -1186,6 +1189,7 @@ class Generator {
             b_.CreateStore(b_.getInt64(static_cast<uint64_t>(detail::work_operation(*work_op))),
                            failure_field(steps_site_ptr,3));
             b_.CreateStore(b_.getInt32(parameter),failure_field(steps_site_ptr,5));
+            b_.CreateStore(b_.getInt32(0),failure_field(steps_site_ptr,6));
             b_.CreateBr(done);
             b_.SetInsertPoint(done);
         }
@@ -1195,7 +1199,7 @@ class Generator {
             // speculative workers never write the parent's record.
             auto bytes=module_.getDataLayout().getTypeAllocSize(failure_record()).getFixedValue();
             b_.CreateMemCpy(steps_site_ptr,llvm::Align(1),child_failure,llvm::Align(1),bytes);
-            work_caller(steps_site_ptr,join_site);
+            failure_caller(steps_site_ptr,join_site);
         } else b_.CreateAlignedStore(location,steps_site_ptr,llvm::Align(1));
         if (child_trace)
             runtime("syntrel_trace_join",b_.getVoidTy(),{ptr(),ptr(),i32()},
@@ -1988,6 +1992,8 @@ class Generator {
         b_.CreateStore(b_.CreateTrunc(bits,i64()),failure_field(error_site,2));
         b_.CreateStore(b_.CreateTrunc(b_.CreateLShr(bits,64),i64()),failure_field(error_site,3));
         b_.CreateStore(length(),failure_field(error_site,4));
+        b_.CreateStore(b_.getInt32(index_parameter_),failure_field(error_site,5));
+        b_.CreateStore(b_.getInt32(0),failure_field(error_site,6));
         b_.CreateAlignedStore(failure_site(location),error_site,llvm::Align(1));
         b_.CreateRet(outcome(result,status(SYNTREL_INDEX),zero(result)));
         b_.SetInsertPoint(ok);
@@ -3695,7 +3701,7 @@ class Generator {
     }
     void trace_caller(const Function& f,const Instruction& inst,llvm::Value* error_site,unsigned location,llvm::Value* synthetic) {
         if (detail::iteration_core(f)) return;
-        work_caller(error_site,location,&f,&inst);
+        failure_caller(error_site,location,&f,&inst);
         if (!process_limits_.trace_calls) return;
         auto* primary=b_.CreateSelect(synthetic,error_site,null());
         runtime("syntrel_trace_frame",b_.getVoidTy(),{ptr(),i32()},{primary,site_number(location)});
@@ -3850,9 +3856,10 @@ class Generator {
                 auto location=site(inst.span,f.name,std::move(info.arithmetic),std::move(info.diagnostic));
                 entry_.sites.back().list_notes=std::move(info.list_notes);
                 entry_.sites.back().nonlocal_count=info.nonlocal_count;
-                // Keep parameter order adjacent to the call for work_caller
+                // Keep parameter order adjacent to the call for failure_caller
                 // and replay_sites. Calls end any prepaid run of steps.
-                if (explain_work && !inst.argument_sites.empty()) {
+                index_parameter_=failure_details_?detail::index_parameter(f,inst):0;
+                if ((failure_details_ || (profile_costs_ && inst.multiple_lists)) && !inst.argument_sites.empty()) {
                     for (const auto& span:inst.argument_sites) site(span,f.name);
                     if (compact_sites()) argument_counts_[location]=inst.argument_sites.size();
                 }
@@ -4610,8 +4617,8 @@ class Generator {
             b_.CreateCondBr(b_.CreateIsNotNull(flags),publish,done);
             b_.SetInsertPoint(publish);
             auto word=[&](unsigned i){return b_.CreateLoad(i64(),failure_field(record,i));};
-            runtime("syntrel_process_failure",b_.getVoidTy(),{ptr(),i64(),i64(),i64(),i32()},
-                    {public_site,word(2),word(3),word(4),flags});
+            runtime("syntrel_process_failure_v2",b_.getVoidTy(),{ptr(),i64(),i64(),i64(),i32(),i32()},
+                    {public_site,word(2),word(3),word(4),flags,b_.CreateLoad(i32(),failure_field(record,6))});
             b_.CreateBr(done);
             b_.SetInsertPoint(done);
         }
@@ -6199,7 +6206,7 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
             for (const auto& type:unit.descriptors)
                 plan.descriptors.try_emplace(Partition::descriptor(type),type);
             bool limited=options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX;
-            replay_sites(code,*fn,unit,merged.sites,profile,profile || limited);
+            replay_sites(code,*fn,unit,merged.sites,profile,profile || limited,options.failure_details);
             units.push_back(found->second);
             ++reused;
         } else {

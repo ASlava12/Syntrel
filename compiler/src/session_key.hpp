@@ -233,7 +233,7 @@ class QueryKeyWriter {
     }
     std::vector<const Instruction*>* order_sites_{};
     void write(const Instruction& instruction) {
-        const auto& [result,op,args,literal,callee,site,index,variant,message,transfers,tasks,joins,sites]=instruction;
+        const auto& [result,op,args,literal,callee,site,index,variant,message,transfers,tasks,joins,sites,multiple]=instruction;
         // The proof session compares direction separately for each root.
         // Read/write identity and the position in the MIR remain exact.
         auto operation=op;
@@ -242,7 +242,7 @@ class QueryKeyWriter {
             if (op==Op::ReadLE) operation=Op::ReadBE;
             if (op==Op::WriteLE) operation=Op::WriteBE;
         }
-        fields(result,operation,args,literal,callee,site,index,variant,message,transfers,tasks,joins,sites);
+        fields(result,operation,args,literal,callee,site,index,variant,message,transfers,tasks,joins,sites,multiple);
     }
     void write(const Edge& edge) {
         const auto& [target,args]=edge;

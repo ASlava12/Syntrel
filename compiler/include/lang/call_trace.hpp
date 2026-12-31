@@ -17,19 +17,20 @@ struct ProcessFailure {
     const std::uint32_t* slot;
     std::uint64_t low{},high{},length{};
     enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16, ListWork=32, ModeShift=8 };
-    std::uint32_t flags{};
+    std::uint32_t flags{},caller{};
     bool present{};
     explicit ProcessFailure(const std::uint32_t* site):previous(std::exchange(current,this)),slot(site) {}
     ~ProcessFailure() { current=previous; }
     ProcessFailure(const ProcessFailure&)=delete;
     ProcessFailure& operator=(const ProcessFailure&)=delete;
     static void record(const std::uint32_t* site,std::uint64_t lo,std::uint64_t hi,
-                       std::uint64_t size,std::uint32_t mode) noexcept {
+                       std::uint64_t size,std::uint32_t mode,std::uint32_t caller_site) noexcept {
         if (!current || current->slot!=site) return;
         current->low=lo;
         current->high=hi;
         current->length=size;
         current->flags=mode;
+        current->caller=caller_site;
         current->present=true;
     }
     std::string position() const {
@@ -55,11 +56,11 @@ struct ProcessFailure {
         return current && current->present && (current->flags&ListWork)?
                static_cast<CostKind>(current->flags>>ModeShift):CostKind::None;
     }
-    // For list work the low half of high holds the operation. The high
-    // half can hold the nearest caller without changing the host ABI.
-    static constexpr unsigned CallerShift=32;
     static std::uint32_t work_caller() noexcept {
-        return work_mode()==CostKind::DetachNonlocal?static_cast<std::uint32_t>(current->high>>CallerShift):0;
+        return work_mode()==CostKind::DetachNonlocal?current->caller:0;
+    }
+    static std::uint32_t index_caller() noexcept {
+        return current && current->present && (current->flags&Present)?current->caller:0;
     }
     static std::string describe() {
         if (!current || !current->present) return {};

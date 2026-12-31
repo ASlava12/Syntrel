@@ -1908,7 +1908,8 @@ private:
             auto value=operation(e.kind==ExprKind::IndirectCall?Op::CallIndirect:Op::Call,std::move(type),args,e.span,e.callee);
             auto& inst=output_.blocks.at(state_.block).instructions.back();
             const auto first=order.begin()+call_argument_offset(inst.op);
-            if (std::count_if(first,order.end(),[&](auto i){return e.args[i].type.is_list();})>1) {
+            inst.multiple_lists=std::count_if(first,order.end(),[&](auto i){return e.args[i].type.is_list();})>1;
+            if (inst.multiple_lists || std::any_of(first,order.end(),[&](auto i){return e.args[i].type.is_integer();})) {
                 inst.argument_sites.reserve(order.end()-first);
                 for (auto it=first;it!=order.end();++it) inst.argument_sites.push_back(e.args[*it].span);
             }

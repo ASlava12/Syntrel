@@ -1,0 +1,8 @@
+function lookup(rows: List[List[Int]], r: Int, c: Int) -> Int:
+    return rows[r][c]
+
+function read_cell(column: Int, row: Int, data: List[List[Int]]) -> Int:
+    return lookup(data, row, column)
+
+val rows = [[1, 2], [3]]
+assert read_cell(row = 1, column = 0, data = rows) == 3

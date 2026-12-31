@@ -160,7 +160,7 @@ struct Frame {
             arg=next;
             frame=outer;
         }
-        if (argument_only && (!frame->incoming || arg>frame->incoming->argument_sites.size())) return nullptr;
+        if (argument_only && (!frame->incoming || !frame->incoming->multiple_lists || arg>frame->incoming->argument_sites.size())) return nullptr;
         if (frame->incoming) return &frame->incoming->argument_site(arg);
         return frame->cost_caller;
     }
@@ -1892,9 +1892,22 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     }
     } catch (const Diagnostic& failure) {
         bool core=failure.span.file==detail::iteration_file;
-        if (!core && !limits.trace_calls && failure.code!="E_LIMIT") throw;
+        if (!core && !limits.trace_calls && failure.code!="E_LIMIT" && failure.code!="E_INDEX") throw;
         auto primary=failure.span;
         auto related=failure.related;
+        if (failure.code=="E_INDEX" && !stack.empty() && stack.back().pc) {
+            const auto& leaf=stack.back();
+            const auto& inst=leaf.function->blocks[leaf.block].instructions.at(leaf.pc-1);
+            auto arg=detail::index_parameter(*leaf.function,inst);
+            const Span* origin=nullptr;
+            for (auto it=std::next(stack.rbegin());arg && it!=stack.rend() && it->pc;++it) {
+                const auto& call=it->function->blocks[it->block].instructions.at(it->pc-1);
+                if (!is_call(call.op) || library_site(call.span)) break;
+                origin=arg<=call.argument_sites.size()?&call.argument_site(arg,true):nullptr;
+                arg=detail::forwarded_parameter(*it->function,call,arg);
+            }
+            if (origin && inst.span==primary) related.push_back({"index passed here",*origin});
+        }
         if (failure.code=="E_LIMIT" && !stack.empty() && stack.back().pc) {
             const auto& frame=stack.back();
             const auto& instructions=frame.function->blocks[frame.block].instructions;

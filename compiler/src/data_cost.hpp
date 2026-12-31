@@ -19,6 +19,21 @@ inline std::size_t forwarded_parameter(const Function& fn,const Instruction& cal
     return 0;
 }
 
+// Only a directly supplied index has a caller to blame. In particular,
+// a literal or a computed value must not inherit another operand's site.
+inline std::size_t index_parameter(const Function& fn,const Instruction& inst) {
+    switch (inst.op) {
+    case Op::Index: case Op::CheckIndex: case Op::ReplaceIndex:
+    case Op::ListInsert: case Op::ListRemove:
+        if (!inst.literal && inst.operands.size()>1)
+            for (std::size_t j=0;j<fn.visible_parameter_count();++j)
+                if (fn.parameters[j].id==inst.operands[1]) return j+1;
+        break;
+    default:break;
+    }
+    return 0;
+}
+
 // Keyed by the update's unique result register across the function.
 struct ListOwner {
     std::vector<RelatedSpan> notes;

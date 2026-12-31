@@ -210,7 +210,7 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
     add("syntrel_profile_cost",&CostScope::record);
     add("syntrel_profile_push",&CostScope::push);
     add("syntrel_profile_pop",&CostScope::pop);
-    add("syntrel_process_failure",&detail::ProcessFailure::record);
+    add("syntrel_process_failure_v2",&detail::ProcessFailure::record);
     add("syntrel_trace_exchange",&detail::CallTrace::exchange);
     add("syntrel_stack_floor",&detail::stack_floor);
     add("syntrel_trace_join",&detail::CallTrace::join);

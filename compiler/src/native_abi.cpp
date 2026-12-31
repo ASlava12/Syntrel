@@ -252,6 +252,11 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
     if (text.location==NativeLocation::Entry || (text.location==NativeLocation::SiteOrEntry && !detail)) span=entry.span;
     if (text.location==NativeLocation::None) span={};
     std::vector<RelatedSpan> related;
+    if (status==SYNTREL_INDEX && detail) {
+        auto caller=detail::ProcessFailure::index_caller();
+        if (caller && caller<=entry.sites.size())
+            related.push_back({"index passed here",entry.sites[caller-1].span});
+    }
     if (status==SYNTREL_LIST_WORK && detail) {
         auto mode=detail::ProcessFailure::work_mode();
         if (mode==detail::CostKind::DetachShared || mode==detail::CostKind::DetachNonlocal ||

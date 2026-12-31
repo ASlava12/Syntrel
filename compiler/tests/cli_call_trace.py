@@ -88,16 +88,23 @@ ignore test()
 """
 
 
-def check_bounds(program, sites, detail, flags=()):
+def check_bounds(program, sites, detail, flags=(), origin=None):
     source.write_text(program)
     expected = sites if "--trace" in flags or "--data-cost" in flags else sites[:1]
     reference = verify([cli, "start", *flags, source], expected, "E_INDEX")
     def message(report):
         return next(line for line in report.splitlines() if line.startswith("error[E_INDEX]"))
+    def check_origin(report):
+        if origin is not None:
+            found = re.findall(r"^  index passed here: .*:(\d+:\d+)$", report, re.M)
+            assert found == ([origin] if origin else []), report
+    check_origin(reference)
     assert detail in message(reference), reference
-    subprocess.run([cli, "build", *flags, source, app], check=True, timeout=30)
+    build_flags = ["-O0"] if "--steps" in flags else []
+    subprocess.run([cli, "build", *build_flags, *flags, source, app], check=True, timeout=30)
     for command in [[cli, "start-jit", *flags, source], *([[app]] * 4)]:
         report = verify(command, expected, "E_INDEX")
+        check_origin(report)
         assert message(report) == message(reference) and report.count(detail) == 1, report
 
 
@@ -157,6 +164,19 @@ with tempfile.TemporaryDirectory() as work:
     source, app = root / "example.lsyn", root / "app"
     for level in ("-O0", "-O2"):
         trace_session(level)
+    example = Path(__file__).resolve().parents[2] / "docs/tutorial/examples/index_argument.lsyn"
+    column = example.read_text().replace("column = 0", "column = 1")
+    # Identical row and column values cannot be distinguished by comparing values.
+    for flags in ([], ["--trace"], ["--data-cost"], ["--trace", "--steps", "10000"]):
+        check_bounds(column, ["2:19", "5:12", "8:8"], "(index 1, length 1)", flags, "8:36")
+    check_bounds(column.replace("row = 1", "row = 2"), ["2:16"], "(index 2, length 2)", origin="8:24")
+    check_bounds(column.replace("[c]", "[c + 1]"), ["2:19"], "(index 2, length 1)", origin="")
+    check_bounds(column.replace("row, column)", "row, column + 1)"), ["2:19"],
+                 "(index 2, length 1)", origin="5:37")
+    indirect_index = column.replace("assert read_cell(row = 1, column = 1, data = rows)",
+        "val apply: (Int, Int, List[List[Int]]) -> Int effects [] = read_cell\nassert apply(1, 1, rows)")
+    check_bounds(indirect_index, ["2:19", "5:12", "9:8"], "(index 1, length 1)", ["--trace"], "9:14")
+
     # Both jobs fail. Keep the first observed job's value, source and trace.
     for flags in ([], ["--trace"], ["--data-cost"]):
         check_bounds(bounds_tasks, ["3:5", "12:5", "18:8"],

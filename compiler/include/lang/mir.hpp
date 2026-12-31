@@ -495,10 +495,11 @@ struct Instruction {
     std::vector<std::uint32_t> transferred{};
     std::vector<std::string> task_callees{}; // direct targets, operands flattened in declaration order
     TaskJoins joins{};
-    // Visible arguments in parameter order for calls with multiple lists.
+    // Visible arguments in parameter order for index and list diagnostics.
     std::vector<Span> argument_sites{};
-    const Span& argument_site(std::size_t arg) const {
-        return arg && arg<=argument_sites.size()?argument_sites[arg-1]:span;
+    bool multiple_lists{};
+    const Span& argument_site(std::size_t arg,bool index_input=false) const {
+        return (multiple_lists || index_input) && arg && arg<=argument_sites.size()?argument_sites[arg-1]:span;
     }
     friend bool operator==(const Instruction&, const Instruction&) = default;
 };

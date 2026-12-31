@@ -1,9 +1,9 @@
 #include "lang/call_trace.hpp"
 #include <stdint.h>
 
-extern "C" void syntrel_process_failure(const uint32_t* slot,uint64_t low,uint64_t high,
-                                      uint64_t length,uint32_t flags) noexcept {
-    lang::detail::ProcessFailure::record(slot,low,high,length,flags);
+extern "C" void syntrel_process_failure_v2(const uint32_t* slot,uint64_t low,uint64_t high,
+                                      uint64_t length,uint32_t flags,uint32_t caller) noexcept {
+    lang::detail::ProcessFailure::record(slot,low,high,length,flags,caller);
 }
 
 extern "C" uint32_t* syntrel_trace_exchange(uint32_t* buffer) noexcept {

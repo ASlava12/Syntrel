@@ -19,7 +19,7 @@ class InstructionArchive {
         std::vector<std::string> task_callees;
         TaskJoins joins;
         std::vector<Span> argument_sites;
-        bool literal;
+        bool multiple_lists, literal;
     };
     std::vector<Packed> instructions_;
     std::vector<std::size_t> counts_;
@@ -59,12 +59,12 @@ public:
             out->counts_.push_back(block.instructions.size());
             for (const auto& inst:block.instructions) {
                 // A new MIR field must be handled here and on restore.
-                const auto& [result,op,args,value,callee,span,index,variant,diagnostic,transfers,tasks,joins,sites]=inst;
+                const auto& [result,op,args,value,callee,span,index,variant,diagnostic,transfers,tasks,joins,sites,multiple]=inst;
                 if (!archived_types) out->types_.push_back(result.type);
                 if (value) out->literals_.push_back(*value);
                 out->instructions_.push_back({result.id,op,args,callee,
                     span,index,variant,diagnostic,transfers,
-                    tasks,joins,sites,value.has_value()});
+                    tasks,joins,sites,multiple,value.has_value()});
             }
         }
         for (const auto& inst:out->instructions_) charge.instruction_data(inst);
@@ -98,6 +98,7 @@ public:
                 inst.task_callees=p.task_callees;
                 inst.joins=p.joins;
                 inst.argument_sites=p.argument_sites;
+                inst.multiple_lists=p.multiple_lists;
             }
         }
     }
