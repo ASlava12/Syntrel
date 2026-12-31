@@ -6,6 +6,20 @@
 #include <unordered_set>
 
 namespace lang::detail {
+std::string_view list_operation(Op op) {
+    switch (op) {
+    case Op::List: return "list literal";
+    case Op::Add: return "list concat";
+    case Op::ListAppend: case Op::ListAppendCow: return "append";
+    case Op::ListInsert: return "insert";
+    case Op::ListRemove: return "remove";
+    case Op::ReplaceIndex: return "index update";
+    case Op::Slice: case Op::TrySlice: return "list/array slice";
+    case Op::Equal: case Op::NotEqual: return "list equality";
+    case Op::ProcessPipeline: return "pipeline statuses";
+    default: return "array";
+    }
+}
 bool collection_update(const Instruction& inst) {
     return inst.op==Op::ListAppend || inst.op==Op::ListAppendCow ||
         inst.op==Op::ListInsert || inst.op==Op::ListRemove ||

@@ -26,6 +26,7 @@ class JitProgram {
 public:
     static JitProgram compile(const VerifiedModule&,std::string_view entry,NativeOptions options={},JitLimits limits={});
     static JitProgram compile_process(const VerifiedModule&,NativeOptions options={},JitLimits limits={});
+    static JitProgram compile_profiled_process(const VerifiedModule&,NativeOptions options={},JitLimits limits={});
     ~JitProgram();
     JitProgram(JitProgram&&) noexcept;
     JitProgram& operator=(JitProgram&&) noexcept;
@@ -44,8 +45,10 @@ public:
     // Counters from this invocation, including completed charges before a diagnostic.
     syntrel_process_outcome execute_process(std::span<const uint8_t> packed_args,
                                             const syntrel_console_sink* sink,ExecutionMetrics* metrics) const;
+    syntrel_process_outcome execute_process(std::span<const uint8_t> packed_args,
+                                            const syntrel_console_sink* sink,ExecutionMetrics* metrics,DataCosts* costs) const;
 private:
-    static JitProgram compile_impl(const VerifiedModule&,std::string_view,NativeOptions,JitLimits,bool process);
+    static JitProgram compile_impl(const VerifiedModule&,std::string_view,NativeOptions,JitLimits,bool process,bool profile=false);
     struct Impl;
     std::unique_ptr<Impl> impl_;
     explicit JitProgram(std::unique_ptr<Impl>);

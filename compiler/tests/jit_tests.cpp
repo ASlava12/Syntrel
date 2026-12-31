@@ -26,6 +26,45 @@ VerifiedModule program(std::string_view body) {
     return hir::compile(frontend::parse(body,"jit.lsyn"));
 }
 Value big(std::string_view value) { return numeric::parse_integer(value); }
+void profiled_process() {
+    auto parent=program(R"LANG(var values = [1]
+ignore stdout.write_line("run")
+values.append(2)
+assert values.length() == 2
+)LANG");
+    auto child=program(R"LANG(val numbers = [1, 2, 3]
+assert numbers.length() == 0
+)LANG");
+    auto outer=JitProgram::compile_profiled_process(parent);
+    auto inner=JitProgram::compile_profiled_process(child);
+    struct Nested {
+        JitProgram& inner;
+        bool entered{},ok{};
+    } state{inner};
+    syntrel_console_sink sink{&state,[](void* context,uint32_t,const uint8_t*,uint64_t size,uint64_t* written)->int32_t {
+        auto& state=*static_cast<Nested*>(context);
+        *written=size;
+        if (state.entered) return 0;
+        state.entered=true;
+        DataCosts rows;
+        try {state.inner.execute_process({},nullptr,nullptr,&rows);}
+        catch (const Diagnostic& failure) {
+            state.ok=failure.code=="E_ASSERT" && rows.sites.size()==1 && rows.sites.begin()->second.bytes==152;
+        }
+        return 0;
+    }};
+    DataCosts rows;
+    ExecutionMetrics metrics;
+    for (unsigned i=0;i<2;++i) {
+        state.entered=state.ok=false;
+        outer.execute_process({},&sink,&metrics,&rows);
+        check(state.ok,"nested process captures only its charges before failure");
+        check(rows.sites.size()==2 && metrics.list_work_bytes==112,"restore enclosing recorder after callback failure");
+        for (const auto& entry:rows.sites) check(entry.second.calls==1,"each invocation resets profile");
+    }
+    auto ordinary=JitProgram::compile_process(parent);
+    reject("E_JIT",[&]{ordinary.execute_process({},&sink,&metrics,&rows);});
+}
 void test_outcomes() {
     const Span site{"checks.lsyn",10,16};
     const Diagnostic failed("E_ASSERT","unexpected result",site);
@@ -821,7 +860,7 @@ function chain(n: Int) -> Int:
 }
 int main() {
     try {
-        test_outcomes(); lifecycle(); local_releases(); exact_results(); managed_tasks(); budgets(); errors_and_snapshots(); dynamic_lists(); shared_identity(); callable_values(); closures();
+        profiled_process(); test_outcomes(); lifecycle(); local_releases(); exact_results(); managed_tasks(); budgets(); errors_and_snapshots(); dynamic_lists(); shared_identity(); callable_values(); closures();
         std::cout<<"JIT lifetime and budgets: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

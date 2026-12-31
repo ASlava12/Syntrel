@@ -220,11 +220,19 @@ void show_data_summary(const ExecutionMetrics& metrics,bool partial,bool jit) {
              <<" | peak live: List "<<metrics.peak_list_bytes<<", Text/Bytes "<<metrics.peak_blob_bytes
              <<", Int "<<metrics.peak_bigint_bytes<<"\n";
 }
-void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,const SourceProject& project,bool partial) {
-    show_data_summary(metrics,partial,false);
+void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,const SourceProject& project,bool partial,bool jit=false) {
+    show_data_summary(metrics,partial,jit);
     // The map's source order breaks ties deterministically.
     std::vector<decltype(costs.sites)::const_iterator> rows;
-    for (auto it=costs.sites.begin();it!=costs.sites.end();++it) rows.push_back(it);
+    auto remaining=metrics.list_work_bytes;
+    for (auto it=costs.sites.begin();it!=costs.sites.end();++it) {
+        rows.push_back(it);
+        // Blob outputs are independent of the list budget. Reconcile all
+        // charged rows before truncating to the ten most expensive sites.
+        if (std::get<4>(it->first)!="output")
+            remaining-=std::min(remaining,it->second.bytes);
+    }
+    if (remaining) std::cerr<<"  list work without a completed site: "<<remaining<<" bytes\n";
     std::stable_sort(rows.begin(),rows.end(),[](auto a,auto b){return a->second.bytes>b->second.bytes;});
     if (rows.size()>10) std::cerr<<"  showing 10 of "<<rows.size()<<" sites\n";
     for (std::size_t i=0;i<std::min<std::size_t>(10,rows.size());++i) {
@@ -2680,7 +2688,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="start" || command=="start-jit" || command=="check" || command=="build")
         out<<entry_help;
     if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n";
-    if (command=="start-jit") out<<"  --data-cost reports native list work and peak payload totals on stderr, without per-site rows.\n";
+    if (command=="start-jit") out<<"  --data-cost reports native logical work and output sizes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";
@@ -3097,7 +3105,9 @@ int main(int argc,char** argv) {
             };
             if (command=="start-jit") {
                 if (data_cost) process_options.process_limits.trace_calls=true;
-                auto program=JitProgram::compile_process(module,process_options);
+                auto program=data_cost?JitProgram::compile_profiled_process(module,process_options):
+                                       JitProgram::compile_process(module,process_options);
+                DataCosts costs;
                 std::vector<uint8_t> packed;
                 if (!f.parameters.empty()) packed=process_host::pack_argv(argc-first_arg,argv+first_arg,valid);
                 if (program.entry().io_runtime) prepare();
@@ -3105,14 +3115,15 @@ int main(int argc,char** argv) {
                 ExecutionMetrics metrics;
                 syntrel_process_outcome outcome{};
                 try {
-                    outcome=program.execute_process(packed,program.entry().io_runtime?&sink:nullptr,data_cost?&metrics:nullptr);
+                    outcome=program.execute_process(packed,program.entry().io_runtime?&sink:nullptr,
+                                                    data_cost?&metrics:nullptr,data_cost?&costs:nullptr);
                 } catch (const Diagnostic&) {
                     process_deadline.stop();
-                    if (data_cost) show_data_summary(metrics,true,true);
+                    if (data_cost) show_data_costs(costs,metrics,project,true,true);
                     throw;
                 }
                 process_deadline.stop();
-                if (data_cost) show_data_summary(metrics,false,true);
+                if (data_cost) show_data_costs(costs,metrics,project,false,true);
                 return entry_status(f.result,outcome);
             }
             auto args=entry_arguments(f,argc-first_arg,argv+first_arg);

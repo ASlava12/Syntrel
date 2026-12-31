@@ -4,6 +4,7 @@
 
 namespace lang::detail {
 std::unordered_set<Reg> growing_copies(const Function& fn);
+std::string_view list_operation(Op op);
 bool collection_update(const Instruction& inst);
 
 // A source explanation only. Never used to authorize storage reuse.

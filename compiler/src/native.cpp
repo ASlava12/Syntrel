@@ -617,6 +617,7 @@ class Generator {
     std::span<const Function* const> tests_{};
     unsigned integer_bits_;
     bool process_;
+    bool profile_costs_{};
     ExecutionLimits process_limits_;
     std::optional<ProcessSource> artifact_source_;
     NativeEntry entry_;
@@ -2374,6 +2375,8 @@ class Generator {
         b_.restoreIP(parent);
 
         llvm::Value* launch;
+        auto* work_before=profile_costs_ && managed && list_context_?
+            runtime("syntrel_list_work",i64(),{ptr()},{list_context_}):nullptr;
         if (managed) {
             auto ops=[&](bool enabled,const char* name)->llvm::Value* {
                 return enabled?runtime(name,ptr(),{},{}):null();
@@ -2384,6 +2387,9 @@ class Generator {
                  entry_.blob_runtime?blob_context_:null(),ops(entry_.blob_runtime,"syntrel_blob_task_ops"),
                  entry_.list_runtime?list_context_:null(),ops(entry_.list_runtime,"syntrel_list_task_ops")});
         } else launch=runtime("syntrel_tasks_run",i32(),{ptr(),ptr(),i32()},{callback,frame,b_.getInt32(n)});
+        // The parent receives the charges before inspecting worker failures.
+        if (work_before)
+            emit_cost(detail::CostKind::Workers,inst.op,location,work_before,nullptr,nullptr,nullptr);
         guard_code(b_.CreateICmpEQ(launch,status(0)),error_site,location,launch,return_type);
         llvm::Value* aggregate=zero(tuple);
         llvm::Value* failed=b_.getFalse();
@@ -3382,6 +3388,63 @@ class Generator {
         }
         }
     }
+    // Only instrument operations which themselves charge work. Calls are
+    // attributed at their leaves. Worker contexts report one aggregate.
+    detail::CostKind cost_kind(const Instruction& inst,const Type* source) {
+        using K=detail::CostKind;
+        const auto& type=inst.result.type;
+        switch (inst.op) {
+        case Op::Add: case Op::TextJoin: case Op::JoinList:
+            if (type.is_blob()) return type.is_text()?K::Text:K::Bytes;
+            if (!type.is_list()) return K::None;
+            break;
+        case Op::TrySlice: case Op::Slice:
+            if (source->is_blob()) return source->is_text()?K::Text:K::Bytes;
+            return K::Materialize;
+        case Op::List: case Op::ProcessPipeline:return K::Materialize;
+        case Op::Array: case Op::ArrayFill: case Op::ListToArray: case Op::BytesToArray:
+            return type.indirect_array()?K::Materialize:K::None;
+        case Op::Equal: case Op::NotEqual:return source->has_list_equality()?K::Compare:K::None;
+        case Op::ListAppend:return inst.transferred.empty()?K::Materialize:K::Reuse;
+        case Op::ReplaceIndex:if (!type.heap_sequence()) return K::None;break;
+        case Op::ListAppendCow: case Op::ListInsert: case Op::ListRemove:break;
+        default:return K::None;
+        }
+        // Ownership transfer alone cannot tell whether storage detached.
+        return inst.transferred.empty()?K::Materialize:K::Update;
+    }
+    void emit_cost(detail::CostKind kind,Op op,uint32_t location,llvm::Value* before,llvm::Value* result,
+                   llvm::Value* original,llvm::Value* shifted) {
+        using K=detail::CostKind;
+        auto tag=[&](K k){return b_.getInt32(static_cast<uint32_t>(k));};
+        llvm::Value* mode=tag(kind);
+        if (kind==K::Update) {
+            // Consuming runtime operations return the original list header
+            // on reuse (even if slots grew), or a fresh header on detach.
+            auto* inplace=shifted?b_.CreateSelect(shifted,tag(K::Shift),tag(K::Reuse)):
+                                  tag(op==Op::ListRemove?K::Shift:K::Reuse);
+            mode=b_.CreateSelect(b_.CreateICmpEQ(result,original),inplace,tag(K::Detach));
+        }
+        auto record=[&](llvm::Value* bytes) {
+            runtime("syntrel_jit_data_cost",b_.getVoidTy(),{i32(),i32(),i32(),i64()},
+                {b_.getInt32(location),b_.getInt32(static_cast<uint32_t>(op)),
+                 mode,bytes});
+        };
+        if (before) {
+            auto* after=runtime("syntrel_list_work",i64(),{ptr()},{list_context_});
+            record(b_.CreateSub(after,before));
+        } else if (op==Op::TrySlice) {
+            // Err has no initialized blob to inspect.
+            auto* fn=b_.GetInsertBlock()->getParent();
+            auto* ok=llvm::BasicBlock::Create(context_,"cost.slice.ok",fn);
+            auto* done=llvm::BasicBlock::Create(context_,"cost.slice.done",fn);
+            b_.CreateCondBr(b_.CreateIsNull(b_.CreateExtractValue(result,{0})),ok,done);
+            b_.SetInsertPoint(ok);
+            record(blob_length(b_.CreateExtractValue(result,{1,0})));
+            b_.CreateBr(done);
+            b_.SetInsertPoint(done);
+        } else record(blob_length(result));
+    }
     void trace_caller(const Function& f,llvm::Value* error_site,unsigned location,llvm::Value* synthetic) {
         if (!process_limits_.trace_calls || detail::iteration_core(f)) return;
         auto* primary=b_.CreateSelect(synthetic,error_site,null());
@@ -3553,6 +3616,17 @@ class Generator {
                 }
                 std::vector<llvm::Value*> args;
                 for (auto r : inst.operands) args.push_back(regs.at(r));
+                auto cost=detail::CostKind::None;
+                llvm::Value *before=nullptr,*previous_caller=nullptr,*shifted=nullptr;
+                if (profile_costs_) {
+                    cost=cost_kind(inst,inst.operands.empty()?nullptr:&types.at(inst.operands[0]));
+                    if (cost!=detail::CostKind::None && cost!=detail::CostKind::Text && cost!=detail::CostKind::Bytes) {
+                        if (list_context_) before=runtime("syntrel_list_work",i64(),{ptr()},{list_context_});
+                        else cost=detail::CostKind::None;
+                    }
+                    if (is_call(inst.op) && !inst.span.file.starts_with("<std.") && inst.span.file!=detail::iteration_file)
+                        previous_caller=runtime("syntrel_jit_cost_caller",i32(),{i32()},{b_.getInt32(location)});
+                }
                 llvm::Value* value=nullptr;
                 if (inst.op==Op::Constant)
                     value=literal(*inst.literal,error_site,location,f.result);
@@ -3739,6 +3813,7 @@ class Generator {
                 else if (inst.op==Op::ListInsert) {
                     auto* index=normalized_index(args[1],types.at(inst.operands[1]));
                     auto* slot=element_slot(inst.result.type.sequence_element(),args[2]);
+                    if (cost==detail::CostKind::Update) shifted=b_.CreateICmpULT(index,list_length(args[0]));
                     auto* inserted=inst.transferred.empty()
                         ?runtime("syntrel_list_insert",ptr(),{ptr(),ptr(),i64(),ptr()},{list_context_,args[0],index,slot})
                         :runtime("syntrel_list_insert_cow",ptr(),{ptr(),ptr(),i64(),ptr(),i32()},
@@ -4133,6 +4208,9 @@ class Generator {
                 }
                 default: codegen_error("operation not implemented by native backend");
                 }
+                if (previous_caller) runtime("syntrel_jit_cost_caller",i32(),{i32()},{previous_caller});
+                if (cost!=detail::CostKind::None)
+                    emit_cost(cost,inst.op,location,before,value,args.empty()?nullptr:args[0],shifted);
                 if (has_cow && creates_local_list(inst.op) && inst.result.type.is_list())
                     local_results.emplace(inst.result.id,b_.getInt32(1));
                 else if (has_cow && forwards_local_list(inst.op,inst.result.type))
@@ -4562,7 +4640,7 @@ class Generator {
         parameter_types.push_back(ptr()); // error site
         if (process_) {
             parameter_types={ptr(),i64(),ptr(),ptr(),ptr()};
-            if (mode==detail::ResultBuffer::Jit) parameter_types.insert(parameter_types.end(),5,ptr());
+            if (mode==detail::ResultBuffer::Jit || profile_costs_) parameter_types.insert(parameter_types.end(),5,ptr());
         }
         auto* signature=llvm::FunctionType::get(i32(),parameter_types,false);
         auto* wrapper=llvm::Function::Create(signature,llvm::GlobalValue::ExternalLinkage,
@@ -4584,7 +4662,7 @@ class Generator {
             list_work=b_.getInt64(limits.list_work_bytes);
             error_site=&*arg++;sink=&*arg++;
             io_limit=b_.getInt64(limits.io_bytes);io_written=null();
-            if (mode==detail::ResultBuffer::Jit) {
+            if (mode==detail::ResultBuffer::Jit || profile_costs_) {
                 peak=&*arg++;wrapper_blob_peak_=&*arg++;
                 wrapper_list_peak_=&*arg++;wrapper_list_work_=&*arg++;
                 io_written=&*arg++;
@@ -5046,6 +5124,7 @@ public:
     }
     NativeEntry run(detail::ResultBuffer mode,std::span<const Function* const> tests={},
                     const compiler_stack::Guard* decode_stack=nullptr) {
+        profile_costs_=mode==detail::ResultBuffer::ProfiledProcess;
         decode_stack_=decode_stack;
         tests_=tests;
         bare_stack_=mode==detail::ResultBuffer::BareStack;
@@ -5201,9 +5280,10 @@ detail::PreparedNative detail::prepare_native(const VerifiedModule& input,std::s
     const auto& root=input.function(name);
     return prepare(native_graph(input,root),root,options,false,{},SYNTREL_BUNDLE_GENERIC,mode);
 }
-detail::PreparedNative detail::prepare_jit_process(const VerifiedModule& input,const NativeOptions& options) {
+detail::PreparedNative detail::prepare_jit_process(const VerifiedModule& input,const NativeOptions& options,bool profile) {
     const auto& root=input.entrypoint();
-    auto generated=prepare(native_graph(input,root),root,options,true,{},SYNTREL_BUNDLE_GENERIC,ResultBuffer::Jit);
+    auto generated=prepare(native_graph(input,root),root,options,true,{},SYNTREL_BUNDLE_GENERIC,
+                           profile?ResultBuffer::ProfiledProcess:ResultBuffer::Jit);
     generated.module->getFunction("syntrel_process_entry")->setName(jit_process_symbol);
     return generated;
 }

@@ -155,20 +155,6 @@ Charge charge(const Value& value) {
     auto r=value.resources();
     return {r.bigint,r.blob,r.list};
 }
-std::string_view list_operation(Op op) {
-    switch (op) {
-    case Op::List: return "list literal";
-    case Op::Add: return "list concat";
-    case Op::ListAppend: case Op::ListAppendCow: return "append";
-    case Op::ListInsert: return "insert";
-    case Op::ListRemove: return "remove";
-    case Op::ReplaceIndex: return "index update";
-    case Op::Slice: case Op::TrySlice: return "list/array slice";
-    case Op::Equal: case Op::NotEqual: return "list equality";
-    case Op::ProcessPipeline: return "pipeline statuses";
-    default: return "array";
-    }
-}
 struct Budget {
     unsigned bits;
     std::size_t blob_bytes,list_elements,list_work;
@@ -204,14 +190,14 @@ struct Budget {
                 total+=std::min(amount.bigint,SIZE_MAX-total);
                 total+=std::min(amount.blob,SIZE_MAX-total);
                 auto needed=(total==SIZE_MAX?"at least ":"")+std::to_string(total);
-                auto detail=": "+std::string(list_operation(inst.op))+" ("+std::string(mode)+") needs "+
+                auto detail=": "+std::string(detail::list_operation(inst.op))+" ("+std::string(mode)+") needs "+
                     needed+" logical bytes, "+std::to_string(list_work)+" remaining";
                 throw Diagnostic("E_LIMIT","List work budget exhausted",inst.span,
                                  {{std::move(detail),inst.span,RelatedSpan::Kind::RuntimeDetail}});
             }
             remaining-=n;
         }
-        if (costs) record(inst.span,list_operation(inst.op),mode,list_work-remaining);
+        if (costs) record(inst.span,detail::list_operation(inst.op),mode,list_work-remaining);
         if (metrics) metrics->list_work_bytes+=list_work-remaining;
         list_work=remaining;
     }
@@ -1033,6 +1019,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 std::vector<Value> outputs;
                 outputs.reserve(n);
                 Charge peaks=budget.used;
+                std::exception_ptr worker_failure;
                 bool propagated=false;
                 for (std::size_t i=0;i<n;++i) {
                     auto& job=jobs[i];
@@ -1043,7 +1030,13 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     if (costs && spent) budget.record(inst.span,"task group","worker budget",spent);
                     if (metrics) metrics->list_work_bytes+=spent;
                     if (propagated) continue;
-                    if (job.failure) std::rethrow_exception(job.failure);
+                    if (job.failure) {
+                        // Settle all reserved shares and peaks before reporting
+                        // the first observed failure, as in the managed runtime.
+                        worker_failure=job.failure;
+                        propagated=true;
+                        continue;
+                    }
                     if (count_steps) limits.steps+=job.limits.steps;
                     if (count_files) file_remaining+=job.limits.file_io_bytes;
                     if (job.propagate && !job.output->bits.isZero()) {
@@ -1068,6 +1061,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     metrics->peak_blob_bytes=std::max(metrics->peak_blob_bytes,peaks.blob);
                     metrics->peak_list_bytes=std::max(metrics->peak_list_bytes,peaks.list);
                 }
+                if (worker_failure) std::rethrow_exception(worker_failure);
                 if (outputs.size()==n) {
                     auto tuple=Value::tuple(std::move(outputs));
                     if (inst.result.type.is_result()) {

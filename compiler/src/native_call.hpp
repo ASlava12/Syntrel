@@ -4,7 +4,7 @@
 #include "lang/native.hpp"
 
 namespace lang::detail {
-enum class ResultBuffer { Caller, GuardedCaller, Jit, BareStack };
+enum class ResultBuffer { Caller, GuardedCaller, Jit, ProfiledProcess, BareStack };
 // The embedding runtime must supply syntrel_stack_floor for guarded calls.
 NativeObject emit_guarded_object(const VerifiedModule&,std::string_view,const NativeOptions&);
 inline constexpr std::uint64_t host_wire_limit=128ull*1024*1024;

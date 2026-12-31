@@ -45,14 +45,15 @@ assert run("start-jit", lesson) == ("", "")
 run("start-jit", "--data-cost", "--data-cost", lesson, error="duplicate --data-cost")
 for example in (lesson, lesson.with_name("data_cost_branch.lsyn"), lesson.with_name("data_cost_calls.lsyn"),
                 lesson.with_name("data_cost_loop.lsyn")):
-    summary = run("start", "--data-cost", example)[1].splitlines()[1]
+    summary = run("start", "--data-cost", example)[1].splitlines()[1:]
     out, native = run("start-jit", "--data-cost", example)
-    assert not out and "JIT totals" in native and native.splitlines()[1:] == [summary], native
+    assert not out and "JIT totals" in native and native.splitlines()[1:] == summary, native
 for example, limit, work, position in ((lesson, 392, 352, ":6:5"),
                                       (lesson.with_name("data_cost_calls.lsyn"), 224, 224, ":4:13")):
     out, err = run("start-jit", "--data-cost", "--list-work-bytes", str(limit), example, error="E_LIMIT")
     assert not out and "Data cost (partial) | JIT totals" in err and f"list work: {work} |" in err, err
     assert "called from:" in err and example.name + position in err, err
+    assert "append (materialize)" not in err and "append (reuse)" in err, err
 
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "main.lsyn"
@@ -77,6 +78,8 @@ aliases()
 """)
     assert "otherwise detach" in run("check", "--data-cost", source)[1]
     assert "append (detach shared)" in run("start", "--data-cost", source)[1]
+    detached = run("start-jit", "--data-cost", source)[1]
+    assert "append (detach) | 152 bytes" in detached, detached
 
     source.write_text("""function build():
     var text = ""
@@ -93,6 +96,8 @@ build()
     assert "яя-ok" not in out and "concat:" in plan
     out, costs = run("start", "--data-cost", source)
     assert out == "яя-ok\n"
+    jit_out, jit_costs = run("start-jit", "--data-cost", source)
+    assert jit_out == out and jit_costs.splitlines()[1:] == costs.splitlines()[1:], jit_costs
     for row in ("Text concat (output) | 72 bytes | calls 8 | max 16",
                 "Bytes concat (output) | 36 bytes", "Text join (output) | 7 bytes",
                 "Text slice (output) | 4 bytes", "Bytes slice (output) | 4 bytes"):
@@ -108,6 +113,7 @@ build()
     source.write_text('var a = [1]\n' + 'a.append(1)\n' * 24)
     assert "showing 20 of 24 sites" in run("check", "--data-cost", source)[1]
     assert "showing 10 of 25 sites" in run("start", "--data-cost", source)[1]
+    assert "showing 10 of 25 sites" in run("start-jit", "--data-cost", source)[1]
 
     branch = lesson.with_name("data_cost_branch.lsyn")
     for report in (run("check", "--data-cost", branch)[1],
@@ -182,6 +188,8 @@ val outer = list.map([2, 3], count)
 assert outer[0] == 2 and outer[1] == 3
 """)
     report = run("start", "--data-cost", source)[1]
+    nested = run("start-jit", "--data-cost", source)[1]
+    assert nested.splitlines()[1:] == report.splitlines()[1:], nested
     for charge, line in ((200, "val inner"), (80, "val outer")):
         row = report.split(f"append (reuse) | {charge} bytes")[1].split("inside:")[0]
         assert line in row, report
@@ -249,6 +257,8 @@ build()
     assert plan.count(warning) == 3 and "repeated insertion" in plan and "left operand" in plan, plan
     assert "each append" in plan and "save length()" in plan, plan
     costs = run("start", "--data-cost", source)[1]
+    jit_costs = run("start-jit", "--data-cost", source)[1]
+    assert jit_costs.splitlines()[1:] == costs.splitlines()[1:], jit_costs
     for expected in ("insert (shift) | 1472", "insert (reuse) | 320", "list concat (reuse) | 1440",
                      "list concat (reuse) | 320", "append (materialize) | 2016"):
         assert expected in costs, costs
@@ -293,3 +303,51 @@ assert acc.byte_length() == 7
                           '    assert s.byte_length() > 0\nchain()\n')
         plan = run("check", "--data-cost", source)[1]
         assert "showing 20 of 5000" in plan and plan.count(warning) == (20 if repeated else 0), plan
+
+    source.write_text("""val s = "яxyz"
+assert s.try_slice(0, 5) == Err(SequenceError.OutOfBounds)
+assert s.try_slice(0, 2) == Ok("яx")
+val bytes = b"abc"
+assert bytes.try_slice(0, 0) == Ok(b"")
+assert bytes.try_slice(0, 4) == Err(SequenceError.OutOfBounds)
+""")
+    slices = run("start-jit", "--data-cost", source)[1]
+    assert slices.count("slice (output)") == 2 and "Text slice (output) | 3 bytes" in slices, slices
+    assert "Bytes slice (output) | 0 bytes | calls 1" in slices and "OutOfBounds" not in slices, slices
+
+    source.write_text("""function sum(n: Int) -> UInt[64]:
+    var a = [n]
+    a.append(n)
+    return a.length()
+
+function fork() -> UInt[64]:
+    effects [suspend]
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => sum(2))
+        val last = group.spawn(() => sum(3))
+        (group.join(first), group.join(last))
+    return a + b
+
+assert fork() == 4
+""")
+    tasks = run("start-jit", "--data-cost", source)[1]
+    assert "list work: 224" in tasks and "task group (group total) | 224 bytes | calls 1" in tasks, tasks
+    assert "append" not in tasks and "list literal" not in tasks, tasks
+    # Worker one spends 72 of 90 before failure. The parent cannot refund
+    # the unobserved second worker's reserved share of 90.
+    for driver in ("start", "start-jit"):
+        failed = run(driver, "--data-cost", "--list-work-bytes", "180", source, error="E_LIMIT")[1]
+        assert "list work: 162 |" in failed and " | 162 bytes |" in failed, failed
+        assert "without a completed site" not in failed and "a.append(n)" in failed, failed
+
+    source.write_text("""val b: Array[UInt[8], 4096] = array.fill(97, 4096)
+val raw = b.to_bytes()
+match raw.to_array(4096):
+    case Some(a):
+        assert a.to_bytes() == raw
+    case None:
+        assert false
+""")
+    arrays = run("start-jit", "--data-cost", source)[1]
+    assert arrays.count("array (materialize) | 135200 bytes") == 2 and "raw.to_array" in arrays, arrays
+    assert arrays.splitlines()[1:] == run("start", "--data-cost", source)[1].splitlines()[1:], arrays

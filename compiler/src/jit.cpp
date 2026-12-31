@@ -1,3 +1,4 @@
+#include "data_cost.hpp"
 #include "inferred_errors.hpp"
 #include "lang/call_trace.hpp"
 #include "lang/jit.hpp"
@@ -147,6 +148,55 @@ public:
     }
 };
 void zero_memory(void* dst,std::size_t size) { std::memset(dst,0,size); }
+// A synchronous invocation owns its recorder, even when a console callback
+// enters another JIT. Worker threads have their own payload contexts and
+// their parent records only the task group's combined list work.
+struct CostScope {
+    static inline thread_local CostScope* current{};
+    CostScope* previous=current;
+    const NativeEntry& entry;
+    DataCosts* costs;
+    uint32_t caller{};
+    bool failed{};
+    CostScope(const NativeEntry& info,DataCosts* output):entry(info),costs(output) {
+        if (costs) costs->sites.clear();
+        current=costs?this:nullptr;
+    }
+    ~CostScope() {current=previous;}
+    static uint32_t exchange(uint32_t site) noexcept {
+        if (!current) return 0;
+        auto old=current->caller;
+        current->caller=site;
+        return old;
+    }
+    static void record(uint32_t site,uint32_t opcode,uint32_t kind,uint64_t bytes) noexcept {
+        auto* scope=current;
+        if (!scope || scope->failed) return;
+        // Never unwind through generated machine code.
+        try {
+            using K=detail::CostKind;
+            auto op=static_cast<Op>(opcode);
+            auto category=static_cast<K>(kind);
+            const auto& sites=scope->entry.sites;
+            const auto& span=sites.at(site-1).span;
+            auto* origin=scope->caller?&sites.at(scope->caller-1).span:nullptr;
+            if (category==K::Text || category==K::Bytes) {
+                bool text=category==K::Text;
+                auto label=op==Op::Add?(text?"Text concat":"Bytes concat"):
+                    op==Op::Slice || op==Op::TrySlice?(text?"Text slice":"Bytes slice"):
+                    (text?"Text join":"Bytes join");
+                scope->costs->record(span,label,"output",bytes,origin);
+            } else if (bytes) {
+                if (category==K::Workers) scope->costs->record(span,"task group","group total",bytes,origin);
+                else {
+                    auto mode=category==K::Reuse?"reuse":category==K::Compare?"compare":
+                        category==K::Materialize?"materialize":category==K::Shift?"shift":"detach";
+                    scope->costs->record(span,detail::list_operation(op),mode,bytes,origin);
+                }
+            }
+        } catch (...) {scope->failed=true;}
+    }
+};
 void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool io,bool floating,bool files,bool capture) {
     llvm::orc::SymbolMap symbols;
     auto add=[&](const char* name,auto* function) {
@@ -160,6 +210,8 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
     add("memset",&std::memset);
     add("memcmp",&std::memcmp);
     add("bzero",&zero_memory);
+    add("syntrel_jit_data_cost",&CostScope::record);
+    add("syntrel_jit_cost_caller",&CostScope::exchange);
     add("syntrel_trace_exchange",&detail::CallTrace::exchange);
     add("syntrel_stack_floor",&detail::stack_floor);
     add("syntrel_trace_join",&detail::CallTrace::join);
@@ -394,6 +446,7 @@ struct JitProgram::Impl {
     NativeEntry entry;
     void* address{};
     detail::JitProcess process{};
+    bool profiled{};
     std::uint64_t result_limit{};
 };
 
@@ -408,12 +461,15 @@ JitProgram JitProgram::compile(const VerifiedModule& module,std::string_view nam
 JitProgram JitProgram::compile_process(const VerifiedModule& module,NativeOptions options,JitLimits limits) {
     return compile_impl(module,module.entrypoint().name,options,limits,true);
 }
-JitProgram JitProgram::compile_impl(const VerifiedModule& module,std::string_view name,NativeOptions options,JitLimits limits,bool process) {
+JitProgram JitProgram::compile_profiled_process(const VerifiedModule& module,NativeOptions options,JitLimits limits) {
+    return compile_impl(module,module.entrypoint().name,options,limits,true,true);
+}
+JitProgram JitProgram::compile_impl(const VerifiedModule& module,std::string_view name,NativeOptions options,JitLimits limits,bool process,bool profile) {
     auto host=llvm::Triple::normalize(llvm::sys::getDefaultTargetTriple());
     if (!options.target.empty() && llvm::Triple::normalize(options.target)!=host)
         throw Diagnostic("E_TARGET","in-process JIT requires the host target; use AOT for cross-compilation");
     options.target=host;
-    auto prepared=process?detail::prepare_jit_process(module,options):detail::prepare_native(module,name,options,detail::ResultBuffer::Jit);
+    auto prepared=process?detail::prepare_jit_process(module,options,profile):detail::prepare_native(module,name,options,detail::ResultBuffer::Jit);
     auto tm=llvm::orc::JITTargetMachineBuilder(prepared.target->getTargetTriple());
     tm.setCPU("generic").setRelocationModel(llvm::Reloc::PIC_);
     tm.setCodeGenOptLevel(options.optimization==NativeOptimization::O0?
@@ -461,6 +517,7 @@ JitProgram JitProgram::compile_impl(const VerifiedModule& module,std::string_vie
     if (!*address) throw Diagnostic("E_JIT","null native entry address",impl->entry.span);
     if (!accounting->snapshot().charged_bytes)
         throw Diagnostic("E_JIT","native entry bypassed JIT mapped segment accounting",impl->entry.span);
+    impl->profiled=profile;
     if (process) impl->process=address->toPtr<detail::JitProcess>();
     else impl->address=address->toPtr<void*>();
     return JitProgram(std::move(impl));
@@ -497,7 +554,13 @@ syntrel_process_outcome JitProgram::execute_process(std::span<const uint8_t> pac
 }
 syntrel_process_outcome JitProgram::execute_process(std::span<const uint8_t> packed_args,
                                                      const syntrel_console_sink* sink,ExecutionMetrics* metrics) const {
+    return execute_process(packed_args,sink,metrics,nullptr);
+}
+syntrel_process_outcome JitProgram::execute_process(std::span<const uint8_t> packed_args,
+                                                     const syntrel_console_sink* sink,ExecutionMetrics* metrics,DataCosts* costs) const {
     const auto& info=entry();
+    if (costs && !impl_->profiled) throw Diagnostic("E_JIT","data costs require compile_profiled_process",info.span);
+    CostScope scope(info,costs);
     if (!impl_->engine) throw Diagnostic("E_JIT","JIT program has been unloaded",info.span);
     if (!impl_->process) throw Diagnostic("E_JIT","ordinary JIT has no process entry",info.span);
     uint32_t site=0;
@@ -517,6 +580,7 @@ syntrel_process_outcome JitProgram::execute_process(std::span<const uint8_t> pac
         metrics->io_written_bytes=written;
     }
     if (status!=SYNTREL_OK) native_failure(info,status,site);
+    if (scope.failed) throw Diagnostic("E_JIT","incomplete data cost report",info.span);
     const Type* error=info.result.is_result()?&info.result.type_arguments[1]:nullptr;
     ProcessErrors layout(error);
     if (site || !valid_process_outcome(outcome,error!=nullptr,layout.variants.size(),layout.console))
