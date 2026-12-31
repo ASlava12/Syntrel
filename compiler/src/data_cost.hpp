@@ -5,6 +5,8 @@
 #include "lang/data_profile.hpp"
 
 namespace lang::detail {
+// Reject operations that may materialize Text/Bytes from runtime data.
+std::size_t check_no_blob_copy(const VerifiedModule& module,const Function& root);
 std::unordered_set<Reg> growing_copies(const Function& fn);
 std::optional<VerifiedModule> optimized_list_lengths(const VerifiedModule& module);
 inline void optimize_list_lengths(VerifiedModule& module) {

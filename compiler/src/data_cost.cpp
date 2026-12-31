@@ -13,6 +13,87 @@
 #include <unordered_set>
 
 namespace lang::detail {
+// Only admit audited MIR operations. Native aggregates retain blob handles,
+// and indexing reads a scalar. Literal initialization is outside this check.
+static const char* blob_copy_risk(const Instruction& inst) {
+    switch (inst.op) {
+    case Op::Add:
+        return inst.result.type.is_blob()?"concatenation may copy Text/Bytes payload":nullptr;
+    case Op::Constant: case Op::Sub: case Op::Mul: case Op::Equal: case Op::Less: case Op::Not:
+    case Op::Neg: case Op::FloorDiv: case Op::Mod: case Op::FloatDiv: case Op::FloatPower:
+    case Op::BitNot: case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr:
+    case Op::NotEqual: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual:
+    case Op::ConvertExact: case Op::TryConvert: case Op::Tuple: case Op::Project:
+    case Op::Product: case Op::ReplaceField: case Op::MakeVariant: case Op::IsVariant:
+    case Op::VariantProject: case Op::Require: case Op::Ensure: case Op::Assert:
+    case Op::WrapDistinct: case Op::UnwrapDistinct: case Op::TryConstruct:
+    // UTF-8 conversion validates or retags the same native handle.
+    case Op::EncodeUtf8: case Op::DecodeUtf8: case Op::ViewIndex: case Op::PreviousField:
+    case Op::ByteLength: case Op::ScalarLength: case Op::Index: case Op::GetIndex:
+    case Op::CodePoint: case Op::Array: case Op::ArrayLength: case Op::ArrayFill:
+    case Op::CheckIndex: case Op::ReplaceIndex: case Op::List: case Op::ListLength:
+    case Op::ListAppend: case Op::ListAppendCow: case Op::ListInsert: case Op::ListRemove:
+    case Op::ListToArray: case Op::RangeAdvance: case Op::TextNext: case Op::TextBounds:
+    case Op::FunctionRef: case Op::FunctionWiden: case Op::ClosureCreate:
+    case Op::CountByte: case Op::FindAnyByte: case Op::FindBytes: case Op::RFindBytes:
+    case Op::SkipAnyByte: case Op::EqIgnoreAsciiCase: case Op::StartsWith:
+    case Op::EndsWith: case Op::ContainsText: case Op::ReadLE: case Op::ReadBE:
+        return nullptr;
+    case Op::Slice: case Op::TrySlice: {
+        const auto& type=inst.result.type;
+        const auto& payload=inst.op==Op::TrySlice?type.type_arguments.front():type;
+        // A collection slice copies slots, including handles, but not blob contents.
+        if (!payload.is_blob()) return nullptr;
+        return "slice may copy Text/Bytes payload; read the original range by index";
+    }
+    case Op::TextByteSlice: case Op::TrimText: case Op::StripPrefix: case Op::StripSuffix:
+    case Op::SplitOnce: case Op::RSplitOnce:
+        return "substring may copy Text/Bytes payload";
+    case Op::AsciiLower: case Op::CharText: case Op::IntegerText: case Op::FloatText:
+    case Op::VariantText: case Op::JsonQuote: case Op::JsonReadString: case Op::ArrayToBytes:
+        return "conversion may materialize Text/Bytes payload";
+    case Op::BytesToArray:
+        return "array conversion may copy a Bytes payload";
+    case Op::JoinList: case Op::TextJoin:
+        return "join may copy Text/Bytes payload";
+    case Op::CallIndirect:
+        return "indirect call has no verified Text/Bytes copy bound";
+    case Op::TaskGroup:
+        return "task group has no verified Text/Bytes copy bound";
+    default:
+        return "operation has no verified Text/Bytes copy bound";
+    }
+}
+
+std::size_t check_no_blob_copy(const VerifiedModule& module,const Function& root) {
+    // Breadth-first traversal gives a shortest call chain. Mark on enqueue so
+    // recursion cannot exhaust the host stack or skip later blocks of a cycle.
+    std::unordered_map<std::string_view,const Function*> functions;
+    for (const auto& fn:module.get().functions) functions.emplace(fn.name,&fn);
+    struct Step {const Function* fn;std::size_t parent;const Span* call;};
+    std::vector<Step> work{{&root,0,nullptr}};
+    std::unordered_set<const Function*> seen{&root};
+    for (std::size_t i=0;i<work.size();++i) {
+        const auto& fn=*work[i].fn;
+        for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
+            if (inst.op==Op::Call) {
+                const auto* target=functions.at(inst.callee);
+                if (seen.insert(target).second) work.push_back({target,i,&inst.span});
+                continue;
+            }
+            if (auto* cause=blob_copy_risk(inst)) {
+                std::vector<RelatedSpan> notes;
+                for (auto j=i;j;j=work[j].parent)
+                    notes.push_back({"called from "+work[work[j].parent].fn->name,*work[j].call});
+                auto message="cannot verify --no-blob-copy for "+root.name;
+                if (&fn!=&root) message+=" in "+fn.name;
+                throw Diagnostic("E_BLOB_COPY",message+": "+cause,inst.span,std::move(notes));
+            }
+        }
+    }
+    return work.size();
+}
+
 IndexOrigins index_origins(const Function& fn) {
     // A missing entry is unresolved. An empty origin is final: either the
     // input is opaque or two paths disagree. Never ignore a literal edge.

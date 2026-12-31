@@ -2842,6 +2842,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
              <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
+             <<"  syntrel check --no-blob-copy <function> [file|directory]  Check native Text/Bytes payload copies\n"
              <<"  syntrel check [--data-cost [--list-work-bytes N] [--list-elements N] [--blob-bytes N] [--list-live-bytes N] [--blob-live-bytes N] [--bigint-live-bytes N]] [--trace] [file|directory]\n"
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
@@ -2982,6 +2983,7 @@ int main(int argc,char** argv) {
             return 0;
         }
         bool data_cost=false;
+        std::string no_blob_copy;
         std::set<std::string_view> budgets;
         // Package parsing shifts argv, so keep the original command for budget checks.
         const bool application=driver=="start" || driver=="start-jit" || driver=="build" ||
@@ -3147,6 +3149,10 @@ int main(int argc,char** argv) {
                         name.starts_with("macos-") || name=="openbsd-x64";
                     if (name!="macos-universal" && (!platform || build_target==name))
                         throw Diagnostic("E_TARGET","unsupported build target (see syntrel build --help)");
+                } else if (command=="check" && option=="--no-blob-copy") {
+                    if (!no_blob_copy.empty() || ++first>=argc || !*argv[first] || argv[first][0]=='-')
+                        throw Diagnostic("E_ARGUMENT","expected one --no-blob-copy <function>");
+                    no_blob_copy=argv[first];
                 } else if ((command=="check" || command=="start" || command=="start-jit" || command=="build") &&
                            (option=="--optimize-data" || option=="--optimize-list-lengths")) {
                     auto& enabled=option=="--optimize-data"?optimize_data:optimize_lengths;
@@ -3201,6 +3207,8 @@ int main(int argc,char** argv) {
             for (const auto& option:memory_options)
                 if (budgets.contains(option.name))
                     throw Diagnostic("E_ARGUMENT","check --"+std::string(option.name)+" requires --data-cost");
+        if (session && !no_blob_copy.empty())
+            throw Diagnostic("E_ARGUMENT","--no-blob-copy requires a single check without --session");
         if (session && !build_target.empty())
             throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
         if (command=="check" && reserve_growth && !data_cost)
@@ -3317,6 +3325,12 @@ int main(int argc,char** argv) {
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
         if (optimize_lengths) detail::optimize_list_lengths(module);
         if (command=="check") {
+            if (!no_blob_copy.empty()) {
+                const auto& root=module.function(project.name_for_command(no_blob_copy));
+                auto count=detail::check_no_blob_copy(module,root);
+                std::cout<<"No derived Text/Bytes payload copies: "<<display_symbol(root.name)
+                         <<" (functions checked: "<<count<<")\n";
+            }
             auto live_limits=ExecutionLimits::application();
             for (const auto& option:memory_options)
                 if (budgets.contains(option.name)) live_limits.*option.field=execution.*option.field;
