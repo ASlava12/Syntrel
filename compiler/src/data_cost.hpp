@@ -19,19 +19,32 @@ inline std::size_t forwarded_parameter(const Function& fn,const Instruction& cal
     return 0;
 }
 
-// Only a directly supplied index has a caller to blame. In particular,
-// a literal or a computed value must not inherit another operand's site.
-inline std::size_t index_parameter(const Function& fn,const Instruction& inst) {
+inline std::optional<Reg> index_operand(const Instruction& inst) {
     switch (inst.op) {
     case Op::Index: case Op::CheckIndex: case Op::ReplaceIndex:
     case Op::ListInsert: case Op::ListRemove:
-        if (!inst.literal && inst.operands.size()>1)
-            for (std::size_t j=0;j<fn.visible_parameter_count();++j)
-                if (fn.parameters[j].id==inst.operands[1]) return j+1;
+        if (!inst.literal && inst.operands.size()>1) return inst.operands[1];
         break;
     default:break;
     }
+    return {};
+}
+
+// Follow only an exact register identity. An arithmetic result is a
+// separate origin, even when it happens to equal a function argument.
+inline std::size_t index_parameter(const Function& fn,Reg index) {
+    for (std::size_t j=0;j<fn.visible_parameter_count();++j)
+        if (fn.parameters[j].id==index) return j+1;
     return 0;
+}
+inline bool index_calculation(const Instruction& inst) {
+    switch (inst.op) {
+    case Op::Add: case Op::Sub: case Op::Mul: case Op::Neg:
+    case Op::FloorDiv: case Op::Mod: case Op::Shl: case Op::Shr:
+    case Op::BitNot: case Op::BitAnd: case Op::BitOr: case Op::BitXor:
+        return inst.result.type.is_integer() && !inst.span.file.empty() && inst.span.file.front()!='<';
+    default:return false;
+    }
 }
 
 // Keyed by the update's unique result register across the function.

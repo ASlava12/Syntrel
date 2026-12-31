@@ -649,7 +649,7 @@ class Generator {
     bool process_;
     bool profile_costs_{};
     bool failure_details_{};
-    uint32_t index_parameter_{};
+    uint32_t index_parameter_{},index_calculation_{};
     ExecutionLimits process_limits_;
     std::optional<ProcessSource> artifact_source_;
     NativeEntry entry_;
@@ -1986,6 +1986,7 @@ class Generator {
             flags=b_.CreateOr(flags,b_.CreateSelect(negative,b_.getInt32(Info::Negative),b_.getInt32(0)));
             bits=b_.CreateSelect(negative,b_.CreateNeg(bits),bits);
         }
+        if (index_calculation_) flags=b_.CreateOr(flags,b_.getInt32(Info::Computed));
         if (text) flags=b_.CreateOr(flags,b_.getInt32(Info::Text));
         if (mutation==Op::ListInsert) flags=b_.CreateOr(flags,b_.getInt32(Info::Insert));
         b_.CreateStore(b_.CreateOr(flags,b_.getInt32(Info::Present)),failure_field(error_site,1));
@@ -1993,7 +1994,9 @@ class Generator {
         b_.CreateStore(b_.CreateTrunc(b_.CreateLShr(bits,64),i64()),failure_field(error_site,3));
         b_.CreateStore(length(),failure_field(error_site,4));
         b_.CreateStore(b_.getInt32(index_parameter_),failure_field(error_site,5));
-        b_.CreateStore(b_.getInt32(0),failure_field(error_site,6));
+        // A computed index has no forwarding parameter. The unwinder
+        // preserves its producer site through every caller and task join.
+        b_.CreateStore(site_number(index_calculation_),failure_field(error_site,6));
         b_.CreateAlignedStore(failure_site(location),error_site,llvm::Align(1));
         b_.CreateRet(outcome(result,status(SYNTREL_INDEX),zero(result)));
         b_.SetInsertPoint(ok);
@@ -3847,6 +3850,7 @@ class Generator {
             bool finish_division=false;
             const Instruction* projected=nullptr;
             std::size_t paid_until=0;
+            llvm::SmallDenseMap<Reg,uint32_t,8> calculations;
             // The lookahead needs operand types before emitting their definitions.
             for (const auto& inst:block.instructions) types.emplace(inst.result.id,inst.result.type);
             for (std::size_t pos=0;pos<block.instructions.size();++pos) {
@@ -3858,7 +3862,14 @@ class Generator {
                 entry_.sites.back().nonlocal_count=info.nonlocal_count;
                 // Keep parameter order adjacent to the call for failure_caller
                 // and replay_sites. Calls end any prepaid run of steps.
-                index_parameter_=failure_details_?detail::index_parameter(f,inst):0;
+                index_parameter_=index_calculation_=0;
+                if (failure_details_) {
+                    if (auto input=detail::index_operand(inst)) {
+                        index_parameter_=detail::index_parameter(f,*input);
+                        if (!index_parameter_) index_calculation_=calculations.lookup(*input);
+                    }
+                    if (detail::index_calculation(inst)) calculations[inst.result.id]=location;
+                }
                 if ((failure_details_ || (profile_costs_ && inst.multiple_lists)) && !inst.argument_sites.empty()) {
                     for (const auto& span:inst.argument_sites) site(span,f.name);
                     if (compact_sites()) argument_counts_[location]=inst.argument_sites.size();

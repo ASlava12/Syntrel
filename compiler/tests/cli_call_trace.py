@@ -88,13 +88,16 @@ ignore test()
 """
 
 
-def check_bounds(program, sites, detail, flags=(), origin=None):
+def check_bounds(program, sites, detail, flags=(), origin=None, computed=None):
     source.write_text(program)
     expected = sites if "--trace" in flags or "--data-cost" in flags else sites[:1]
     reference = verify([cli, "start", *flags, source], expected, "E_INDEX")
     def message(report):
         return next(line for line in report.splitlines() if line.startswith("error[E_INDEX]"))
     def check_origin(report):
+        if computed is not None or origin is not None:
+            calculations = re.findall(r"^  index computed here: .*:(\d+:\d+)$", report, re.M)
+            assert calculations == ([computed] if computed else []), report
         if origin is not None:
             found = re.findall(r"^  index passed here: .*:(\d+:\d+)$", report, re.M)
             assert found == ([origin] if origin else []), report
@@ -170,7 +173,15 @@ with tempfile.TemporaryDirectory() as work:
     for flags in ([], ["--trace"], ["--data-cost"], ["--trace", "--steps", "10000"]):
         check_bounds(column, ["2:19", "5:12", "8:8"], "(index 1, length 1)", flags, "8:36")
     check_bounds(column.replace("row = 1", "row = 2"), ["2:16"], "(index 2, length 2)", origin="8:24")
-    check_bounds(column.replace("[c]", "[c + 1]"), ["2:19"], "(index 2, length 1)", origin="")
+    check_bounds(column.replace("[c]", "[c + 1]"), ["2:19"], "(index 2, length 1)", origin="", computed="2:22")
+    calculation = example.with_name("index_calculation.lsyn").read_text().replace("rows, 0, 0", "rows, 1, 0")
+    for flags in ([], ["--trace"], ["--data-cost"], ["--trace", "--steps", "10000"]):
+        check_bounds(calculation, ["3:19", "6:8"], "(index 1, length 1)", flags, "", "2:17")
+    check_bounds(calculation.replace("c + 1", "c - 1"), ["3:19"], "(index -1, length 1)",
+                 origin="", computed="2:17")
+    check_bounds(calculation.replace("c + 1", "(c + 1) * 2"), ["3:19"], "(index 2, length 1)",
+                 origin="", computed="2:23")
+    check_bounds(calculation.replace("c + 1", "1"), ["3:19"], "(index 1, length 1)", origin="")
     check_bounds(column.replace("row, column)", "row, column + 1)"), ["2:19"],
                  "(index 2, length 1)", origin="5:37")
     indirect_index = column.replace("assert read_cell(row = 1, column = 1, data = rows)",

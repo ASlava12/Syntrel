@@ -16,7 +16,7 @@ struct ProcessFailure {
     ProcessFailure* previous;
     const std::uint32_t* slot;
     std::uint64_t low{},high{},length{};
-    enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16, ListWork=32, ModeShift=8 };
+    enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16, ListWork=32, Computed=64, ModeShift=8 };
     std::uint32_t flags{},caller{};
     bool present{};
     explicit ProcessFailure(const std::uint32_t* site):previous(std::exchange(current,this)),slot(site) {}
@@ -59,7 +59,10 @@ struct ProcessFailure {
     static std::uint32_t work_caller() noexcept {
         return work_mode()==CostKind::DetachNonlocal?current->caller:0;
     }
-    static std::uint32_t index_caller() noexcept {
+    static const char* index_label() noexcept {
+        return current && (current->flags&Computed)?"index computed here":"index passed here";
+    }
+    static std::uint32_t index_origin() noexcept {
         return current && current->present && (current->flags&Present)?current->caller:0;
     }
     static std::string describe() {

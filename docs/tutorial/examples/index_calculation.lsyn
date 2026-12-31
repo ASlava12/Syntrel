@@ -1,0 +1,6 @@
+function next_cell(rows: List[List[Int]], r: Int, c: Int) -> Int:
+    val pos = c + 1
+    return rows[r][pos]
+
+val rows = [[1, 2], [3]]
+assert next_cell(rows, 0, 0) == 2

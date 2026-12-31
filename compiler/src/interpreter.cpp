@@ -1898,7 +1898,18 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
         if (failure.code=="E_INDEX" && !stack.empty() && stack.back().pc) {
             const auto& leaf=stack.back();
             const auto& inst=leaf.function->blocks[leaf.block].instructions.at(leaf.pc-1);
-            auto arg=detail::index_parameter(*leaf.function,inst);
+            auto input=detail::index_operand(inst);
+            auto arg=input?detail::index_parameter(*leaf.function,*input):0;
+            if (input && !arg && inst.span==primary) {
+                const auto& instructions=leaf.function->blocks[leaf.block].instructions;
+                for (auto i=leaf.pc-1;i>0;--i) {
+                    const auto& producer=instructions[i-1];
+                    if (producer.result.id!=*input) continue;
+                    if (detail::index_calculation(producer))
+                        related.push_back({"index computed here",producer.span});
+                    break;
+                }
+            }
             const Span* origin=nullptr;
             for (auto it=std::next(stack.rbegin());arg && it!=stack.rend() && it->pc;++it) {
                 const auto& call=it->function->blocks[it->block].instructions.at(it->pc-1);

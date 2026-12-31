@@ -1016,10 +1016,13 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_arguments.lsyn", "400", ("2:5", "6:5", "10:1"), "Data cost (partial)", "b = inout", "10:16"),
         ("data_cost_arguments.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "b = inout", "10:16"),
         ("index_argument.lsyn", None, ("2:19", "8:8"), "index passed here", "column = 1", "8:36"),
+        ("index_calculation.lsyn", None, ("4:19", "7:8"), "index computed here", "    val pos", "2:17"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "index_argument.lsyn":
             branch = branch.replace("column = 0", "column = 1")
+        if example == "index_calculation.lsyn":
+            branch = branch.replace("rows, 0, 0", "rows, 1, 0").replace("    return", "\n    return")
         if example == "data_cost_condition.lsyn":
             branch = branch.replace("if remember:\n", "if remember:\n\n")
         if example == "data_cost_parameter.lsyn":
@@ -1056,7 +1059,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
                     if i == 2:
                         assert "AOT object reused" in "".join(log), log
                         source.unlink()
-                    _, report = execute(app, status=1 if limit or example == "index_argument.lsyn" else 0)
+                    _, report = execute(app, status=1 if limit or example.startswith("index_") else 0)
                     assert all("main.lsyn:" + loc in report for loc in positions), report
                     assert f"main.lsyn:{int(row) + int(i > 0)}:{column}" in report, report
                     assert report.count(label) == 1, report
