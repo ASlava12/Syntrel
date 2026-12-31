@@ -557,9 +557,9 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
     NativeSite result{inst.span,fn.name,arithmetic_site(inst),inst.diagnostic};
     if (explain_work && inst.transferred.empty() && detail::collection_update(inst))
         result.list_notes=detail::previous_value_uses(*code.module,fn,block,pc);
-    else if (auto it=owners.find(pc);it!=owners.end()) {
+    else if (auto it=owners.find(inst.result.id);it!=owners.end()) {
         result.diagnostic=list_owner_tag;
-        result.list_notes.push_back(it->second);
+        result.list_notes=it->second;
     }
     if ((inst.op==Op::Index || inst.op==Op::Slice) && is_text(inst.operands.front()))
         result.diagnostic=text_bounds_site;
@@ -589,13 +589,13 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
     const auto& reached=code.blocks.at(fn.name);
     const auto start=sites.size();
     auto extra=unit.callee_sites.begin();
+    const auto owners=explain_work?detail::list_owners(*code.module,fn):detail::ListOwners{};
     // Replay has no LLVM register table. Retain only the source-type bit
     // needed to distinguish Text from, for example, List[Char].
     std::unordered_set<Reg> text;
     for (const auto& p:fn.parameters) if (p.type.is_text()) text.insert(p.id);
     for (std::size_t n=0;n<fn.blocks.size();++n) if (reached[n]) {
         const auto& block=fn.blocks[n];
-        const auto owners=explain_work?detail::list_owners(block):detail::ListOwners{};
         for (const auto& p:block.parameters) if (p.type.is_text()) text.insert(p.id);
         for (std::size_t pc=0;pc<block.instructions.size();++pc) {
             const auto& inst=block.instructions[pc];
@@ -3735,6 +3735,8 @@ class Generator {
                 if (!owned.empty()) parameter_registers.emplace(p.id,std::move(owned));
             } else handles(p.type,regs.at(p.id),parameter_owned);
         }
+        const bool explain_work=failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX;
+        const auto owners=explain_work?detail::list_owners(*code_.module,f):detail::ListOwners{};
         for (std::size_t n=0;n<f.blocks.size();++n) if (reached[n]) {
             b_.SetInsertPoint(blocks[n]);
             const auto& block=f.blocks[n];
@@ -3760,8 +3762,6 @@ class Generator {
                 own(p.id,p.type,regs.at(p.id));
             }
             for (const auto& p:block.parameters) own(p.id,p.type,regs.at(p.id));
-            const bool explain_work=failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX;
-            const auto owners=explain_work?detail::list_owners(block):detail::ListOwners{};
             bool finish_division=false;
             const Instruction* projected=nullptr;
             std::size_t paid_until=0;

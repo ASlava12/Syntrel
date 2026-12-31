@@ -1,0 +1,12 @@
+function keep(borrow items: List[Int]) -> List[List[Int]]:
+    return [items]
+
+function change(flag: Bool):
+    var a = [1, 2]
+    val b = keep(a)
+    if flag:
+        assert b.length() == 1
+    a.append(3)
+    assert b[0].length() == 2
+
+change(true)

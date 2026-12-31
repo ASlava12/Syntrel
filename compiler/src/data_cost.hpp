@@ -10,8 +10,9 @@ WorkOperation work_operation(Op op);
 std::string_view list_operation(Op op);
 bool collection_update(const Instruction& inst);
 
-using ListOwners=std::unordered_map<std::size_t,RelatedSpan>;
-ListOwners list_owners(const Block& block);
+// Keyed by the update's unique result register across the function.
+using ListOwners=std::unordered_map<Reg,std::vector<RelatedSpan>>;
+ListOwners list_owners(const VerifiedModule& module,const Function& fn);
 
 // A source explanation only. Never used to authorize storage reuse.
 std::vector<RelatedSpan> previous_value_uses(const VerifiedModule& module,const Function& fn,

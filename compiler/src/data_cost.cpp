@@ -2,6 +2,7 @@
 #include "register_order.hpp"
 #include <algorithm>
 #include <deque>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -177,18 +178,51 @@ Use first_read(const Function& fn,BlockId start,std::size_t after,Reg source) {
 }
 }
 
-// One lifetime per outer list, shared across consuming updates that
-// preserve all old elements. Other transfers and block exits end the proof.
-// Keep the original capture span even across a long series of appends.
-ListOwners list_owners(const Block& block) {
-    ListOwners result;
-    struct Holder {std::size_t lifetime; const Span* span;};
-    std::vector<bool> live;
+namespace {
+struct Capture {
+    const Span* span;
+    const Span* call{};
+    bool operator==(const Capture&) const=default;
+};
+// (outer list, child list) in the destination block's register space.
+using Captures=std::map<std::pair<Reg,Reg>,Capture>;
+using Returned=std::vector<std::pair<std::size_t,const Span*>>;
+using Summaries=std::unordered_map<const Function*,Returned>;
+
+// Only direct parameters in the actual returned literal are evidence.
+// Do not recurse into the call graph or infer captures from the return type.
+Returned returned_elements(const Function& fn) {
+    Returned result;
+    if (fn.blocks.size()!=1) return result;
+    const auto& block=fn.blocks.front();
+    if (block.exit.kind!=ExitKind::Return) return result;
+    for (const auto& inst:block.instructions) {
+        if (inst.result.id!=block.exit.value || inst.op!=Op::List || inst.index) continue;
+        std::unordered_set<Reg> elements(inst.operands.begin(),inst.operands.end());
+        for (std::size_t i=0;i<fn.parameters.size();++i)
+            if (elements.contains(fn.parameters[i].id)) result.emplace_back(i,&inst.span);
+    }
+    return result;
+}
+
+// One lifetime per outer list across consuming updates that preserve its
+// old elements. Carry the original capture through a series of appends.
+void analyze_block(const VerifiedModule& module,const Function& fn,const Block& block,
+                   const Captures& incoming,Summaries& summaries,ListOwners& result,
+                   std::vector<std::optional<Captures>>& inputs) {
+    struct Holder {std::size_t lifetime; Capture origin;};
+    std::vector<std::optional<Reg>> live;
     std::unordered_map<Reg,std::size_t> lifetimes;
     std::unordered_map<Reg,std::vector<Holder>> holders;
     auto drop=[&](Reg value) {
-        if (auto node=lifetimes.extract(value);node) live[node.mapped()]=false;
+        if (auto node=lifetimes.extract(value);node) live[node.mapped()].reset();
     };
+    auto retain=[&](Reg outer,Reg value,Capture origin) {
+        auto [it,fresh]=lifetimes.try_emplace(outer,live.size());
+        if (fresh) live.push_back(outer);
+        holders[value].push_back({it->second,origin});
+    };
+    for (auto& [pair,origin]:incoming) retain(pair.first,pair.second,origin);
     auto release=block.releases.begin();
     for (std::size_t pc=0;pc<block.instructions.size();++pc) {
         const auto& inst=block.instructions[pc];
@@ -200,8 +234,12 @@ ListOwners list_owners(const Block& block) {
             if (auto it=holders.find(inst.operands.front());it!=holders.end()) {
                 auto& stack=it->second;
                 while (!stack.empty() && !live[stack.back().lifetime]) stack.pop_back();
-                if (!stack.empty())
-                    result.emplace(pc,RelatedSpan{"another list retains this value here",*stack.back().span});
+                if (!stack.empty()) {
+                    auto origin=stack.back().origin;
+                    auto& notes=result[inst.result.id];
+                    if (origin.call) notes.push_back({"returned list retains the argument here",*origin.call});
+                    notes.push_back({"another list retains this value here",*origin.span});
+                }
             }
         }
         const bool append=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow || inst.op==Op::ListInsert;
@@ -210,23 +248,97 @@ ListOwners list_owners(const Block& block) {
             auto value=inst.operands[i];
             if (i==0 && nested && (append || inst.op==Op::Add)) {
                 if (auto node=lifetimes.extract(value);node) {
+                    live[node.mapped()]=inst.result.id;
                     node.key()=inst.result.id;
                     lifetimes.insert(std::move(node));
                 }
             } else drop(value);
         }
         if (!nested) continue;
-        auto retain=[&](Reg value) {
-            auto [it,fresh]=lifetimes.try_emplace(inst.result.id,live.size());
-            if (fresh) live.push_back(true);
-            holders[value].push_back({it->second,&inst.span});
-        };
         // Mixed literals can contain expanded runs rather than direct elements.
         if (inst.op==Op::List && !inst.index) {
-            for (auto value:inst.operands) retain(value);
+            for (auto value:inst.operands) retain(inst.result.id,value,{&inst.span});
         } else if (append || inst.op==Op::ReplaceIndex) {
-            retain(inst.operands.back());
+            retain(inst.result.id,inst.operands.back(),{&inst.span});
+        } else if (inst.op==Op::Call) {
+            const auto& callee=module.function(inst.callee);
+            auto [it,fresh]=summaries.try_emplace(&callee);
+            if (fresh) it->second=returned_elements(callee);
+            for (auto [i,span]:it->second) retain(inst.result.id,inst.operands.at(i),{span,&inst.span});
         }
+    }
+
+    for (const auto& edge:block.exit.edges) {
+        auto& input=inputs[edge.target];
+        if (input && input->empty()) continue;
+        Captures outgoing;
+        if (!lifetimes.empty()) {
+            const auto& params=fn.blocks[edge.target].parameters;
+            std::unordered_map<Reg,Reg> rename;
+            for (std::size_t i=0;i<params.size();++i)
+                rename.try_emplace(edge.arguments[i],params[i].id);
+            for (auto& [value,stack]:holders) {
+                auto child=rename.find(value);
+                if (child==rename.end()) continue;
+                for (auto& record:stack) {
+                    auto outer=live[record.lifetime];
+                    if (!outer) continue;
+                    auto target=rename.find(*outer);
+                    if (target!=rename.end())
+                        outgoing.insert_or_assign({target->second,child->second},record.origin);
+                }
+            }
+        }
+        // Every predecessor must agree on both registers and the capture.
+        if (!input) input=std::move(outgoing);
+        else std::erase_if(*input,[&](const auto& item) {
+            auto it=outgoing.find(item.first);
+            return it==outgoing.end() || it->second!=item.second;
+        });
+    }
+}
+}
+
+ListOwners list_owners(const VerifiedModule& module,const Function& fn) {
+    ListOwners result;
+    bool nested=false;
+    for (const auto& block:fn.blocks) {
+        for (const auto& inst:block.instructions)
+            if (inst.result.type.is_list() && inst.result.type.elements.front().is_list()) {
+                nested=true;
+                break;
+            }
+        if (nested) break;
+    }
+    if (!nested) return result;
+    Summaries summaries;
+    std::vector<std::optional<Captures>> inputs(fn.blocks.size());
+    // Iterative reverse postorder. A backedge supplies no proof, so even
+    // the first pass through a loop cannot inherit a stale pre-loop holder.
+    std::vector<unsigned char> state(fn.blocks.size());
+    std::vector<BlockId> order;
+    std::vector<std::pair<BlockId,std::size_t>> pending{{0,0}};
+    state[0]=1;
+    while (!pending.empty()) {
+        auto& [id,next]=pending.back();
+        const auto& edges=fn.blocks[id].exit.edges;
+        if (next==edges.size()) {
+            state[id]=2;
+            order.push_back(id);
+            pending.pop_back();
+        } else {
+            auto target=edges[next++].target;
+            if (state[target]==1) inputs[target].emplace();
+            if (state[target]==0) {
+                state[target]=1;
+                pending.emplace_back(target,0);
+            }
+        }
+    }
+    inputs[0].emplace();
+    for (auto it=order.rbegin();it!=order.rend();++it) {
+        analyze_block(module,fn,fn.blocks[*it],*inputs[*it],summaries,result,inputs);
+        inputs[*it]->clear(); // ignore any later backedge
     }
     return result;
 }

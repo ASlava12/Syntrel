@@ -126,6 +126,58 @@ with tempfile.TemporaryDirectory() as work:
         observed = run("start", "--data-cost", source)[1]
         assert (owner in plan) == ("(detach shared)" in observed), (source.read_text(), plan, observed)
 
+    # Both the holder and its child must survive the join with the same origin.
+    captured = lesson.with_name("data_cost_owner.lsyn").read_text()
+    shared = "append (detach shared) needs 152 logical bytes, 142 remaining"
+    for flag in ("true", "false"):
+        source.write_text(captured.replace("change(true)", f"change({flag})"))
+        for report in [run("check", "--data-cost", source)[1], *check_credit(430, shared)]:
+            for marker in (owner, "returned list retains the argument here", ":9:5", ":6:13", ":2:12"):
+                assert report.count(marker) == 1, report
+
+    divergent = captured.replace("val b = keep(a)", "var b = [a]").replace(
+        "assert b.length() == 1", "b = [[9]]").replace("b[0].length() == 2", "b.length() == 1")
+    source.write_text(divergent)
+    for report in [run("check", "--data-cost", source)[1],
+                   *check_credit(535, "append (reuse) needs 40 logical bytes, 39 remaining")]:
+        assert owner not in report, report
+    source.write_text(divergent.replace("change(true)", "change(false)"))
+    for report in [run("check", "--data-cost", source)[1], *check_credit(430, shared)]:
+        assert owner not in report, report
+
+    # A returned literal of the same type need not contain the input.
+    source.write_text(captured.replace("return [items]", "return [[9]]"))
+    for report in [run("check", "--data-cost", source)[1],
+                   *check_credit(359, "append (reuse) needs 40 logical bytes, 39 remaining")]:
+        assert owner not in report and "returned list retains" not in report, report
+    source.write_text(divergent.replace("if flag:", "for i in range(0, 2):"))
+    assert owner not in run("check", "--data-cost", source)[1]
+
+    # Parameter order and edge arguments must agree, even for identical types.
+    for returned, swap, change, flag in product(
+            ("first", "second"), (True, False),
+            ("assert b.length() == 1", "b = [[9]]", "a = [3, 4]", "b.append([9])"), ("true", "false")):
+        source.write_text(f"""function keep(borrow first: List[Int], borrow second: List[Int]) -> List[List[Int]]:
+    return [{returned}]
+
+function change(flag: Bool):
+    var a = [1, 2]
+    val other = [4, 5]
+    var b = keep({'other, a' if swap else 'a, other'})
+    if flag:
+        {change}
+    a.append(3)
+    assert b.length() > 0
+
+change({flag})
+""")
+        plan = run("check", "--data-cost", source)[1]
+        observed = run("start", "--data-cost", source)[1]
+        captured_a = (returned == "second") == swap
+        replaced = change.startswith(("a =", "b ="))
+        assert (owner in plan) == (captured_a and not replaced), (source.read_text(), plan)
+        assert ("(detach shared)" in observed) == (captured_a and not (replaced and flag == "true")), observed
+
     # Drop the more recent holder, leaving the first one live.
     source.write_text("var a = [1, 2]\nval b = [a]\nval c = [a]\nassert c.length() == 1\n"
                       "a.append(3)\nassert b.length() == 1\n")
@@ -636,37 +688,41 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     assert "showing 10 of 25" in report and report.count("  at: ") == 10, report
     assert "without a completed site" not in report, report
 
-    # Move only the read in the callee, keeping the caller at the same offset.
-    branch = lesson.with_name("data_cost_branch.lsyn").read_text()
-    source.write_text(branch)
-    with subprocess.Popen([cli, "build", "--list-work-bytes", "152", "--session", source, app],
-                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as session:
-        try:
-            for i in range(3):
-                if i:
-                    if i == 1:
-                        source.write_text(branch.replace("length()\n\n", "length()\n").replace("    return snapshot", "\n    return snapshot"))
-                    session.stdin.write("\n")
-                    session.stdin.flush()
-                log = []
-                for line in session.stdout:
-                    log.append(line)
-                    assert "error[" not in line, log
-                    if line.startswith("OK:"):
-                        break
-                assert log and log[-1].startswith("OK:"), log
-                if i == 2:
-                    assert "AOT object reused" in "".join(log), log
-                    source.unlink()
-                _, report = execute(app, status=1)
-                assert "main.lsyn:9:16" in report and "main.lsyn:7:5" in report, report
-                assert ("main.lsyn:3:12" if i else "main.lsyn:2:12") in report, report
-                assert report.count("parameter used here") == 1, report
-        finally:
-            session.stdin.write(":quit\n")
-            session.stdin.flush()
-            session.wait(timeout=15)
-        assert session.returncode == 0
+    # Move only the callee site, keeping all caller offsets unchanged.
+    for example, limit, positions, label in [
+        ("data_cost_branch.lsyn", "152", ("9:16", "7:5"), "parameter used here"),
+        ("data_cost_owner.lsyn", "430", ("6:13", "9:5"), "another list retains this value here"),
+    ]:
+        branch = lesson.with_name(example).read_text()
+        source.write_text(branch)
+        with subprocess.Popen([cli, "build", "--list-work-bytes", limit, "--session", source, app],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as session:
+            try:
+                for i in range(3):
+                    if i:
+                        if i == 1:
+                            source.write_text(branch.replace("\n\n", "\n", 1).replace("    return ", "\n    return ", 1))
+                        session.stdin.write("\n")
+                        session.stdin.flush()
+                    log = []
+                    for line in session.stdout:
+                        log.append(line)
+                        assert "error[" not in line, log
+                        if line.startswith("OK:"):
+                            break
+                    assert log and log[-1].startswith("OK:"), log
+                    if i == 2:
+                        assert "AOT object reused" in "".join(log), log
+                        source.unlink()
+                    _, report = execute(app, status=1)
+                    assert all("main.lsyn:" + loc in report for loc in positions), report
+                    assert ("main.lsyn:3:12" if i else "main.lsyn:2:12") in report, report
+                    assert report.count(label) == 1, report
+            finally:
+                session.stdin.write(":quit\n")
+                session.stdin.flush()
+                session.wait(timeout=15)
+            assert session.returncode == 0
 
     # A cached body must still get new source coordinates from the rebuilt wrapper.
     source.write_text(calls.read_text())

@@ -182,7 +182,7 @@ struct Budget {
     // Bound linear materialization/comparison work separately from scalar
     // instruction steps. Count logical bytes, not allocator implementation.
     void spend_list(Charge amount,const Instruction& inst,std::string_view mode="materialize",
-                    const Block* shared_block=nullptr,std::size_t pc=0) {
+                    const Frame* shared_frame=nullptr,const CodeContext* code=nullptr) {
         if (!amount.list) return;
         auto remaining=list_work;
         for (auto n:{amount.list,amount.bigint,amount.blob}) {
@@ -192,9 +192,10 @@ struct Budget {
                 total+=std::min(amount.blob,SIZE_MAX-total);
                 auto explanation=detail::work_error(detail::work_operation(inst.op),mode,total,list_work,total==SIZE_MAX);
                 std::vector<RelatedSpan> notes{{std::move(explanation),inst.span,RelatedSpan::Kind::RuntimeDetail}};
-                if (shared_block) {
-                    auto owners=detail::list_owners(*shared_block);
-                    if (auto it=owners.find(pc);it!=owners.end()) notes.push_back(std::move(it->second));
+                if (shared_frame) {
+                    auto owners=detail::list_owners(code->resolve(shared_frame->slot),*shared_frame->function);
+                    if (auto it=owners.find(inst.result.id);it!=owners.end())
+                        notes.insert(notes.end(),it->second.begin(),it->second.end());
                 }
                 throw Diagnostic("E_LIMIT","List work budget exhausted",inst.span,std::move(notes));
             }
@@ -713,7 +714,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 else if (insert || erase) work+=Charge{0,0,slot*(source.size()-index)};
                 budget.spend_list(work,inst,detach?(local?"detach shared":"detach nonlocal"):
                     (insert || erase) && source.size()>index?"shift":"reuse",
-                    detach && local?&block:nullptr,frame.pc-1);
+                    detach && local?&frame:nullptr,&code);
                 auto node=frame.locals.extract(inst.operands[0]);
                 auto& owned=node.mapped();
                 if (detach) {
