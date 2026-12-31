@@ -515,6 +515,30 @@ for byte in digits:
 напишите `return digits.to_bytes()`. Пока нужен только локальный доступ,
 [диапазон](../implementation.md#заимствованные-диапазоны-bytes-adr-1283) удерживает исходный буфер целиком.
 
+### Как передать диапазон функции
+
+Объявите параметр `borrow digits: Bytes[:]`. При вызове достаточно имени
+диапазона. Например, так можно разобрать порт между двоеточием и косой чертой.
+
+```syntrel
+from std import fields
+
+function parse_port(borrow digits: Bytes[:]) -> Option[UInt[64]]:
+    if digits.byte_length() > 5:
+        return None
+    val value = fields.decimal_digits(digits)?
+    if value > 65535:
+        return None
+    return Some(value)
+
+val host = b"example.test:00080/"
+val port = borrow host[13:18]
+assert parse_port(port) == Some(80)
+```
+
+Обе функции видят только пять цифр. Пустая строка, пробелы, знак и переполнение
+дают `None`. Подробнее о [передаче диапазонов](../implementation.md#передача-диапазонов-bytes-между-функциями-adr-1284).
+
 ### Как найти чтение старого списка в другой функции
 
 Если прежний список читается внутри функции, сохраните

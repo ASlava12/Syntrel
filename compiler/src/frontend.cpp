@@ -1844,7 +1844,14 @@ class Parser {
                 else if (take("inout")) mode=hir::ParameterMode::Inout;
                 else if (take("take")) mode=hir::ParameterMode::Take;
                 else if (take("share")) mode=hir::ParameterMode::Share;
-                auto p=name(); require(":"); params.push_back({std::string(p.text),type(),span(p),mode});
+                auto p=name(); require(":");
+                if (at("Bytes") && peek(1).text=="[" && peek(2).text==":") {
+                    if (mode!=hir::ParameterMode::Borrow)
+                        fail("E_ACCESS","a Bytes[:] parameter requires borrow",p);
+                    require("Bytes"); require("["); require(":"); require("]");
+                    if (at("=")) fail("E_ACCESS","a borrowed byte range cannot have a default",p);
+                    params.push_back({std::string(p.text),hir::byte_range_type(),span(p),mode});
+                } else params.push_back({std::string(p.text),type(),span(p),mode});
                 if (take("=")) {
                     if (declaration) fail("E_INTERFACE","interface requirements cannot supply defaults",p);
                     defaults.emplace(params.size()-1,expression().expression);

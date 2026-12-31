@@ -19,7 +19,10 @@ public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> 
         raw.find(b":", start, stop).value_or(stop)
     if host_end != stop:
         # Accept one to five decimal digits, including leading zeroes.
-        if raw[host_end] != 58 or fields.decimal(raw, host_end + 1, stop, 1, 5)? > 65535:
+        if raw[host_end] != 58:
+            return None
+        val port = borrow raw[host_end + 1:stop]
+        if port.byte_length() > 5 or fields.decimal_digits(port)? > 65535:
             return None
     if literal:
         val address = ip.parse_ipv6(raw[start + 1:host_end - 1])?

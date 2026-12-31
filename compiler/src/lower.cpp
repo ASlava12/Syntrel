@@ -267,7 +267,23 @@ public:
         }
     }
 
+    void bind_ranges() {
+        for (auto [carrier,owner]:input_.range_parameters) {
+            const auto& local=input_.locals.at(owner);
+            auto field=[&](Slot slot,std::uint32_t index) {
+                auto projected=operation(Op::Project,input_.locals.at(slot).type,
+                    {temporary(state_.values.at(carrier))},local.span,{},index);
+                state_.values.emplace(slot,state_.values.at(projected));
+                remove(projected);
+            };
+            field(owner,0);
+            field(local.view->begin,1);
+            field(local.view->length,2);
+        }
+    }
+
     Function run() {
+        bind_ranges();
         for (const auto& clause:input_.preconditions) check(Op::Require,clause.condition,clause.span);
         enter_scope(input_.body);
         sequence(input_.body);
@@ -619,6 +635,7 @@ private:
             auto post=block_like(state_,span);
             jump(post,span);
             state_=std::move(post);
+            bind_ranges();
             for (const auto& clause:input_.postconditions) check(Op::Ensure,clause.condition,clause.span);
             value=id;
         }

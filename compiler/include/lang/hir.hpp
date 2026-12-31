@@ -512,6 +512,15 @@ struct PreparedProgram {
     std::vector<EffectRequirement> take_effect_requirements();
 };
 using LocalId = std::uint32_t;
+// Source syntax is confined to borrow parameters. The nominal carrier
+// cannot be constructed by a source record or a tuple.
+inline Type byte_range_type() {
+    return Type::structure("$ByteRange",{"owner","begin","length"},
+                           {Type::bytes(),Type::natural(64),Type::natural(64)});
+}
+inline bool is_byte_range(const Type& type) {
+    return type.kind==TypeKind::Struct && type.nominal=="$ByteRange";
+}
 struct ViewBounds {
     LocalId begin,length;
     // Lists have dynamic length. A fixed array may yield several lengths
@@ -653,6 +662,7 @@ struct ResolvedFunction {
     // Generated field helpers usable by literal packing. An absent value
     // inside the map means the helper returns its sole borrowed input.
     std::map<std::string,std::optional<Value>> packed_defaults{};
+    std::vector<std::pair<LocalId,LocalId>> range_parameters{}; // carrier -> bounded owner
 };
 struct Limits {
     VerifyLimits mir;

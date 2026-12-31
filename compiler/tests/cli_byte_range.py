@@ -22,6 +22,33 @@ with tempfile.TemporaryDirectory() as directory:
     app = Path(directory) / "app"
     src.write_text("""from std import fields
 
+function read(borrow bytes: Bytes[:], offset: UInt[64]) -> UInt[8]:
+    requires offset < bytes.byte_length()
+    ensures result == bytes[offset]
+    assert bytes.get(bytes.length()) == None
+    return bytes[offset]
+
+function forward(borrow first: Bytes[:], borrow second: Bytes[:]) -> UInt[8]:
+    assert first[0] == 65
+    assert second[0] == 66
+    return read(second, 1)
+
+function check_ranges(borrow raw: Bytes) -> UInt[8]:
+    val left = borrow raw[1:2]
+    val right = borrow raw[2:4]
+    return forward(second = right, first = left)
+
+assert check_ranges(b"!ABC?") == 67
+
+function number(borrow raw: Bytes) -> Option[UInt[64]]:
+    val digits = borrow raw[1:raw.byte_length() - 1]
+    return fields.decimal_digits(digits)
+
+assert number(b":/") == None
+assert number(b":+1/") == None
+assert number(b":18446744073709551615/") == Some(18446744073709551615)
+assert number(b":18446744073709551616/") == None
+
 function port(borrow raw: Bytes) -> Option[UInt[64]]:
     return fields.decimal(raw, 1, 6, 1, 5)
 
@@ -46,16 +73,19 @@ function inspect(borrow raw: Bytes, start: UInt[64], stop: UInt[64]) -> UInt[8]:
 assert inspect(b"01ABC34", 2, 5) == 66
 assert port(b":00080/") == Some(80)
 """)
-    for name in ("inspect", "port"):
+    for name in ("inspect", "port", "check_ranges", "number"):
         run(cli, "check", "--no-blob-copy", name, src)
     for mode in ("start", "start-jit"):
         assert "Bytes slice" not in run(cli, mode, "--data-cost", src)
     run(cli, "build", "--data-cost", src, app)
     assert "Bytes slice" not in run(app)
 
-    src.write_text("""function own(raw: Bytes) -> Bytes:
-    val part = borrow raw[1:2]
+    src.write_text("""function materialize(borrow part: Bytes[:]) -> Bytes:
     return part.to_bytes()
+
+function own(raw: Bytes) -> Bytes:
+    val part = borrow raw[1:2]
+    return materialize(part)
 
 assert own(b"abc") == b"b"
 var raw = b"abc"
@@ -89,6 +119,23 @@ function leak(raw: Bytes) -> Bytes:
     """ + line + ("" if line.startswith("return") else "\n    return raw") + "\n")
         run(cli, "check", src, error="E_ACCESS")
 
+        src.write_text(src.read_text().replace("leak(raw: Bytes) -> Bytes:\n    val part = borrow raw[1:2]",
+                                               "leak(borrow part: Bytes[:]) -> Bytes:"))
+        run(cli, "check", src, error="E_ACCESS")
+
+    for parameter in ("part: Bytes[:]", "take part: Bytes[:]", "inout part: Bytes[:]",
+                      'borrow part: Bytes[:] = b""'):
+        src.write_text(f"function size({parameter}) -> UInt[64]:\n    return part.byte_length()\n")
+        run(cli, "check", src, error="E_ACCESS")
+
+    for line in ("ignore size(raw)", "ignore size((raw, 0, 3))", "val f = size"):
+        src.write_text("""function size(borrow part: Bytes[:]) -> UInt[64]:
+    return part.byte_length()
+
+val raw = b"abc"
+""" + line + "\n")
+        run(cli, "check", src, error="E_ACCESS")
+
     for line in ("var part = borrow raw[:]", "val part = borrow raw[::2]", "val part = borrow raw"):
         src.write_text('val raw = b"abc"\n' + line + "\n")
         run(cli, "check", src, error="E_ACCESS")
@@ -100,3 +147,48 @@ function leak(raw: Bytes) -> Bytes:
             run(cli, mode, src, error=error)
     run(cli, "build", src, app)
     run(app, error="index 1, length 1")
+
+    src.write_text("""function outside(borrow part: Bytes[:]) -> UInt[8]:
+    return part[1]
+
+val part = borrow b"abc"[1:2]
+assert outside(part) == 99
+""")
+    for mode in ("start", "start-jit"):
+        run(cli, mode, src, error="index 1, length 1")
+    run(cli, "build", src, app)
+    run(app, error="index 1, length 1")
+
+    # The direct task-call fast path must not bypass closure capture checks.
+    src.write_text("""function size(borrow part: Bytes[:]) -> UInt[64]:
+    return part.length()
+
+function pair(borrow part: Bytes[:]) -> (UInt[64], UInt[64]):
+    effects [suspend]
+    val (first, second) = with val group = tasks.scope():
+        val x = group.spawn(() => size(part))
+        val y = group.spawn(() => size(part))
+        (group.join(x), group.join(y))
+    return (first, second)
+""")
+    run(cli, "check", src, error="E_ACCESS")
+
+    # Repeated forwarding must not retain an additional owner per frame.
+    chain = """function level0(borrow part: Bytes[:]) -> UInt[8]:
+    return part[0]
+
+"""
+    for i in range(1, 6):
+        chain += f"""function level{i}(borrow part: Bytes[:]) -> UInt[8]:
+    return level{i-1}(part)
+
+"""
+    src.write_text(chain + """val raw = b"abcde"
+val part = borrow raw[1:3]
+assert level5(part) == 98
+""")
+    run(cli, "check", "--no-blob-copy", "level5", src)
+    for mode in ("start", "start-jit"):
+        assert "Text/Bytes 10," in run(cli, mode, "--data-cost", src)
+    run(cli, "build", "--data-cost", src, app)
+    assert "Text/Bytes 10," in run(app)

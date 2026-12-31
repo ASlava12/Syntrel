@@ -107,6 +107,12 @@ public function decimal(borrow raw: Bytes, begin: UInt[64], end: UInt[64], minim
     if stop - first < minimum or stop - first > maximum:
         return None
     val digits = borrow raw[first:stop]
+    return decimal_digits(digits)
+
+## Parse a nonempty ASCII decimal range. Reject signs, padding and overflow.
+public function decimal_digits(borrow digits: Bytes[:]) -> Option[UInt[64]]:
+    if digits.is_empty():
+        return None
     var value: UInt[64] = 0
     for byte in digits:
         if byte < 48 or byte > 57:

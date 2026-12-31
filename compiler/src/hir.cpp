@@ -5049,11 +5049,24 @@ public:
         if (def.cell_mutability) output_.cell_output.emplace();
         for (std::size_t i=0;i<def.parameters.size();++i) {
             const auto& p=def.parameters[i];
-            auto id=bind(p.name,p.type,def.cell_mutability?def.cell_mutability->at(i):p.mode==ParameterMode::Inout,p.span);
+            const auto name=is_byte_range(p.type)?"<range:"+p.name+">":p.name;
+            auto id=bind(name,p.type,def.cell_mutability?def.cell_mutability->at(i):p.mode==ParameterMode::Inout,p.span);
             if (p.type.is_reader()) {
                 if (p.mode!=ParameterMode::Inout) fail("E_ACCESS","a Reader parameter requires inout",p.span);
                 readers_.emplace(id,ReaderBinding{!p.type.type_arguments[0].is_text()?ExprKind::FilesChunks:ExprKind::FilesTextChunks,false});
             }
+        }
+        // Preserve the parameter prefix. Only the bounded owner is visible to source code.
+        for (LocalId i=0;i<def.parameters.size();++i) {
+            const auto& p=def.parameters[i];
+            if (!is_byte_range(p.type)) continue;
+            if (p.mode!=ParameterMode::Borrow || p.type!=byte_range_type())
+                fail("E_ACCESS","expected a borrowed byte range parameter",p.span);
+            auto owner=bind(p.name,Type::bytes(),false,p.span);
+            auto first=bind("<begin:"+p.name+">",Type::natural(64),false,p.span);
+            auto count=bind("<length:"+p.name+">",Type::natural(64),false,p.span);
+            output_.locals[owner].view=ViewBounds{first,count};
+            output_.range_parameters.emplace_back(i,owner);
         }
         for (const auto& alias:def.cell_aliases) {
             if (!def.cell_mutability) fail("E_HIR","generic cell binding outside REPL",def.span);
@@ -6369,6 +6382,11 @@ private:
         // Bypass a wrapper only when lowering the call arguments in the
         // parent cannot evaluate any part of the task computation.
         if (body.kind==ExprKind::Call && std::all_of(body.args.begin(),body.args.end(),trivial)) {
+            // A forwarded range carrier looks like a plain name after resolution.
+            // Apply the same capture check as the general lambda path first.
+            for (const auto& arg:body.args)
+                if (auto id=view_id(arg);id && output_.locals[*id].type==Type::bytes())
+                    require_owned_binding(*id,arg.span);
             Attempt attempt(*this);
             auto call=expr(body,nesting);
             // ReadGroup carries paths only. Keep per-call limits inside the worker.
@@ -6446,6 +6464,8 @@ private:
     Expression function_reference(const Expr& input,const Type* expected,const Signature& declaration,
                                   const std::string& resolved_name,std::size_t nesting) {
         const auto& span=input.span;
+        if (std::any_of(declaration.parameters.begin(),declaration.parameters.end(),is_byte_range))
+            fail("E_ACCESS","call a function with borrowed byte ranges directly",span);
         std::optional<Signature> shortened;
         if (expected && expected->is_callable() && expected->parameter_count()<declaration.parameters.size()) {
             auto count=expected->parameter_count();
@@ -7343,6 +7363,18 @@ private:
         return *source;
     }
     Expression call_argument(const Expr& arg,std::size_t nesting,const Type* expected=nullptr,const Span* origin=nullptr) {
+        if (expected && is_byte_range(*expected)) {
+            auto id=view_id(arg);
+            if (!id || output_.locals[*id].type!=Type::bytes())
+                fail("E_ACCESS","expected a byte range bound with val name = borrow raw[begin:end]",arg.span);
+            // Forward a parameter unchanged. Repacking the same owner at every
+            // call would retain a full logical buffer per stack frame.
+            for (auto [carrier,owner]:output_.range_parameters)
+                if (owner==*id) return local_value(carrier,arg.span);
+            const auto bounds=*output_.locals[*id].view;
+            return {ExprKind::Construct,*expected,{local_value(*id,arg.span),local_value(bounds.begin,arg.span),
+                    local_value(bounds.length,arg.span)},{},{},{},arg.span};
+        }
         if (arg.argument_mode==ParameterMode::Value) return expr(arg,nesting,expected,false,origin);
         auto ordinary=arg;ordinary.argument_mode=ParameterMode::Value;
         if (arg.argument_mode==ParameterMode::Inout && expected && expected->is_reader()) {
