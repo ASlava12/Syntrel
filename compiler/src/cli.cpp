@@ -220,6 +220,10 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                     report(2,"concat: output is the sum of both byte lengths");
                 } else if (inst.op==Op::TextJoin || inst.op==Op::JoinList) {
                     report(2,"join: output includes parts and separators");
+                } else if (inst.op==Op::ArrayToBytes) {
+                    report(2,inst.operands.size()==2?"Bytes from array: copy the requested prefix":"Bytes from array: copy the entire array");
+                } else if (inst.op==Op::WriteBE || inst.op==Op::WriteLE) {
+                    report(2,inst.op==Op::WriteBE?"Bytes big endian: encode a fixed-width number":"Bytes little endian: encode a fixed-width number");
                 } else if (inst.op==Op::DecodeRange) {
                     report(2,"UTF-8 decode: produce Text only for a valid byte range");
                 } else if (inst.op==Op::Slice || inst.op==Op::TrySlice) {
@@ -228,7 +232,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             }
         }
     }
-    std::cerr<<"Data plan | collection updates, slices, joins and UTF-8 decoding | bounds | no execution\n";
+    std::cerr<<"Data plan | collection updates, slices, joins and byte conversions | bounds | no execution\n";
     detail::ListPlans estimates;
     // Preview the real, verified ownership rewrite at most once, and only
     // for a displayed materializing range that might benefit from it.
@@ -292,7 +296,8 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         const auto& block=site.fn->blocks[site.block];
         const auto& inst=block.instructions[site.pc];
         bool reserved_concat=false;
-        if (inst.result.type.is_blob() && (inst.op==Op::Add || inst.op==Op::TextJoin || inst.op==Op::JoinList)) {
+        if (inst.result.type.is_blob() && (inst.op==Op::Add || inst.op==Op::TextJoin || inst.op==Op::JoinList ||
+            inst.op==Op::ArrayToBytes || inst.op==Op::WriteBE || inst.op==Op::WriteLE)) {
             auto [entry,fresh]=blobs.try_emplace(site.fn);
             auto& costs=entry->second;
             if (fresh) {
@@ -2905,7 +2910,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="check" || command=="start-jit" || command=="build")
         out<<"  --reserve-list-growth requests one native buffer for eligible range appends (check with --data-cost).\n"
            <<"  --reserve-blob-growth reuses native storage for linear Text/Bytes concatenation in range loops.\n";
-    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n  --blob-bytes N checks known Text/Bytes concatenation and join sizes.\n  --list-live-bytes N, --blob-live-bytes N and --bigint-live-bytes N check known entry-block peaks.\n";
+    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n  --blob-bytes N checks known Text/Bytes concatenation, join and conversion sizes.\n  --list-live-bytes N, --blob-live-bytes N and --bigint-live-bytes N check known entry-block peaks.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice and UTF-8 range output, and peak payloads on stderr.\n";

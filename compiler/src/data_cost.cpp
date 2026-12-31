@@ -894,6 +894,51 @@ struct BlobSize {
 };
 using BlobFacts=std::unordered_map<Reg,BlobSize>;
 
+// A conversion's output depends on the operand type, even when its value
+// comes from a parameter. Only a proven length can feed later size facts.
+struct Conversion {
+    std::uint64_t capacity;
+    std::optional<std::uint64_t> count;
+    bool exact() const { return count && *count<=capacity; }
+};
+using Conversions=std::unordered_map<Reg,Conversion>;
+Conversions conversion_sizes(const Function& fn) {
+    std::vector<const Instruction*> sites;
+    for (const auto& block:fn.blocks) for (const auto& inst:block.instructions)
+        if (inst.op==Op::ArrayToBytes || inst.op==Op::WriteBE || inst.op==Op::WriteLE)
+            sites.push_back(&inst);
+    if (sites.empty()) return {};
+
+    std::unordered_map<Reg,const Type*> types;
+    std::unordered_map<Reg,const Instruction*> lengths;
+    for (const auto& p:fn.parameters) types.emplace(p.id,&p.type);
+    for (const auto& block:fn.blocks) {
+        for (const auto& p:block.parameters) types.emplace(p.id,&p.type);
+        for (const auto& inst:block.instructions) {
+            types.emplace(inst.result.id,&inst.result.type);
+            if (inst.op==Op::ArrayLength || (inst.op==Op::Constant && inst.result.type==Type::natural(64)))
+                lengths.emplace(inst.result.id,&inst);
+        }
+    }
+    Conversions result;
+    for (const auto* inst:sites) {
+        const auto& args=inst->operands;
+        const auto& type=*types.at(args.front());
+        const auto capacity=inst->op==Op::ArrayToBytes?type.extent:(std::uint64_t(type.bits)+7)/8;
+        Conversion size{capacity,capacity};
+        if (args.size()==2) {
+            size.count.reset();
+            if (auto it=lengths.find(args[1]);it!=lengths.end()) {
+                const auto& length=*it->second;
+                size.count=length.op==Op::Constant?length.literal->bits.getZExtValue():
+                    types.at(length.operands.front())->extent;
+            }
+        }
+        result.emplace(inst->result.id,size);
+    }
+    return result;
+}
+
 bool byte_parts(const Type& type) {
     return type.is_blob() || (type.is_list() && type.elements.front().is_blob());
 }
@@ -956,6 +1001,7 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
                         BlobReservations* reservations,bool suggest) {
     BlobPlan reports;
     BlobFacts facts;
+    const auto conversions=conversion_sizes(fn);
     // Process a range as one node. Other cycles stay unresolved rather than
     // publishing a speculative size from their first incoming edge.
     std::vector<std::size_t> incoming(fn.blocks.size());
@@ -982,7 +1028,24 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
     auto evaluate=[&](const Block& block,std::vector<Reg>* sites) {
         for (const auto& inst:block.instructions) {
             if (!byte_parts(inst.result.type)) continue;
-            auto size=blob_result(inst,facts);
+            std::optional<BlobSize> size;
+            if (auto it=conversions.find(inst.result.id);it!=conversions.end()) {
+                const auto& conversion=it->second;
+                if (!conversion.exact()) {
+                    auto capacity=std::to_string(conversion.capacity);
+                    if (conversion.count)
+                        reports.emplace(inst.result.id,"E_INDEX if reached: prefix length "+
+                            std::to_string(*conversion.count)+" exceeds array length "+capacity);
+                    else {
+                        auto note="dynamic prefix: at most "+capacity+" bytes on success";
+                        if (limit && conversion.capacity>*limit)
+                            note+=" | may exceed --blob-bytes limit "+std::to_string(*limit);
+                        reports.emplace(inst.result.id,std::move(note));
+                    }
+                    continue;
+                }
+                size=BlobSize{*conversion.count};
+            } else size=blob_result(inst,facts);
             if (!size) continue;
             facts.emplace(inst.result.id,*size);
             if (!inst.result.type.is_blob() || inst.op==Op::Constant) continue;
@@ -1308,7 +1371,7 @@ bool add_live(LiveBytes& a,const LiveBytes& b) {
     return true;
 }
 using LiveFacts=std::unordered_map<Reg,LiveFact>;
-std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& facts) {
+std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& facts,const Conversions& conversions) {
     const auto& type=inst.result.type;
     const auto& args=inst.operands;
     auto input=[&](std::size_t i)->const LiveFact& {return facts.at(args[i]);};
@@ -1323,6 +1386,20 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
     bool append=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow;
     if (!inst.transferred.empty() && !(append && inst.transferred.size()==1 && !inst.transferred.front()))
         return {};
+    if (type.is_array() && type.sequence_element()==Type::natural(8) &&
+        (inst.op==Op::ArrayFill || inst.op==Op::Array || inst.op==Op::BytesToArray || inst.op==Op::ReplaceIndex)) {
+        if (inst.op==Op::BytesToArray && input(0).length!=type.extent) return {};
+        value.count=type.extent;
+        value.uniform=LiveBytes{};
+        if (type.indirect_array()) value.bytes[2]=list_base_charge(type.sequence_element(),type.extent);
+        return value;
+    }
+    if (auto it=conversions.find(inst.result.id);it!=conversions.end()) {
+        if (!it->second.exact() || *it->second.count>=SIZE_MAX) return {};
+        value.length=*it->second.count;
+        value.bytes[1]=std::max<std::size_t>(1,*value.length);
+        return value;
+    }
     if (inst.op==Op::List && inst.index) return {}; // mixed runs
     if (inst.op==Op::List || append) {
         auto first=append?1u:0u;
@@ -1370,6 +1447,7 @@ EntryEstimate live_block(const Function& fn,const ExecutionLimits& limits) {
     const auto& block=fn.blocks.front();
     const auto& code=block.instructions;
     LiveFacts facts;
+    const auto conversions=conversion_sizes(fn);
     LiveBytes used{},peak{},caps{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes};
     std::array<std::size_t,3> peaks{};
     constexpr const char* names[]={"Int","Text/Bytes","List"};
@@ -1404,7 +1482,7 @@ EntryEstimate live_block(const Function& fn,const ExecutionLimits& limits) {
             for (unsigned k=0;k<3;++k) used[k]-=bytes[k];
         }
         const auto& inst=code[pc];
-        auto out=live_result(inst,facts);
+        auto out=live_result(inst,facts,conversions);
         if (!out) break;
         LiveBytes request=out->bytes;
         if (!inst.transferred.empty()) {

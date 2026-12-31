@@ -3843,6 +3843,28 @@ assert block.to_bytes(0) == b""
 
 Длина больше размера массива вызывает `E_INDEX`.
 
+Чтобы [оценить размер пакета до запуска](../implementation.md#статическая-оценка-преобразований-в-bytes-adr-1292),
+сохраните пример в `packet.lsyn`.
+
+```lsyn
+val block = array.fill(65 as UInt[8], 41)
+val prefix = block.to_bytes(3)
+val number: UInt[13] = 257
+val encoded = number.to_be_bytes()
+val packet = prefix + encoded
+assert packet.byte_length() == 5
+```
+
+```sh
+syntrel check --data-cost --blob-bytes 4 packet.lsyn
+syntrel start-jit --data-cost packet.lsyn
+```
+
+Префикс занимает три байта, число — два. Проверка укажет на `+`,
+где результат превышает лимит в четыре байта. При запуске без лимита
+пик Text/Bytes составит десять байтов. Пока создаётся пакет, оба входа
+ещё нужны. Для ограничения одновременно живых Text/Bytes используйте `--blob-live-bytes`.
+
 Замените `array.fill(0)` на `array.fill(255)` и повторите проверку.
 Для пустого входа `b""` цикл ничего не копирует. Весь результат
 заполнен байтом 255, и `prove` покажет нарушение третьего постусловия.

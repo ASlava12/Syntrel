@@ -1716,6 +1716,79 @@ with tempfile.TemporaryDirectory() as work:
                                       if not line.startswith("   |")], built
         return interpreted, native, built
 
+    # Propagate conversion widths through concat, join and range reservations.
+    def plan_for(program, *flags):
+        source.write_text(program)
+        return run("check", "--data-cost", *flags, source)[1]
+
+    packet = """val block = array.fill(65 as UInt[8], 41)
+val x = block.to_bytes(3)
+val n: UInt[13] = 257
+val y = n.to_be_bytes()
+val z = x + y
+assert z.byte_length() == 5
+"""
+    for capacity, slots in [(41, 0), (5000, 165032)]:
+        program = packet.replace("41)", f"{capacity})")
+        planned = plan_for(program, "--blob-bytes", "5")
+        peak = f"List {slots}, Text/Bytes 10, Int 0"
+        assert "entry peak live if completed: " + peak in planned, planned
+        for size in (2, 3, 5):
+            assert f"payload copied: {size} bytes" in planned, planned
+        for report in profiles():
+            assert "peak live: " + peak in report, report
+            if "measured Text/Bytes" in report:
+                assert "copied 10 bytes | shared 0 bytes" in report, report
+    limited = plan_for(packet, "--blob-bytes", "2", "--blob-live-bytes", "4")
+    assert "needs 3 bytes, limit 2" in limited and "needs 5 bytes, limit 2" in limited, limited
+    assert "needs 2 logical bytes, 3 charged, 1 remaining" in limited, limited
+    for mode in ("start", "start-jit"):
+        assert "main.lsyn:2:9" in run(mode, "--blob-bytes", "2", source, error="E_LIMIT")[1]
+        assert "main.lsyn:4:9" in run(mode, "--blob-live-bytes", "4", source, error="E_LIMIT")[1]
+    invalid = plan_for(packet.replace("to_bytes(3)", "to_bytes(18446744073709551615)"))
+    assert "E_INDEX if reached: prefix length 18446744073709551615 exceeds array length 41" in invalid, invalid
+    assert "payload copied: 5 bytes" not in invalid, invalid
+    dynamic = """function make(borrow a: Array[UInt[8], 7], n: UInt[64], x: UInt[13]) -> Bytes:
+    return a.to_bytes(n) + x.to_le_bytes()
+
+val a = array.fill(0 as UInt[8], 7)
+assert make(a, 2, 1).byte_length() == 4
+"""
+    bounded = plan_for(dynamic, "--blob-bytes", "4")
+    assert "dynamic prefix: at most 7 bytes on success | may exceed --blob-bytes limit 4" in bounded, bounded
+    assert bounded.count("payload copied:") == 1 and "payload copied: 2 bytes" in bounded, bounded
+    assert "may exceed" not in plan_for(dynamic, "--blob-bytes", "7")
+    joined = plan_for("""val a = array.fill(65 as UInt[8], 7)
+val n: Float[32] = 3.5
+val packet = b"".join([a.to_bytes(a.length()), n.to_le_bytes(), a.to_bytes()])
+assert packet.byte_length() == 18
+""")
+    assert joined.count("payload copied: 7 bytes") == 2 and "payload copied: 18 bytes" in joined, joined
+    assert "payload copied: 4 bytes" in joined, joined
+    empty = plan_for("""var block = array.fill(0 as UInt[8], 256)
+block[0] = 79
+val saved = block.to_bytes(1)
+block[0] = 0
+assert saved == b"O"
+assert block.to_bytes(0) == b""
+""")
+    assert "payload copied: 0 bytes" in empty and "entry peak live if completed: List 0, Text/Bytes 1" in empty, empty
+    for report in profiles():
+        assert "Text/Bytes 1, Int 0" in report, report
+    encoding = """var output = b""
+for i in range(4):
+    val n: UInt[13] = 100
+    output = output + n.to_be_bytes()
+assert output.byte_length() == 8
+"""
+    limited = plan_for(encoding, "--blob-bytes", "4")
+    assert "iteration 3 | needs 6 bytes, limit 4" in limited, limited
+    assert "range payload copied: 8 bytes | 4 iterations | last output 2 bytes" in limited, limited
+    reserved = plan_for(encoding, "--optimize-data")
+    assert "range payload copied: 20 bytes" in reserved and "exclusive reserve: 8 bytes copied" in reserved, reserved
+    actual = run("start-jit", "--data-cost", "--optimize-data", source)[1]
+    assert "payload copied: 8 bytes | shared 12 bytes" in actual, actual
+
     source.write_text("""val block = array.fill(65 as UInt[8], 41)
 assert block.to_bytes(3) == b"AAA"
 val n: UInt[16] = 257
