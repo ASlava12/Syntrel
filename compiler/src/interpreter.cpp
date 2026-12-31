@@ -1621,14 +1621,20 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                         if (!limits.process_attempts)
                             throw Diagnostic("E_LIMIT","process capture attempt budget exhausted",inst.span);
                         --limits.process_attempts;
-                        auto items=args[1]->items();
-                        auto argument_at=[](const void* input,std::size_t i)->std::string_view {
-                            return static_cast<const Value*>(input)[i].data;
-                        };
-                        outcome=child_process::capture(a.data,items.data(),items.size(),argument_at,
-                            timeout_value(*args[2]),args.size()==5?std::min<uint64_t>(budget.blob_bytes,args[4]->bits.getZExtValue()):budget.blob_bytes,
-                            budget.limit.blob-budget.used.blob,
-                            args.size()>3?std::string_view(args[3]->data):std::string_view{});
+                        auto timeout=timeout_value(*args[2]);
+                        auto limit=args.size()==5?args[4]->bits.getZExtValue():UINT64_MAX;
+                        auto headroom=budget.limit.blob-budget.used.blob;
+                        auto input=args.size()>3?std::string_view(args[3]->data):std::string_view{};
+                        if (args[1]->type==Type::text()) {
+                            outcome=child_process::shell(a.data,args[1]->data,timeout,limit,budget.blob_bytes,headroom,input);
+                        } else {
+                            auto items=args[1]->items();
+                            auto argument_at=[](const void* values,std::size_t i)->std::string_view {
+                                return static_cast<const Value*>(values)[i].data;
+                            };
+                            outcome=child_process::capture(a.data,items.data(),items.size(),argument_at,timeout,
+                                std::min<uint64_t>(budget.blob_bytes,limit),headroom,input);
+                        }
                     }
                     if (outcome.status==SYNTREL_CHILD_MEMORY)
                         throw Diagnostic("E_LIMIT","Text/Bytes live payload budget exhausted",inst.span);

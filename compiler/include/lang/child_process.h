@@ -41,6 +41,8 @@ int32_t syntrel_child_pipeline_bounded(const syntrel_list* commands,uint32_t has
     syntrel_pipeline_outcome*);
 void syntrel_child_capture_optional(const syntrel_blob* executable,const syntrel_list* arguments,
     uint32_t has_timeout,uint32_t timeout_ms,const syntrel_blob* input,syntrel_blob_context*,syntrel_child_outcome*);
+void syntrel_child_shell(const syntrel_blob* command,const syntrel_blob* directory,
+    uint32_t has_timeout,uint32_t timeout_ms,uint64_t tail_bytes,const syntrel_blob* input,syntrel_blob_context*,syntrel_child_outcome*);
 void syntrel_child_capture_bounded(const syntrel_blob* executable,const syntrel_list* arguments,
     uint32_t has_timeout,uint32_t timeout_ms,uint64_t max_output_bytes,const syntrel_blob* input,syntrel_blob_context*,syntrel_child_outcome*);
 

@@ -1469,7 +1469,8 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         if (args.size()==5) expect(args[4],Type::natural(64),s);
         else if (args.size()!=4) arity(3);
         if (args.size()>3) expect(args[3],Type::bytes(),s);
-        expect(args[0],Type::text(),s);expect(args[1],Type::list(Type::text()),s);
+        expect(args[0],Type::text(),s);
+        if (args[1]!=Type::text()) expect(args[1],Type::list(Type::text()),s);
         if (args[2]!=Type::option(Type::natural(32))) expect(args[2],Type::natural(32),s);
         expect(inst.result.type,Type::process_result(),s);break;
     case Op::TaskGroup: {

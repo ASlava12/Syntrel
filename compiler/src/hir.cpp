@@ -7441,14 +7441,17 @@ private:
             fail("E_TYPE","timeout_ms expects UInt[32] or Option[UInt[32]]",arg.span);
         return value;
     }
-    Expression process_call(const Expr& input,std::size_t nesting,bool pipeline) {
+    Expression process_call(const Expr& input,std::size_t nesting,bool pipeline,bool shell) {
         const auto& s=input.span;
+        static const std::string shell_names[]{"command","directory","timeout_ms","stdin","tail_bytes"};
         static const std::string capture_names[]{"executable","arguments","timeout_ms","stdin","max_output_bytes"};
         static const std::string pipeline_names[]{"commands","timeout_ms","stdin","max_output_bytes"};
-        const std::span<const std::string> names=pipeline?std::span<const std::string>(pipeline_names):
+        const std::span<const std::string> names=shell?std::span<const std::string>(shell_names):
+                                                         pipeline?std::span<const std::string>(pipeline_names):
                                                          std::span<const std::string>(capture_names);
         if (input.args.empty() || !input.specialization.empty())
-            fail("E_ARGUMENT",pipeline?"process.pipeline expects commands and optional timeout_ms, stdin, max_output_bytes":
+            fail("E_ARGUMENT",shell?"process.shell expects command and directory, then optional timeout_ms, stdin, tail_bytes":
+                              pipeline?"process.pipeline expects commands and optional timeout_ms, stdin, max_output_bytes":
                                         "process.capture expects executable and optional arguments, timeout_ms, stdin, max_output_bytes",s);
         Expression out{pipeline?ExprKind::ProcessPipeline:ExprKind::ProcessCapture,
                        pipeline?Type::pipeline_result():Type::process_result(),{},{},{},{},s};
@@ -7467,12 +7470,13 @@ private:
                 fail("E_ARGUMENT","expected value argument '"+names[pos]+"'",arg.span);
             if (pos==timeout) out.args.push_back(timeout_argument(arg,nesting+1));
             else {
-                auto type=pos==0?(pipeline?Type::list(words):Type::text()):pos==1?words:
+                auto type=pos==0?(pipeline?Type::list(words):Type::text()):pos==1?(shell?Type::text():words):
                           pos==timeout+1?Type::bytes():Type::natural(64);
                 out.args.push_back(expr(arg,nesting+1,&type));
                 expect(out.args.back().type,type,arg.span);
             }
         }
+        if (shell && out.order[1]==UINT32_MAX) fail("E_ARGUMENT","missing required parameter 'directory'",s);
         if (!pipeline && out.order[1]==UINT32_MAX) {
             out.order[1]=out.args.size();
             out.args.push_back({ExprKind::List,words,{},{},{},{},s});
@@ -7730,9 +7734,9 @@ private:
             expect(value.type,type,value.span);
             return {kind,Type::console_result(),{std::move(value)}, {},{}, {},s};
         }
-        if ((name=="process.pipeline" || name=="process.capture") && !receiver && !bare && !signatures_.contains(name)) {
+        if ((name=="process.pipeline" || name=="process.capture" || name=="process.shell") && !receiver && !bare && !signatures_.contains(name)) {
             Signature missing; missing.missing=true; dependency(name,std::move(missing));
-            return process_call(input,nesting,name=="process.pipeline");
+            return process_call(input,nesting,name=="process.pipeline",name=="process.shell");
         }
         if ((name=="files.append_bytes" || name=="files.replace_bytes" || name=="files.read_at") && !receiver && !bare && !signatures_.contains(name)) {
             Signature missing; missing.missing=true; dependency(name,std::move(missing));

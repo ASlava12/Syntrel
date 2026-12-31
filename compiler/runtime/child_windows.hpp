@@ -35,7 +35,7 @@ struct Attributes {
             HeapFree(GetProcessHeap(),0,value);
         }
     }
-    bool init(HANDLE (&handles)[3]) {
+    bool init(HANDLE (&handles)[3],bool merged) {
         SIZE_T size=0;
         InitializeProcThreadAttributeList(nullptr,1,0,&size);
         auto p=static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(HeapAlloc(GetProcessHeap(),0,size));
@@ -45,7 +45,7 @@ struct Attributes {
             return false;
         }
         value=p;
-        return UpdateProcThreadAttribute(value,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,handles,sizeof(handles),nullptr,nullptr)!=0;
+        return UpdateProcThreadAttribute(value,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,handles,merged?2*sizeof(HANDLE):sizeof(handles),nullptr,nullptr)!=0;
     }
 };
 static std::wstring wide(std::string_view text) {
@@ -70,7 +70,7 @@ static void quote(std::wstring& line,const std::wstring& arg) {
     line+=L'"';
 }
 struct Stage {
-    std::wstring path,line;
+    std::wstring path,line,directory;
     Handle process,thread;
     bool finished=false;
 };
@@ -129,6 +129,19 @@ static Capture capture(std::span<const Command> commands,std::optional<uint32_t>
         if (expired()) return {SYNTREL_CHILD_TIMED_OUT};
         if (headroom<2) return {SYNTREL_CHILD_MEMORY};
         if (cmd.executable.size()>4*32767 || cmd.count>32767) return error(i,SYNTREL_CHILD_ARGUMENTS_TOO_LARGE);
+        if (cmd.directory) {
+            wchar_t system[MAX_PATH+1];
+            auto size=GetSystemDirectoryW(system,MAX_PATH+1);
+            if (!size || size>MAX_PATH) return error(i,SYNTREL_CHILD_UNAVAILABLE);
+            stage.path=std::wstring(system,size)+L"\\cmd.exe";
+            stage.directory=wide(*cmd.directory);
+            if (stage.directory.empty()) return error(i,SYNTREL_CHILD_INVALID_PATH);
+            const auto script=cmd.argument_at(cmd.arguments,1);
+            if (script.size()>4*8191) return error(i,SYNTREL_CHILD_ARGUMENTS_TOO_LARGE);
+            stage.line=L"\""+stage.path+L"\" /D /S /C \""+wide(script)+L"\"";
+            if (stage.line.size()>8191) return error(i,SYNTREL_CHILD_ARGUMENTS_TOO_LARGE);
+            continue;
+        }
         const auto path=wide(cmd.executable);
         auto n=GetFullPathNameW(path.c_str(),0,nullptr,nullptr);
         if (!n || path.empty()) return error(i,SYNTREL_CHILD_INVALID_PATH);
@@ -168,17 +181,18 @@ static Capture capture(std::span<const Command> commands,std::optional<uint32_t>
         HANDLE handles[]={i?links[i-1].read.value:in.read.value,
                           i<links.size()?links[i].write.value:out.write.value,err.write.value};
         Attributes attributes;
-        if (!attributes.init(handles)) return error(i,SYNTREL_CHILD_SPAWN_FAILED);
+        if (!attributes.init(handles,!stage.directory.empty())) return error(i,SYNTREL_CHILD_SPAWN_FAILED);
         STARTUPINFOEXW info{};
         info.StartupInfo.cb=sizeof(info);
         info.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
         info.StartupInfo.hStdInput=handles[0];
         info.StartupInfo.hStdOutput=handles[1];
-        info.StartupInfo.hStdError=handles[2];
+        info.StartupInfo.hStdError=stage.directory.empty()?handles[2]:handles[1];
         info.lpAttributeList=attributes.value;
         PROCESS_INFORMATION pi{};
         if (!CreateProcessW(stage.path.c_str(),stage.line.data(),nullptr,nullptr,TRUE,
-                CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,nullptr,&info.StartupInfo,&pi))
+                CREATE_SUSPENDED|CREATE_NO_WINDOW|EXTENDED_STARTUPINFO_PRESENT,nullptr,
+                stage.directory.empty()?nullptr:stage.directory.c_str(),&info.StartupInfo,&pi))
             return error(i,spawn_error(GetLastError()));
         stage.process.reset(pi.hProcess);
         stage.thread.reset(pi.hThread);

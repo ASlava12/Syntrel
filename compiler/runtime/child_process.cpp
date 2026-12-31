@@ -395,10 +395,15 @@ Capture launch(Running& job,std::span<const Command> commands,std::optional<uint
             if (i<links.size() && !destination.open(false)) return stage_error(i,SYNTREL_CHILD_IO_FAILURE);
             SpawnActions actions;
             SpawnAttributes attributes;
-            if (auto status=prepare(actions,attributes,source,destination,err);status!=SYNTREL_CHILD_OK)
-                return stage_error(i,status);
-            // Only this stage needs NUL-terminated copies for posix_spawn.
             const auto& command=commands[i];
+            if (auto status=prepare(actions,attributes,source,destination,command.directory?destination:err);status!=SYNTREL_CHILD_OK)
+                return stage_error(i,status);
+            if (command.directory) {
+                std::string cwd(*command.directory);
+                if (auto code=posix_spawn_file_actions_addchdir_np(&actions.actions,cwd.c_str()))
+                    return stage_error(i,spawn_error(code));
+            }
+            // Only this stage needs NUL-terminated copies for posix_spawn.
             std::vector<std::string> strings;
             strings.reserve(command.count+1);
             strings.emplace_back(command.executable);
@@ -569,6 +574,50 @@ Capture stream(const Command& command,std::string_view input,const OutputSink& s
     return single(run_pipeline({&command,1},std::nullopt,UINT64_MAX,UINT64_MAX,input,&sink));
 }
 
+// An explicit shell has one merged pipe. Retain the requested suffix while
+// draining all output, including after the retained buffer becomes full.
+Capture shell(std::string_view command,std::string_view directory,std::optional<uint32_t> timeout,
+              uint64_t tail_bytes,uint64_t maximum_blob,uint64_t headroom,std::string_view input) {
+    if (directory.empty() || directory.find('\0')!=directory.npos) return {SYNTREL_CHILD_INVALID_PATH};
+    if (command.find('\0')!=command.npos) return {SYNTREL_CHILD_INVALID_ARGUMENT};
+    const std::string_view args[]{"-c",command};
+    Command stage{"/bin/sh",args,2,[](const void* a,std::size_t i) {
+        return static_cast<const std::string_view*>(a)[i];
+    },directory};
+    struct Overflow {syntrel_child_status code;};
+    try {
+        std::string retained;
+        std::size_t first=0;
+        OutputSink sink=[&](std::string_view data) {
+            if (!tail_bytes) return;
+            auto n=std::min<uint64_t>(tail_bytes,uint64_t(retained.size())+data.size());
+            if (n>maximum_blob) throw Overflow{SYNTREL_CHILD_OUTPUT_LIMIT};
+            if (n>=headroom) throw Overflow{SYNTREL_CHILD_MEMORY};
+            auto add=static_cast<std::size_t>(n-retained.size());
+            retained.append(data.data(),add);
+            data.remove_prefix(add);
+            if (data.empty()) return;
+            if (data.size()>=retained.size()) {
+                retained.assign(data.substr(data.size()-retained.size()));
+                first=0;
+                return;
+            }
+            auto chunk=std::min(retained.size()-first,data.size());
+            std::memcpy(retained.data()+first,data.data(),chunk);
+            std::memcpy(retained.data(),data.data()+chunk,data.size()-chunk);
+            first=(first+data.size())%retained.size();
+        };
+        auto result=single(run_pipeline({&stage,1},timeout,maximum_blob,headroom,input,&sink));
+        if (result.status==SYNTREL_CHILD_OK) {
+            std::rotate(retained.begin(),retained.begin()+first,retained.end());
+            result.standard_output=std::move(retained);
+        }
+        return result;
+    } catch (const Overflow& e) {return {e.code};}
+      catch (const std::bad_alloc&) {return {SYNTREL_CHILD_MEMORY};}
+      catch (const std::length_error&) {return {SYNTREL_CHILD_MEMORY};}
+}
+
 Capture capture(std::string_view executable,const void* arguments,std::size_t count,ArgumentAt argument_at,
                 std::optional<uint32_t> timeout_ms,uint64_t maximum_blob,uint64_t headroom,std::string_view input) {
     Command command{executable,arguments,count,argument_at};
@@ -597,6 +646,14 @@ void publish(const lang::child_process::Capture& result,syntrel_blob_context* co
     if (outcome->standard_output) outcome->standard_error=create(result.standard_error);
     if (!outcome->standard_error) outcome->status=SYNTREL_CHILD_MEMORY;
 }
+}
+extern "C" void syntrel_child_shell(const syntrel_blob* command,const syntrel_blob* directory,
+        uint32_t has_timeout,uint32_t timeout_ms,uint64_t tail_bytes,const syntrel_blob* input,
+        syntrel_blob_context* context,syntrel_child_outcome* outcome) {
+    const auto* domain=syntrel_blob_domain(context);
+    auto result=lang::child_process::shell(view(command),view(directory),has_timeout?std::optional{timeout_ms}:std::nullopt,
+        tail_bytes,domain->value_limit,domain->account->limit-domain->account->live,input?view(input):std::string_view{});
+    publish(result,context,outcome);
 }
 extern "C" void syntrel_child_capture(const syntrel_blob* executable,const syntrel_list* arguments,
         uint32_t timeout_ms,syntrel_blob_context* context,syntrel_child_outcome* outcome) {

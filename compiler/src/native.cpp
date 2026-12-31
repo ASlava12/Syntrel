@@ -2486,7 +2486,7 @@ class Generator {
         result=b_.CreateInsertValue(result,code,{0});
         return b_.CreateInsertValue(result,b_.CreateLoad(i64(),detail),{1});
     }
-    llvm::Value* process_capture(const Instruction& inst,const std::vector<llvm::Value*>& args,
+    llvm::Value* process_capture(const Instruction& inst,const std::vector<llvm::Value*>& args,bool shell,
                                  llvm::Value* error_site,uint32_t location,const Type& return_type) {
         const auto& result=inst.result.type;
         if (!entry_.capture_runtime) return result_error(result,status(SYNTREL_CHILD_UNAVAILABLE-1));
@@ -2496,7 +2496,7 @@ class Generator {
         auto* outcome_type=llvm::StructType::get(context_,{i32(),i32(),i32(),i32(),i64(),ptr(),ptr()});
         auto* outcome=entry_alloca(outcome_type,"child.outcome");
         auto [timed,ms]=process_timeout(args[2]);
-        runtime("syntrel_child_capture_bounded",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),i64(),ptr(),ptr(),ptr()},
+        runtime(shell?"syntrel_child_shell":"syntrel_child_capture_bounded",b_.getVoidTy(),{ptr(),ptr(),i32(),i32(),i64(),ptr(),ptr(),ptr()},
             {args[0],args[1],timed,ms,args.size()==5?args[4]:b_.getInt64(UINT64_MAX),
              args.size()>3?args[3]:null(),blob_context_,outcome});
         auto get=[&](unsigned index) {
@@ -3409,7 +3409,7 @@ class Generator {
             if (inst.transferred.empty()) transfer(Handles{{},{value},{}},{},error_site,location,return_type);
             return value;
         case Op::ProcessCapture:
-            return process_capture(inst,args,error_site,location,return_type);
+            return process_capture(inst,args,types.at(inst.operands[1])==Type::text(),error_site,location,return_type);
         case Op::FilesReadText: case Op::FilesReadBytes: case Op::FilesReadAt: case Op::FilesWriteText: case Op::FilesWriteBytes: case Op::FilesReplaceBytes: case Op::FilesAppendBytes:
             return file_operation(inst,args,is_file_write(inst.op) && types.at(inst.operands[1]).is_list(),error_site,location,return_type);
         case Op::ConsoleWrite: case Op::ConsoleWriteLine: case Op::ConsoleWriteBytes:
