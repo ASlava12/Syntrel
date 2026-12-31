@@ -918,6 +918,8 @@ if(UNIX AND Python3_Interpreter_FOUND)
     set_tests_properties(cli_large_values PROPERTIES TIMEOUT 120)
     add_test(NAME cli_list_bounds COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_list_bounds.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_byte_range COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_byte_range.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_no_blob_copy COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_no_blob_copy.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_cost_compare COMMAND "${Python3_EXECUTABLE}"

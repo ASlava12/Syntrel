@@ -5593,6 +5593,9 @@ private:
         if (readers_.contains(id))
             fail("E_ACCESS","scoped reader '"+local.name+"' can only be used with next(), for or an inout Reader or Input parameter",at,
                  {{"reader bound here",local.span}});
+        if (local.view && local.type==Type::bytes())
+            fail("E_ACCESS","borrowed byte range '"+local.name+"' cannot escape its scope; use .to_bytes() for an owned value",at,
+                 {{"byte range bound here",local.span}});
         if (local.view)
             fail("E_ACCESS","borrowed rest '"+local.name+"' is limited to this case; use indexing, iteration or explicit materialization",at,
                  {{"rest bound here",local.span}});
@@ -6823,17 +6826,21 @@ private:
             const auto bounds=*output_.locals[*id].view;
             auto owner=local_value(*id,input.span);
             auto count=local_value(bounds.length,input.span);
-            if (input.name!="length" && input.name!="is_empty" && input.name!="get" && input.name!="to_list")
-                fail("E_ACCESS","unsupported operation on read-only rest '"+input.args.front().name+"'",input.span);
+            const bool bytes=owner.type==Type::bytes();
+            const bool length=input.name=="length" || (bytes && input.name=="byte_length");
+            const bool materialize=input.name==(bytes?"to_bytes":"to_list");
+            if (!length && input.name!="is_empty" && input.name!="get" && !materialize)
+                fail("E_ACCESS",bytes?"unsupported operation on borrowed byte range; use .to_bytes() for an owned value":
+                     "unsupported operation on read-only rest '"+input.args.front().name+"'",input.span);
             if (!input.specialization.empty() || input.args.size()!=(input.name=="get"?2u:1u) ||
                 std::any_of(input.labels.begin(),input.labels.end(),[](const auto& label){return !label.empty();}))
                 fail("E_ARGUMENT","invalid borrowed range arguments",input.span);
-            if (input.name=="length") return count;
+            if (length) return count;
             if (input.name=="is_empty") {
                 Expression zero{ExprKind::Literal,count.type,{},{},{},Value::integer(count.type,llvm::APInt(64,0)),input.span};
                 return {ExprKind::Equal,Type::boolean(),{std::move(count),std::move(zero)},{},{},{},input.span};
             }
-            if (input.name=="to_list") {
+            if (materialize) {
                 auto start=local_value(bounds.begin,input.span);
                 Expression stop{ExprKind::Add,count.type,{start,count},{},{},{},input.span};
                 auto type=owner.type.slice_type();
@@ -10580,6 +10587,7 @@ private:
         else if (input.annotation) { check_type(*input.annotation,limits_,s); out.match_result=*input.annotation; }
         const auto& subject=input.expressions.front();
         auto id=view_id(subject);
+        if (id && output_.locals[*id].type==Type::bytes()) require_owned_binding(*id,subject.span);
         // Binding case locals can reallocate output_.locals.
         const auto bounds=id?output_.locals[*id].view:std::nullopt;
         const auto* view=bounds?&*bounds:nullptr;
@@ -12523,6 +12531,50 @@ private:
         }
         return false;
     }
+    // Keep an immutable handle to the original Bytes even if the source
+    // variable is rebound. Resolve all operands before shadowing its name.
+    void byte_range(const Stmt& stmt,std::size_t nesting,std::vector<Statement>& body) {
+        const auto& slice=stmt.expressions.front();
+        const auto& at=slice.span;
+        if (stmt.pattern || stmt.annotation || slice.slice_mask>3 ||
+            slice.args.size()!=1u+std::popcount(slice.slice_mask))
+            fail("E_ACCESS","expected a contiguous borrowed Bytes range",at);
+        if (output_.cell_output && scopes_.size()==1)
+            fail("E_REPL_STATE","a borrowed byte range cannot persist between REPL cells",at);
+        const auto u64=Type::natural(64);
+        auto owner=expr(slice.args.front(),nesting+1);
+        expect(owner.type,Type::bytes(),owner.span);
+        auto bound=[&](std::size_t index) {
+            auto value=expr(slice.args[index],nesting+1,&u64);
+            expect(value.type,u64,value.span);
+            return value;
+        };
+        auto begin=(slice.slice_mask&1)?bound(1):
+            Expression{ExprKind::Literal,u64,{},{},{},Value::integer(u64,llvm::APInt(64,0)),at};
+        std::optional<Expression> end;
+        if (slice.slice_mask&2) end=bound(slice.args.size()-1);
+        auto save=[&](const std::string& name,Expression value) {
+            auto id=bind(name,value.type,false,stmt.span);
+            body.push_back({StmtKind::Val,id,{std::move(value)},{},{},at});
+            return id;
+        };
+        auto id=save(stmt.name,std::move(owner));
+        auto length=[&] {
+            return Expression{ExprKind::ByteLength,u64,{local_value(id,at)},{},{},{},at};
+        };
+        auto first=save("<begin:"+stmt.name+">",std::move(begin));
+        auto stop=save("<end:"+stmt.name+">",end?std::move(*end):length());
+        auto guard=[&](LocalId left,Expression right,const char* message) {
+            Expression valid{ExprKind::LessEqual,Type::boolean(),{local_value(left,at),std::move(right)},{},{},{},at};
+            body.push_back({StmtKind::Assert,{},{std::move(valid)},{},{},at});
+            body.back().diagnostic=message;
+        };
+        guard(first,local_value(stop,at),"borrowed byte range begins after its end");
+        if (end) guard(stop,length(),"borrowed byte range exceeds source length");
+        auto count=save("<length:"+stmt.name+">",
+            {ExprKind::Sub,u64,{local_value(stop,at),local_value(first,at)},{},{},{},at});
+        output_.locals[id].view=ViewBounds{first,count};
+    }
     std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting,bool split_tail=false,
                                                       const Type* tail_type=nullptr) {
         std::vector<Statement> result;
@@ -12531,6 +12583,12 @@ private:
         llvm::SaveAndRestore<LambdaIndex*> scope(lambda_index_);
         for (const auto& stmt : body) {
             if (split_tail && &stmt==&body.back()) break;
+            if (stmt.kind==StmtKind::Val && stmt.expressions.size()==1 &&
+                stmt.expressions.front().kind==ExprKind::Slice &&
+                stmt.expressions.front().argument_mode==ParameterMode::Borrow) {
+                byte_range(stmt,nesting,result);
+                continue;
+            }
             auto prior_break=loop_has_break_;
             std::unique_ptr<Stmt> inferred;
             const bool local=needs_lambda_inputs(stmt);

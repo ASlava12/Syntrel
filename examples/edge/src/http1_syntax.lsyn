@@ -1,5 +1,5 @@
 module http1_syntax
-from std import ip, uri
+from std import fields, ip, uri
 
 # Host names in the local HTTP/1.1 profile.
 const HEADER_NAME = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-"
@@ -18,11 +18,9 @@ public function authority(borrow raw: Bytes, begin: UInt[64], end: UInt[64]) -> 
     else:
         raw.find(b":", start, stop).value_or(stop)
     if host_end != stop:
-        # HTTP forbids either sign. Check the length before taking the slice.
-        val port = host_end + 1
-        if raw[host_end] != 58 or port == stop or stop - port > 5 or raw[port] == b"+"[0] or raw[port] == b"-"[0]:
+        # Accept one to five decimal digits, including leading zeroes.
+        if raw[host_end] != 58 or fields.decimal(raw, host_end + 1, stop, 1, 5)? > 65535:
             return None
-        ignore raw[port:stop].parse_int::[UInt[16]]().ok()?
     if literal:
         val address = ip.parse_ipv6(raw[start + 1:host_end - 1])?
         return Some("[" + ip.format_ipv6(address) + "]")

@@ -1746,7 +1746,14 @@ class Parser {
                 return stmt;
             }
             bool scoped=take("with");
+            bool borrowed=!scoped && take("borrow");
             auto value=scoped?task_scope(start):transfer_or_expression();
+            if (borrowed) {
+                if (start.text!="val" || annotation || pattern.name.empty() || pattern.name=="_" ||
+                    value.kind!=ExprKind::Slice || (value.slice_mask&4))
+                    fail("E_ACCESS","use val name = borrow bytes[begin:end] without a stride",start);
+                value.argument_mode=hir::ParameterMode::Borrow;
+            }
             if (!scoped) end_line();
             Stmt stmt{start.text=="val"?StmtKind::Val:StmtKind::Var,{},annotation,{std::move(value)},{},{},pattern.span};
             if (!pattern.name.empty() && pattern.name!="_") stmt.name=std::move(pattern.name);

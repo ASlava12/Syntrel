@@ -4263,11 +4263,15 @@ class Generator {
                     value=try_convert(inst,args[0],types.at(inst.operands[0]),error_site,location,f.result);
                 else if (inst.op==Op::TryConstruct)
                     value=try_construct(inst,args,error_site,location,f.result);
-                else if (inst.op==Op::ViewIndex) {
+                else if (inst.op==Op::ViewIndex || inst.op==Op::CheckedViewIndex) {
                     auto* relative=normalized_index(args[2],types.at(inst.operands[2]));
                     auto* absolute=b_.CreateAdd(args[0],relative);
                     auto* valid=b_.CreateAnd(b_.CreateICmpULT(relative,args[1]),b_.CreateICmpUGE(absolute,args[0]));
-                    value=b_.CreateSelect(valid,absolute,b_.getInt64(UINT64_MAX));
+                    if (inst.op==Op::CheckedViewIndex) {
+                        guard_index(valid,error_site,location,f.result,args[2],
+                            &types.at(inst.operands[2]),[&]{return args[1];});
+                        value=absolute;
+                    } else value=b_.CreateSelect(valid,absolute,b_.getInt64(UINT64_MAX));
                 }
                 else if (inst.op==Op::ReadLE || inst.op==Op::ReadBE)
                     value=read_number_bytes(inst.result.type,args[0],inst.op==Op::ReadLE,args.size()==2?args[1]:nullptr);

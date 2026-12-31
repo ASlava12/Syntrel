@@ -920,10 +920,12 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 bind(frame,inst.result.id,Value::array(inst.result.type,std::vector<Value>(count,*args[0])),budget,inst.span);
             } else if (inst.op==Op::ArrayLength) {
                 bind(frame,inst.result.id,Value::integer(Type::natural(64),llvm::APInt(64,args[0]->type.extent)),budget,inst.span);
-            } else if (inst.op==Op::ViewIndex) {
+            } else if (inst.op==Op::ViewIndex || inst.op==Op::CheckedViewIndex) {
                 auto start=args[0]->bits.getZExtValue(),length=args[1]->bits.getZExtValue();
                 auto index=static_cast<uint64_t>(normalized_index(*args[2]));
-                auto absolute=index<length && index<=UINT64_MAX-start?start+index:UINT64_MAX;
+                const bool valid=index<length && index<=UINT64_MAX-start;
+                if (!valid && inst.op==Op::CheckedViewIndex) throw index_error(*args[2],length,inst.span);
+                auto absolute=valid?start+index:UINT64_MAX;
                 bind(frame,inst.result.id,Value::integer(Type::natural(64),llvm::APInt(64,absolute)),budget,inst.span);
             } else if (inst.op==Op::CheckIndex || inst.op==Op::ReplaceIndex) {
                 const auto& array=*args[0];

@@ -208,7 +208,7 @@ static const char* data_risk(const Instruction& inst,DataBound bound,const std::
     case Op::VariantProject: case Op::Require: case Op::Ensure: case Op::Assert:
     case Op::WrapDistinct: case Op::UnwrapDistinct: case Op::TryConstruct:
     // UTF-8 conversion validates or retags the same native handle.
-    case Op::EncodeUtf8: case Op::DecodeUtf8: case Op::ViewIndex: case Op::PreviousField:
+    case Op::EncodeUtf8: case Op::DecodeUtf8: case Op::ViewIndex: case Op::CheckedViewIndex: case Op::PreviousField:
     case Op::ByteLength: case Op::ScalarLength: case Op::Index: case Op::GetIndex:
     case Op::CodePoint: case Op::ArrayLength:
     case Op::CheckIndex: case Op::ListLength:

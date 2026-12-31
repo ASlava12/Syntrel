@@ -1116,7 +1116,7 @@ private:
             const bool comparison=(equality && e.args[0].type.is_blob()) ||
                 ((equality || is_ordering(op)) && e.args[0].type.is_big_integer());
             const bool blob_index=(op==Op::Index || op==Op::GetIndex) &&
-                e.args[0].type.is_blob() && e.args[1].type.is_big_integer();
+                e.args[0].type.is_blob() && !view_of(e.args[0]) && e.args[1].type.is_big_integer();
             if ((comparison || has_pattern_operand(op) || blob_index) && (e.args[1].kind==ExprKind::Literal ||
                 ((comparison || op==Op::EqIgnoreAsciiCase) && e.args.size()==2 && e.args[0].kind==ExprKind::Literal))) {
                 const auto index=e.args[1].kind==ExprKind::Literal?1u:0u;
@@ -1188,9 +1188,9 @@ private:
             }
             if (e.kind==ExprKind::Index || e.kind==ExprKind::GetIndex) {
                 if (auto view=view_of(e.args[0])) {
-                    // Invalid relative offsets map to an invalid absolute
-                    // index for both the trapping and optional operations.
-                    args[1]=operation(Op::ViewIndex,Type::natural(64),
+                    // Trap before translation so the diagnostic uses the relative index.
+                    auto op=e.kind==ExprKind::Index?Op::CheckedViewIndex:Op::ViewIndex;
+                    args[1]=operation(op,Type::natural(64),
                         {temporary(state_.values.at(view->begin)),temporary(state_.values.at(view->length)),args[1]},e.span);
                 }
             }
