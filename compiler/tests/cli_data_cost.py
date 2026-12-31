@@ -313,12 +313,11 @@ assert a[2] == 3 and a[3] == 4
             return int(run(mode, "--data-cost", source)[1].split("list work: ")[1].split()[0])
         for mode in ("start", "start-jit"):
             assert measured(mode, program) - measured(mode, fixed) == saved * calls, program
-            if calls == 1 and "for " not in program:
-                expect = measured(mode, fixed)
-                source.write_text(program)
-                report = run(mode, opt, "--data-cost", source)[1]
-                assert f"list work: {expect} |" in report, (program, report)
-                source.write_text(fixed)
+            expect = measured(mode, fixed)
+            source.write_text(program)
+            report = run(mode, opt, "--data-cost", source)[1]
+            assert f"list work: {expect} |" in report, (program, report)
+            source.write_text(fixed)
         assert "saving " not in run("check", "--data-cost", source)[1]
 
     check_saving(example, 152, 40)
@@ -328,22 +327,19 @@ assert a[2] == 3 and a[3] == 4
                               ("ignore items.remove_at(1)", 112, 64), ("items[0] = 4", 152, 40),
                               ("items = items + [4, 5]", 232, 80)):
         check_saving(snapshot + op + read, before, after)
-    branches = """function change(flag: Bool):
-    var items = [1, 2]
-    val previous = items
-    items.append(3)
-    if flag:
-        assert previous.length() == 2
-    else:
-        assert previous.length() > 0
-    assert items.length() == 3
-
-change(true)
-change(false)
-"""
+    branches = lesson.with_name("list_length_branches.lsyn").read_text()
     check_saving(branches, 152, 40, 2)
     repeated = snapshot + "items.append(4)\nfor i in range(3):\n    assert previous.length() == 3\n"
     check_saving(repeated, 192, 40)
+    for program, budget in ((branches, 304), (repeated, 192)):
+        source.write_text(program)
+        for level in ("-O0", "-O2"):
+            run("build", level, opt, "--data-cost", "--list-work-bytes", str(budget), source, output)
+            report = subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr
+            assert f"list work: {budget} |" in report and "append (reuse)" in report, report
+    check_saving(repeated.replace("range(3)", "range(0)"), 192, 40)
+    check_saving(repeated.replace("items.append(4)", "items.insert(1, 4)"), 192, 104)
+    check_saving(repeated + "assert previous.length() == 3\n", 192, 40)
     for program in (
             snapshot + "items.append(4)" + read + "ignore previous[0]\n",
             branches.replace("assert previous.length() > 0", "ignore previous[0]"),
@@ -359,6 +355,40 @@ change(false)
         assert plan == run("check", opt, "--data-cost", source)[1], program
         for mode in ("start", "start-jit"):
             assert run(mode, opt, "--data-cost", source) == run(mode, "--data-cost", source), program
+
+    # Different incoming lists and a consumed length cannot share one scalar.
+    for program in ("""function choose(flag: Bool):
+    var items = [1, 2]
+    var previous = items
+    items.append(3)
+    if flag:
+        previous = [0]
+    assert (previous.length() == 1) == flag
+    assert items.length() == 3
+
+choose(true)
+choose(false)
+""", """function consume(take size: UInt[64]):
+    assert size == 2
+
+var items = [1, 2]
+val previous = items
+items.append(3)
+for i in range(3):
+    val size = previous.length()
+    consume(take size)
+    assert previous.length() == 2
+assert items.length() == 3
+"""):
+        source.write_text(program)
+        for mode in ("start", "start-jit"):
+            assert run(mode, opt, "--data-cost", source) == run(mode, "--data-cost", source), program
+
+    source.write_text(branches.replace("assert previous.length() > 0", "ignore [0][previous.length()]"))
+    for mode in ("start", "start-jit"):
+        error = run(mode, opt, source, error="E_INDEX")[1]
+        assert "index 2, length 1" in error and "main.lsyn:8:19" in error, error
+        assert "main.lsyn:6:" not in error and "<list-length>" not in error, error
 
     check_work(example, ["materialize 152", "in place 104 | detach 192", "in place 128 | detach 152"],
                ["append (materialize) | 152 bytes", "insert (shift) | 104 bytes",

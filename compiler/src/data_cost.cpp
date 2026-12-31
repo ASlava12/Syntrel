@@ -685,6 +685,96 @@ EntryEstimate entry_list_work(const VerifiedModule& module,std::optional<std::si
     return {};
 }
 
+namespace {
+// Values carried around a loop can have several predecessors. Convert a
+// group only if every path into it starts at the same old list and none of
+// the block parameters observes anything except its length.
+struct ForwardedLengths {
+    std::unordered_map<Reg,std::vector<Reg>> next,inputs;
+    std::unordered_map<Reg,std::vector<const Instruction*>> reads;
+    std::unordered_set<Reg> observed,consumed,scalar;
+    std::unordered_map<Reg,Reg> aliases;
+    std::unordered_map<Reg,Instruction> snapshots;
+    std::size_t fuel=1000000;
+
+    explicit ForwardedLengths(const Function& fn) {
+        for (const auto& block:fn.blocks) {
+            for (const auto& inst:block.instructions) {
+                if (inst.op==Op::ListLength) reads[inst.operands.front()].push_back(&inst);
+                else observed.insert(inst.operands.begin(),inst.operands.end());
+                for (auto i:inst.transferred) consumed.insert(inst.operands[i]);
+            }
+            if (block.exit.value) observed.insert(*block.exit.value);
+            for (const auto& edge:block.exit.edges) {
+                const auto& params=fn.blocks[edge.target].parameters;
+                for (std::size_t i=0;i<params.size();++i) if (params[i].type.is_list()) {
+                    next[edge.arguments[i]].push_back(params[i].id);
+                    inputs[params[i].id].push_back(edge.arguments[i]);
+                }
+            }
+        }
+    }
+
+    bool capture(Reg source) {
+        if (!next.contains(source)) return false;
+        std::unordered_set<Reg> group;
+        std::vector<Reg> pending{source};
+        std::vector<const Instruction*> lengths;
+        while (!pending.empty()) {
+            auto r=pending.back();
+            pending.pop_back();
+            if (r!=source && reads.contains(r)) {
+                if (reads.at(r).size()>fuel) return false;
+                fuel-=reads.at(r).size();
+                for (auto read:reads.at(r)) {
+                    // A take consumes a distinct result, never the loop's shared scalar.
+                    if (consumed.contains(read->result.id)) return false;
+                    lengths.push_back(read);
+                }
+            }
+            if (!next.contains(r)) continue;
+            for (auto target:next.at(r)) {
+                if (!fuel || target==source || observed.contains(target) || scalar.contains(target)) return false;
+                --fuel;
+                if (group.insert(target).second) pending.push_back(target);
+            }
+        }
+        if (lengths.empty()) return false;
+        for (auto r:group) for (auto input:inputs.at(r)) {
+            if (!fuel || (input!=source && !group.contains(input))) return false;
+            --fuel;
+        }
+        scalar.insert(group.begin(),group.end());
+        auto& snapshot=snapshots.emplace(source,*lengths.front()).first->second;
+        snapshot.operands.front()=source;
+        // A shared definition must never blame a different branch for an index.
+        if (lengths.size()>1) snapshot.span.file="<list-length>";
+        for (auto read:lengths) aliases.emplace(read->result.id,read->operands.front());
+        return true;
+    }
+
+    void apply(Function& fn) const {
+        auto replace=[&](Reg& r) {
+            if (auto it=aliases.find(r);it!=aliases.end()) r=it->second;
+        };
+        for (auto& block:fn.blocks) {
+            for (auto& param:block.parameters)
+                if (scalar.contains(param.id)) param.type=Type::natural(64);
+            std::erase_if(block.instructions,[&](const auto& inst) {
+                // Keep the new snapshot, which reuses one original result id.
+                return inst.op==Op::ListLength && scalar.contains(inst.operands.front());
+            });
+            for (auto& inst:block.instructions) for (auto& r:inst.operands) replace(r);
+            if (block.exit.value) replace(*block.exit.value);
+            for (auto& edge:block.exit.edges) for (auto& r:edge.arguments) {
+                if (auto it=snapshots.find(r);it!=snapshots.end()) r=it->second.result.id;
+                else replace(r);
+            }
+        }
+    }
+};
+}
+
 // Hoist pure length reads, not their consumers. The estimate can select a
 // profitable site but never authorizes a transfer: independently check the
 // last use and verify the rewritten module before any backend sees it.
@@ -693,16 +783,18 @@ std::size_t optimize_list_lengths(VerifiedModule& module) {
     std::size_t changes=0;
     for (std::size_t f=0;f<module.get().functions.size();++f) {
         const auto& fn=module.get().functions[f];
+        std::optional<ForwardedLengths> forwarded;
         std::optional<ListWorkPlan> prices;
         std::optional<std::unordered_set<Reg>> exclusive;
         for (std::size_t b=0;b<fn.blocks.size();++b) {
             const auto& block=fn.blocks[b];
             const auto& code=block.instructions;
-            if (std::none_of(code.begin(),code.end(),[](const auto& inst){return inst.op==Op::ListLength;}))
+            if (std::none_of(code.begin(),code.end(),[](const auto& inst){return collection_update(inst);}))
                 continue;
             std::unordered_set<Reg> live;
             if (block.exit.value) live.insert(*block.exit.value);
-            for (const auto& edge:block.exit.edges) live.insert(edge.arguments.begin(),edge.arguments.end());
+            std::unordered_set<Reg> outgoing;
+            for (const auto& edge:block.exit.edges) outgoing.insert(edge.arguments.begin(),edge.arguments.end());
             std::unordered_map<Reg,std::vector<std::size_t>> lengths;
             std::unordered_map<std::size_t,std::vector<std::size_t>> moves;
             for (std::size_t i=code.size();i--;) {
@@ -713,7 +805,7 @@ std::size_t optimize_list_lengths(VerifiedModule& module) {
                 }
                 if (inst.result.type.is_list() && collection_update(inst) && inst.transferred.empty()) {
                     auto source=inst.operands.front();
-                    if (!live.contains(source) && lengths.contains(source) &&
+                    if (!live.contains(source) && (lengths.contains(source) || outgoing.contains(source)) &&
                         std::count(inst.operands.begin(),inst.operands.end(),source)==1) {
                         bool eligible=false;
                         if (inst.op==Op::ListAppend) {
@@ -725,7 +817,13 @@ std::size_t optimize_list_lengths(VerifiedModule& module) {
                             auto cost=prices->updates.find(inst.result.id);
                             eligible=cost!=prices->updates.end() && cost->second.after_length_snapshot.has_value();
                         }
-                        if (eligible) moves.emplace(i,std::move(lengths.at(source)));
+                        if (eligible && outgoing.contains(source)) {
+                            // Function arguments can also be used directly in another block.
+                            if (!forwarded) forwarded.emplace(fn);
+                            eligible=std::none_of(fn.parameters.begin(),fn.parameters.end(),
+                                [&](const auto& p){return p.id==source;}) && forwarded->capture(source);
+                        }
+                        if (eligible) moves.emplace(i,std::move(lengths[source]));
                     }
                 }
                 live.insert(inst.operands.begin(),inst.operands.end());
@@ -739,6 +837,9 @@ std::size_t optimize_list_lengths(VerifiedModule& module) {
                 if (moved[i]) continue;
                 auto move=moves.find(i);
                 if (move!=moves.end()) {
+                    auto source=code[i].operands.front();
+                    if (forwarded && forwarded->snapshots.contains(source))
+                        out.push_back(forwarded->snapshots.at(source));
                     for (auto j=move->second.rbegin();j!=move->second.rend();++j) {
                         out.push_back(code[*j]);
                         moved[*j]=true;
@@ -749,6 +850,7 @@ std::size_t optimize_list_lengths(VerifiedModule& module) {
                 if (move!=moves.end()) out.back().transferred={0};
             }
         }
+        if (forwarded && !forwarded->snapshots.empty()) forwarded->apply(rewritten->functions[f]);
     }
     if (rewritten) module=VerifiedModule::verify(std::move(*rewritten));
     return changes;

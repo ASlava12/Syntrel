@@ -1,0 +1,12 @@
+function change(flag: Bool):
+    var items = [1, 2]
+    val previous = items
+    items.append(3)
+    if flag:
+        assert previous.length() == 2
+    else:
+        assert previous.length() > 0
+    assert items.length() == 3
+
+change(true)
+change(false)
