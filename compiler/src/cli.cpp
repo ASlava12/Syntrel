@@ -151,7 +151,7 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
     show_related(error,trace,show);
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project,std::optional<std::size_t> budget,
-                    std::optional<std::size_t> elements,bool reserve) {
+                    std::optional<std::size_t> elements,bool reserve,std::optional<std::size_t> blob_limit) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
     struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0; std::vector<const Instruction*> lengths{};};
     std::map<Key,Site> sites;
@@ -227,6 +227,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
     }
     std::cerr<<"Data plan | collection updates, slices and joins | bounds | no execution\n";
     detail::ListPlans estimates;
+    std::unordered_map<const Function*,detail::BlobPlan> blobs;
     auto show=[&](const Span& span,std::string_view note) {
         auto src=project.sources().find(span.file);
         if (src==project.sources().end()) location(span,{},{},note);
@@ -259,6 +260,16 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         }
         const auto& block=site.fn->blocks[site.block];
         const auto& inst=block.instructions[site.pc];
+        if (inst.result.type.is_blob() && (inst.op==Op::Add || inst.op==Op::TextJoin || inst.op==Op::JoinList)) {
+            auto [entry,fresh]=blobs.try_emplace(site.fn);
+            if (fresh) {
+                auto [it,missing]=estimates.try_emplace(site.fn);
+                if (missing) it->second=detail::list_work_plan(module,*site.fn,budget);
+                entry->second=detail::blob_work_plan(*site.fn,it->second,blob_limit);
+            }
+            if (auto note=entry->second.find(inst.result.id);note!=entry->second.end())
+                std::cerr<<"    "<<note->second<<"\n";
+        }
         const detail::ListEstimate* estimate=nullptr;
         if (inst.result.type.is_list() && detail::collection_update(inst)) {
             auto [entry,fresh]=estimates.try_emplace(site.fn);
@@ -2766,7 +2777,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
              <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
-             <<"  syntrel check [--data-cost [--list-work-bytes N] [--list-elements N]] [--trace] [file|directory]\n"
+             <<"  syntrel check [--data-cost [--list-work-bytes N] [--list-elements N] [--blob-bytes N]] [--trace] [file|directory]\n"
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
@@ -2814,7 +2825,7 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<"  --optimize-list-lengths saves old lengths before eligible list updates. Resource costs can change.\n";
     if (command=="check" || command=="start-jit" || command=="build")
         out<<"  --reserve-list-growth requests one native buffer for eligible range appends (check with --data-cost).\n";
-    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n";
+    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n  --blob-bytes N checks known Text/Bytes concatenation and join sizes.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
@@ -3098,7 +3109,7 @@ int main(int argc,char** argv) {
                 } else if (command=="test" && option=="--wall-ms") {
                     if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
                     execution.wall_ms=wall_limit(argv[++first]);
-                } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost" || option=="--list-work-bytes" || option=="--list-elements") && read_budget(first)) continue;
+                } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost" || option=="--list-work-bytes" || option=="--list-elements" || option=="--blob-bytes") && read_budget(first)) continue;
                 else if (option=="--session" && (command=="build" || command=="check" || command=="prove") && !session) session=true;
                 else if (option=="--") {
                     if (optional_entry && first+1==argc) {usage(); return 2;}
@@ -3116,6 +3127,8 @@ int main(int argc,char** argv) {
             throw Diagnostic("E_ARGUMENT","check --list-work-bytes requires --data-cost");
         if (command=="check" && budgets.contains("list-elements") && !data_cost)
             throw Diagnostic("E_ARGUMENT","check --list-elements requires --data-cost");
+        if (command=="check" && budgets.contains("blob-bytes") && !data_cost)
+            throw Diagnostic("E_ARGUMENT","check --blob-bytes requires --data-cost");
         if (session && !build_target.empty())
             throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
         if (command=="check" && reserve_growth && !data_cost)
@@ -3224,7 +3237,8 @@ int main(int argc,char** argv) {
         if (command=="check") {
             if (data_cost) show_data_plan(module,project,budgets.contains("list-work-bytes")?
                 std::optional{execution.list_work_bytes}:std::nullopt,
-                budgets.contains("list-elements")?std::optional{execution.list_elements}:std::nullopt,reserve_growth);
+                budgets.contains("list-elements")?std::optional{execution.list_elements}:std::nullopt,reserve_growth,
+                budgets.contains("blob-bytes")?std::optional{execution.blob_bytes}:std::nullopt);
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
             return 0;
         }

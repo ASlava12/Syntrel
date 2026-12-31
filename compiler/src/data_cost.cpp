@@ -600,6 +600,173 @@ ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std:
 }
 
 namespace {
+// A fact holds the byte sum of a blob or of the parts in a List[Text/Bytes].
+// Inside a straight range it may depend on one loop-carried value, once.
+struct BlobSize {
+    std::uint64_t bytes{},parts{1};
+    std::optional<Reg> root{};
+    bool operator==(const BlobSize&) const=default;
+};
+using BlobFacts=std::unordered_map<Reg,BlobSize>;
+
+bool byte_parts(const Type& type) {
+    return type.is_blob() || (type.is_list() && type.elements.front().is_blob());
+}
+
+std::optional<BlobSize> blob_result(const Instruction& inst,const BlobFacts& facts) {
+    const auto& type=inst.result.type;
+    const auto& args=inst.operands;
+    if (inst.op==Op::Constant && type.is_blob()) return BlobSize{inst.literal->data.size()};
+    if (inst.op==Op::JoinList) {
+        auto sep=facts.find(args[0]),list=facts.find(args[1]);
+        if (sep==facts.end() || list==facts.end() || sep->second.root || list->second.root) return {};
+        auto [bytes,parts,root]=list->second;
+        if (parts>1 && sep->second.bytes>(UINT64_MAX-bytes)/(parts-1)) return {};
+        return BlobSize{bytes+(parts?parts-1:0)*sep->second.bytes};
+    }
+    if (inst.op!=Op::Add && inst.op!=Op::TextJoin && inst.op!=Op::List &&
+        inst.op!=Op::ListAppend && inst.op!=Op::ListAppendCow) return {};
+    BlobSize result{0,0};
+    for (auto r:args) {
+        auto it=facts.find(r);
+        if (it==facts.end()) return {};
+        const auto& part=it->second;
+        if (part.root) {
+            // Repeating the accumulator twice is not linear growth.
+            if (result.root || (type.is_list() && (inst.op==Op::List || r!=args.front()))) return {};
+            result.root=part.root;
+        }
+        if (part.bytes>UINT64_MAX-result.bytes || part.parts>UINT64_MAX-result.parts) return {};
+        result.bytes+=part.bytes;
+        result.parts+=part.parts;
+    }
+    if (type.is_blob()) result.parts=1;
+    return result;
+}
+
+std::string blob_report(std::uint64_t first,std::uint64_t step,std::uint64_t trips,
+                        bool loop,std::optional<std::size_t> limit) {
+    if (!trips) return "range payload copied: 0 bytes | 0 iterations";
+    // Count output at this source site, not live memory or allocation capacity.
+    auto decimal=[](const llvm::APInt& n) {
+        llvm::SmallString<64> s;
+        n.toStringUnsigned(s);
+        return s.str().str();
+    };
+    llvm::APInt last=llvm::APInt(192,step)*(trips-1)+first;
+    if (limit && last.ugt(*limit)) {
+        auto i=first>*limit?0:(*limit-first)/step+1;
+        auto text=std::string("exceeds --blob-bytes if reached: ");
+        if (loop) text+="iteration "+std::to_string(i+1)+" | ";
+        return text+"needs "+decimal(llvm::APInt(192,step)*i+first)+" bytes, limit "+std::to_string(*limit);
+    }
+    if (!loop) return "payload copied: "+std::to_string(first)+" bytes";
+    auto total=((last+first)*trips).lshr(1);
+    return "range payload copied: "+decimal(total)+" bytes | "+std::to_string(trips)+
+           " iterations | last output "+decimal(last)+" bytes";
+}
+}
+
+BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit) {
+    BlobPlan reports;
+    BlobFacts facts;
+    // Process a range as one node. Other cycles stay unresolved rather than
+    // publishing a speculative size from their first incoming edge.
+    std::vector<std::size_t> incoming(fn.blocks.size());
+    for (const auto& block:fn.blocks)
+        for (const auto& edge:block.exit.edges) ++incoming[edge.target];
+    for (const auto& [header,loop]:plan.loops) --incoming[header];
+    std::deque<BlockId> pending{0};
+    std::unordered_set<BlockId> seen;
+    auto forward=[&](const Edge& edge,bool merge) {
+        const auto& params=fn.blocks[edge.target].parameters;
+        for (std::size_t i=0;i<params.size();++i) if (byte_parts(params[i].type)) {
+            auto source=facts.find(edge.arguments[i]);
+            auto target=params[i].id;
+            if (merge) {
+                if (source==facts.end() || (facts.contains(target) && facts.at(target)!=source->second))
+                    facts.erase(target);
+            } else if (source!=facts.end()) facts.emplace(target,source->second);
+        }
+    };
+    auto publish=[&](const Edge& edge) {
+        forward(edge,!seen.insert(edge.target).second);
+        if (!--incoming[edge.target]) pending.push_back(edge.target);
+    };
+    auto evaluate=[&](const Block& block,std::vector<Reg>* sites) {
+        for (const auto& inst:block.instructions) {
+            if (!byte_parts(inst.result.type)) continue;
+            auto size=blob_result(inst,facts);
+            if (!size) continue;
+            facts.emplace(inst.result.id,*size);
+            if (!inst.result.type.is_blob() || inst.op==Op::Constant) continue;
+            if (sites) sites->push_back(inst.result.id);
+            else reports.emplace(inst.result.id,blob_report(size->bytes,0,1,false,limit));
+        }
+    };
+    while (!pending.empty()) {
+        auto id=pending.front();
+        pending.pop_front();
+        const auto& block=fn.blocks[id];
+        auto found=plan.loops.find(id);
+        if (found==plan.loops.end()) {
+            evaluate(block,nullptr);
+            for (const auto& edge:block.exit.edges) publish(edge);
+            continue;
+        }
+        const auto& loop=found->second;
+        const auto& exit=block.exit.edges.back();
+        if (!loop.trips) {publish(exit);continue;}
+        // Identify unchanged inputs before evaluating a body, so a forwarded
+        // constant suffix can be used alongside an evolving accumulator.
+        std::unordered_map<Reg,Reg> origins;
+        for (const auto& p:block.parameters) if (facts.contains(p.id)) origins.emplace(p.id,p.id);
+        auto edge=&block.exit.edges.front();
+        for (auto b:loop.body) {
+            const auto& body=fn.blocks[b];
+            for (std::size_t i=0;i<body.parameters.size();++i)
+                if (auto it=origins.find(edge->arguments[i]);it!=origins.end())
+                    origins.emplace(body.parameters[i].id,it->second);
+            edge=&body.exit.edges.front();
+        }
+        for (std::size_t i=0;i<block.parameters.size();++i) {
+            auto r=block.parameters[i].id;
+            auto it=origins.find(edge->arguments[i]);
+            if (facts.contains(r) && (it==origins.end() || it->second!=r)) facts.at(r).root=r;
+        }
+        std::vector<Reg> sites;
+        edge=&block.exit.edges.front();
+        for (auto b:loop.body) {
+            forward(*edge,false);
+            evaluate(fn.blocks[b],&sites);
+            edge=&fn.blocks[b].exit.edges.front();
+        }
+        BlobFacts steps;
+        for (std::size_t i=0;i<block.parameters.size();++i) {
+            auto r=block.parameters[i].id;
+            auto it=facts.find(r);
+            if (it==facts.end() || !it->second.root) continue;
+            auto seed=it->second;
+            auto back=facts.find(edge->arguments[i]);
+            if (back==facts.end() || back->second.root!=r) {facts.erase(it);continue;}
+            auto bytes=back->second.bytes-seed.bytes,parts=back->second.parts-seed.parts;
+            steps.emplace(r,BlobSize{bytes,parts});
+            if (bytes>(UINT64_MAX-seed.bytes)/loop.trips || parts>(UINT64_MAX-seed.parts)/loop.trips)
+                facts.erase(it);
+            else it->second={seed.bytes+bytes*loop.trips,seed.parts+parts*loop.trips};
+        }
+        for (auto r:sites) {
+            const auto& size=facts.at(r);
+            if (size.root && !steps.contains(*size.root)) continue;
+            auto step=size.root?steps.at(*size.root).bytes:0;
+            reports.emplace(r,blob_report(size.bytes,step,loop.trips,true,limit));
+        }
+        publish(exit);
+    }
+    return reports;
+}
+
+namespace {
 // Work on a path that reaches a normal return. A lower bound may still
 // disprove a proposed budget, but can never certify that it is sufficient.
 struct PathWork {

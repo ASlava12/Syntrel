@@ -1,0 +1,8 @@
+var packet = b"!"
+var parts: List[Bytes] = [b"!"]
+for i in range(4):
+    packet = b"ab" + packet
+    parts.append(b"ab")
+val wire = b"--".join(parts)
+assert packet.byte_length() == 9
+assert wire.byte_length() == 17

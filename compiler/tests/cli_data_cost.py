@@ -1183,6 +1183,66 @@ assert window.length() == 5
     assert run("check", loop)[1] == ""
     plan = run("check", "--data-cost", loop)[1]
     assert plan.count(warning) == 1 and "join once" in plan and "data_cost_loop.lsyn:5:" in plan, plan
+    assert "range payload copied: 4160 bytes | 64 iterations | last output 128 bytes" in plan, plan
+    assert "    payload copied: 128 bytes\n" in plan, plan
+    assert "--blob-bytes" in run("--help", "check")[0]
+    run("check", "--blob-bytes", "63", loop, error="requires --data-cost")
+    limited = run("check", "--blob-bytes", "63", "--data-cost", loop)[1]
+    assert "exceeds --blob-bytes if reached: iteration 32 | needs 64 bytes, limit 63" in limited, limited
+    assert "exceeds --blob-bytes" not in run("check", "--data-cost", "--blob-bytes", "128", loop)[1]
+    for mode in ("start", "start-jit"):
+        error = run(mode, "--blob-bytes", "63", loop, error="E_LIMIT")[1]
+        assert "data_cost_loop.lsyn:5:21" in error, error
+    huge = 2**64 - 2
+    source.write_text(loop.read_text().replace("range(64)", f"range({huge})"))
+    assert f"range payload copied: {huge*(huge+1)} bytes" in run("check", "--data-cost", source)[1]
+
+    packet = lesson.with_name("bytes_range_cost.lsyn")
+    plan = run("check", "--data-cost", packet)[1]
+    assert "range payload copied: 24 bytes | 4 iterations | last output 9 bytes" in plan, plan
+    assert "    payload copied: 17 bytes\n" in plan, plan
+    limited = run("check", "--data-cost", "--blob-bytes", "16", packet)[1]
+    assert "exceeds --blob-bytes if reached: needs 17 bytes, limit 16" in limited, limited
+    output = Path(work) / "packet"
+    run("build", "--data-cost", packet, output)
+    for report in (run("start-jit", "--data-cost", packet)[1],
+                   subprocess.run([output], check=True, capture_output=True, text=True, timeout=15).stderr):
+        assert "payload copied: 24 bytes | shared 0 bytes" in report, report
+        assert "payload copied: 17 bytes | shared 0 bytes" in report, report
+    source.write_text("""val part = "🌱"
+var word = "a"
+for i in range(3):
+    word = word + part
+    word = "я" + word
+assert word.byte_length() == 19
+""")
+    plan = run("check", "--data-cost", source)[1]
+    jit = run("start-jit", "--data-cost", source)[1]
+    for total, last in ((33, 17), (39, 19)):
+        assert f"range payload copied: {total} bytes | 3 iterations | last output {last} bytes" in plan, plan
+        assert f"payload copied: {total} bytes | shared 0 bytes" in jit, jit
+    branch = """function choose(flag: Bool):
+    var x = "я"
+    if flag:
+        x = "ab"
+    var s = ""
+    for i in range(3):
+        s = s + x
+    assert s.byte_length() > 0
+
+choose(true)
+choose(false)
+"""
+    source.write_text(branch)
+    assert "range payload copied: 12 bytes" in run("check", "--data-cost", source)[1]
+    for program in (branch.replace('"ab"', '"abc"'),
+                    'var s = "a"\nfor i in range(4):\n    s = s + s\nignore s\n',
+                    'var s = ""\nfor i in range(4):\n    s = s + "a"\n    s = "x"\nignore s\n',
+                    'var s = ""\nfor i in range(4):\n    if i > 0:\n        s = s + "a"\nignore s\n'):
+        source.write_text(program)
+        assert "range payload copied" not in run("check", "--data-cost", source)[1], program
+    source.write_text('var parts: List[Text] = []\nfor i in range(0):\n    parts.append("x")\nignore "🌱".join(parts)\n')
+    assert "payload copied: 0 bytes" in run("check", "--data-cost", source)[1]
     costs = run("start", "--data-cost", loop)[1]
     assert "Text concat (output) | 4160 bytes | calls 64" in costs and "Text join (output) | 128 bytes" in costs
     assert "list work: 2208" in costs
