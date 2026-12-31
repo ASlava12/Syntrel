@@ -63,6 +63,16 @@ public function directory_path(path: Text) -> Result[Text, Error]:
         return Err(Error.Unavailable)
     return data.decode_utf8().map_error(reason => Error.Unavailable)
 
+## Read one regular file beneath an absolute local directory. Relative
+## components use forward slashes. Reject links and oversized files.
+public function read_beneath(root: Text, relative: Text, maximum: UInt[64]) -> Result[Bytes, Error]:
+    if root.contains("\0") or relative.contains("\0"):
+        return Err(Error.Unavailable)
+    val (status, _, data) = exchange(root.encode_utf8() + b"\0" + relative.encode_utf8(), 49, maximum)
+    if status != 0:
+        return Err(Error.Unavailable)
+    return Ok(data)
+
 public enum EntryKind:
     File
     Directory

@@ -1117,6 +1117,89 @@ static Reply directory_path(std::string_view path) {
 #endif
 }
 
+// Pin directories while opening descendants. Never check a link and
+// then reopen its target by name. Read only through the validated handle.
+static Reply read_beneath(std::string_view input,uint64_t limit,ReadBudget budget) {
+    auto split=input.find('\0');
+    if (!budget.remaining || !split || split==input.npos || input.size()>131072) return {2};
+    auto root=input.substr(0,split),rel=input.substr(split+1);
+    if (rel.empty() || rel.find('\0')!=rel.npos || rel.find_first_of("\\:")!=rel.npos) return {2};
+    for (size_t pos=0;;) {
+        auto end=rel.find('/',pos);
+        auto part=rel.substr(pos,end-pos);
+        if (part.empty() || part=="." || part==".." || part.back()==' ' || part.back()=='.') return {2};
+        if (end==rel.npos) break;
+        pos=end+1;
+    }
+    const auto joined=std::string(root)+(root.back()=='/'?"":"/")+std::string(rel);
+#ifdef _WIN32
+    if (root.size()<3 || root[1]!=':' || (root[2]!='\\' && root[2]!='/')) return {2};
+    const auto path=files::win::local_path(joined);
+    if (path.empty()) return {2};
+    std::list<files::win::Handle> held;
+    uint64_t size=0;
+    for (size_t pos=3;;) {
+        const auto end=path.find(L'\\',pos);
+        bool last=end==path.npos;
+        auto& handle=held.emplace_back();
+        handle.value=CreateFileW(path.substr(0,end).c_str(),last?GENERIC_READ:FILE_READ_ATTRIBUTES,
+            FILE_SHARE_READ|FILE_SHARE_WRITE,nullptr,OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT|FILE_FLAG_BACKUP_SEMANTICS,nullptr);
+        BY_HANDLE_FILE_INFORMATION info{};
+        if (handle.value==INVALID_HANDLE_VALUE || GetFileType(handle.value)!=FILE_TYPE_DISK ||
+            !GetFileInformationByHandle(handle.value,&info) || (info.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) ||
+            bool(info.dwFileAttributes&FILE_ATTRIBUTE_DIRECTORY)==last) return {2};
+        if (last) {
+            size=(uint64_t(info.nFileSizeHigh)<<32)|info.nFileSizeLow;
+            break;
+        }
+        pos=end+1;
+    }
+#else
+    if (root.front()!='/') return {2};
+    struct File { int fd; ~File(){if (fd>=0) ::close(fd);} } file{::open("/",O_RDONLY|O_DIRECTORY|O_CLOEXEC)};
+    if (file.fd<0) return {2};
+    for (size_t pos=1;;) {
+        const auto end=joined.find('/',pos);
+        const auto part=joined.substr(pos,end-pos);
+        bool last=end==joined.npos;
+        if (part.empty() || part=="." || part=="..") return {2};
+        const int next=::openat(file.fd,part.c_str(),O_RDONLY|O_NOFOLLOW|O_NONBLOCK|O_CLOEXEC|(last?0:O_DIRECTORY));
+        if (next<0) return {2};
+        ::close(file.fd);
+        file.fd=next;
+        if (last) break;
+        pos=end+1;
+    }
+    struct stat info{};
+    if (::fstat(file.fd,&info)!=0 || !S_ISREG(info.st_mode) || info.st_size<0) return {2};
+    uint64_t size=static_cast<uint64_t>(info.st_size);
+#endif
+    if (size>limit || size>budget.maximum || size>SIZE_MAX) return {2};
+    if (size>*budget.remaining) return {17};
+    if (*budget.remaining!=UINT64_MAX) *budget.remaining-=size;
+    std::string data(static_cast<size_t>(size),'\0');
+    size_t done=0;
+    for (;;) {
+        char extra=0;
+        auto dest=done==size?&extra:data.data()+done;
+        auto want=done==size?1:std::min<size_t>(data.size()-done,65536);
+#ifdef _WIN32
+        DWORD n=0;
+        if (!ReadFile(held.back().value,dest,static_cast<DWORD>(want),&n,nullptr)) return {2};
+#else
+        auto n=::read(file.fd,dest,want);
+        if (n<0 && errno==EINTR) continue;
+        if (n<0) return {2};
+#endif
+        if (!n) break;
+        if (done==size) return {2};
+        done+=n;
+    }
+    if (done!=size) return {2};
+    return {0,0,std::move(data)};
+}
+
 // A single layer, without opening children. Each record is a kind byte
 // followed by a NUL-terminated name. Never return a partial directory.
 static Reply directory_entries(std::string_view path) {
@@ -1210,6 +1293,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
         return {0,static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(ticks).count())};
     }
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+    if (op==49) return read_beneath(bytes,token,budget);
     if (op==42) return directory_entries(bytes);
     if (op==43) return directory_path(bytes);
     if (op==44) return environment_value(bytes);
