@@ -1,5 +1,6 @@
 """Record and compare self-contained, deterministic Syntrel AOT or JIT workloads."""
 import argparse
+from collections import Counter, defaultdict
 import hashlib
 import json
 import os
@@ -53,6 +54,9 @@ def validate(profile):
     for row in sites:
         require(isinstance(row, dict) and all(isinstance(row.get(k), str)
                                              for k in ("path", "operation", "mode")))
+        if "source_line" in row:
+            require(isinstance(row["source_line"], str) and re.fullmatch("[0-9a-f]{64}", row["source_line"]),
+                    "invalid source line fingerprint")
         require(all(type(row.get(k)) is int and 0 <= row[k] < MAX
                     for k in ("line", "column", *COUNTERS)), "invalid or saturated site")
     require(all(type(profile.get(k)) is int and 0 <= profile[k] < MAX
@@ -62,12 +66,51 @@ def validate(profile):
     return profile
 
 
+def fingerprint_lines(sites, source, started):
+    """Only inspect local regular source files while recording, never during diff."""
+    root = source.resolve()
+    if root.is_file():
+        root = root.parent
+    files = defaultdict(list)
+    for row in sites:
+        if row["line"] and row["path"].endswith(".lsyn"):
+            files[row["path"]].append(row)
+    for name, rows in files.items():
+        try:
+            path = Path(name).resolve(strict=True)
+            if root not in path.parents or not path.is_file():
+                continue
+            stat = path.stat()
+            if stat.st_mtime_ns > started:
+                continue
+            lines = path.read_bytes().replace(b"\r\n", b"\n").split(b"\n")
+            if stat.st_mtime_ns != path.stat().st_mtime_ns:
+                continue
+        except (OSError, RuntimeError):
+            continue
+        # Count even unexecuted lines so different branches cannot masquerade
+        # as one moved site. Store only digests for measured unique lines.
+        measured = {lines[r["line"] - 1] for r in rows if r["line"] <= len(lines)}
+        counts = Counter(line for line in lines if line in measured)
+        digests = {}
+        for row in rows:
+            number = row["line"]
+            if number > len(lines):
+                continue
+            line = lines[number - 1]
+            if line and counts[line] == 1:
+                if number not in digests:
+                    digests[number] = hashlib.sha256(line).hexdigest()
+                row["source_line"] = digests[number]
+
+
 def record(args):
     data = args.input.read_bytes() if args.input else b""
     fixtures = [hashlib.sha256(path.read_bytes()).hexdigest() for path in args.fixture]
     flags = ["-" + args.level, "--data-cost"]
     if args.optimize_data:
         flags.append("--optimize-data")
+    started = time.time_ns()
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / ("run.exe" if os.name == "nt" else "run")
         if args.engine == "aot":
@@ -94,6 +137,7 @@ def record(args):
                    stdout=hashlib.sha256(run.stdout).hexdigest(), process_ns=elapsed,
                    target=f"{platform.system()}-{platform.machine()}-{sys.maxsize.bit_length()+1}",
                    mode=" ".join([args.engine, *flags]))
+    fingerprint_lines(profile["sites"], args.source, started)
     profile["fixtures"] = fixtures
     encoded = json.dumps(validate(profile), ensure_ascii=False, indent=2)
     with args.output.open("x", encoding="utf-8") as out:
@@ -103,32 +147,60 @@ def record(args):
 def aggregate(profile):
     totals = {k: profile[k] for k in LOGICAL}
     sites = {}
+    anchors = {}
     for row in profile["sites"]:
         # Multiple standard library sites can be charged to one source expression.
         key = tuple(row[k] for k in ("path", "line", "column", "operation", "mode"))
+        digest = row.get("source_line")
+        require(anchors.setdefault(key, digest) == digest, "inconsistent source line fingerprint")
         current = sites.setdefault(key, dict.fromkeys(COUNTERS, 0))
         for k in COUNTERS:
             current[k] += row[k]
     for k in PHYSICAL:
         totals[k] = sum(row[k] for row in sites.values())
-    return totals, sites
+    unique = {}
+    for key, digest in anchors.items():
+        if digest:
+            path, line, col, operation, mode = key
+            anchor = (path, digest, col, operation, mode)
+            require(anchor not in unique, "ambiguous source line fingerprint")
+            unique[anchor] = key
+    return totals, sites, unique
+
+
+def align(left, right, old_lines, new_lines):
+    # Reserve both ends of all moves before matching coordinates. A swap or
+    # a new operation at the old address must not reuse either endpoint.
+    moved = {new_lines[k]: old_lines[k] for k in old_lines.keys() & new_lines.keys()
+             if old_lines[k] != new_lines[k]}
+    used = set(moved.values())
+    for key in sorted(right):
+        previous = moved.get(key, key if key in left and key not in used else None)
+        if previous is not None:
+            used.add(previous)
+        yield previous, key
+    for key in sorted(left.keys() - used):
+        yield key, None
 
 
 def compare(args):
     before, after = (validate(json.loads(p.read_text(encoding="utf-8"))) for p in (args.before, args.after))
     mismatch = [k for k in (*IDENTITY, "fixtures") if before[k] != after[k]]
     require(not mismatch, "incompatible profiles: " + ", ".join(mismatch))
-    old, left = aggregate(before)
-    new, right = aggregate(after)
+    old, left, old_lines = aggregate(before)
+    new, right, new_lines = aggregate(after)
     for k in old:
         print(f"{k}: {old[k]} -> {new[k]} ({new[k]-old[k]:+d})")
     includes = "compilation and reporting" if before["mode"].startswith("jit ") else "reporting"
     print(f"process_ns (includes {includes}): {before['process_ns']} -> {after['process_ns']}")
-    for key in sorted(left.keys() | right.keys()):
-        path, line, col, op, mode = key
-        diff = {k: right.get(key, {}).get(k, 0) - left.get(key, {}).get(k, 0) for k in COUNTERS}
+    for previous, current in align(left, right, old_lines, new_lines):
+        path, line, col, op, mode = current or previous
+        diff = {k: right.get(current, {}).get(k, 0) - left.get(previous, {}).get(k, 0) for k in COUNTERS}
         if any(diff.values()):
-            print(f"{path}:{line}:{col} {op} ({mode})", *(f"{k} {v:+d}" for k, v in diff.items() if v))
+            location = f"{path}:{line}:{col}"
+            if previous and current and previous != current:
+                location += f" (was {previous[1]}:{previous[2]})"
+            print(f"{location} {op} ({mode})", *(f"{k} {v:+d}" for k, v in diff.items() if v))
     return int(args.fail_on_copy and any(new[k] > old[k] for k in ("slots_copied", "payload_copied")))
 
 
@@ -148,7 +220,8 @@ def main():
     save.add_argument("--level", choices=["O0", "O2"], default="O2")
     save.add_argument("--optimize-data", action="store_true")
     save.set_defaults(action=record)
-    diff = commands.add_parser("diff")
+    diff = commands.add_parser(
+        "diff", description="Match unique unchanged lines within a file even when line numbers shift.")
     diff.add_argument("before", type=Path)
     diff.add_argument("after", type=Path)
     diff.add_argument("--fail-on-copy", action="store_true",

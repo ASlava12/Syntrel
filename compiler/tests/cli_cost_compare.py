@@ -1,5 +1,7 @@
 """Inject one redundant copy in Edge and KV without changing program output."""
 import hashlib
+import itertools
+import runpy
 import json
 from pathlib import Path
 import shutil
@@ -16,6 +18,25 @@ def run(*args, code=0):
     p = subprocess.run([sys.executable, tool, *args], capture_output=True, text=True)
     assert p.returncode == code, (args, p.stdout, p.stderr)
     return p.stdout + p.stderr
+
+
+def layouts():
+    for length in range(5):
+        for order in itertools.permutations(range(4), length):
+            yield {value: ("src", line, 17, "concat", "output")
+                   for line, value in enumerate(order, 1)}
+
+
+# Exhaust insertions, deletions and permutations of up to four unique
+# expressions. No endpoint may disappear or be charged twice.
+align = runpy.run_path(str(tool))["align"]
+for old, new in itertools.product(layouts(), repeat=2):
+    left, right = dict.fromkeys(old.values()), dict.fromkeys(new.values())
+    pairs = list(align(left, right, old, new))
+    assert sorted(x for x, y in pairs if x) == sorted(left)
+    assert sorted(y for x, y in pairs if y) == sorted(right)
+    assert all((old[k], new[k]) in pairs for k in old.keys() & new.keys())
+    assert set(align(right, left, new, old)) == {(y, x) for x, y in pairs}
 
 
 cases = {
@@ -69,6 +90,12 @@ with tempfile.TemporaryDirectory() as tmp:
             line for line in message.splitlines() if line.startswith("payload_copied:"))
         assert ("payload_copied +52" if name == "edge" else "payload_copied +5") in next(
             line for line in message.splitlines() if "Text concat" in line)
+        # Insert a comment before all entry sites. The library paths stay fixed.
+        main.write_text("# shifted\n" + main.read_text())
+        for engine, previous in (("jit", jit_second), ("aot", second)):
+            shifted = src / f"{engine}-shifted.json"
+            run(*record, shifted, "--engine", engine)
+            assert "main.lsyn" not in run("diff", previous, shifted, "--fail-on-copy")
         run("diff", second, first, "--fail-on-copy")
         assert "main.lsyn" not in run("diff", first, first, "--fail-on-copy")
 
@@ -83,6 +110,8 @@ with tempfile.TemporaryDirectory() as tmp:
     many = root / "many.json"
     run(*record, many)
     assert json.loads(many.read_text())["count"] >= 12
+    assert all("source_line" not in row for row in json.loads(many.read_text())["sites"]
+               if row["operation"] == "Text concat")
     jit_many = root / "jit-many.json"
     run(*record, jit_many, "--engine", "jit", "--level", "O0", "--optimize-data")
     assert json.loads(jit_many.read_text())["count"] >= 12
@@ -92,6 +121,43 @@ with tempfile.TemporaryDirectory() as tmp:
     main.write_text(main.read_text().replace('text + "b"', '(text + "") + "b"', 1))
     run(*record, changed)
     assert "main.lsyn:2:" in run("diff", many, changed)
+    # Same column and operation on both lines. Reserve both ends of a
+    # swap before falling back to coordinates, even if the source is gone.
+    a = 'val first = raw + "A"\n'
+    b = 'val other = raw + "BBBBB"\n'
+    c = 'val extra = raw + "X"\n'
+    checks = 'assert first.byte_length() > 0\nassert other.byte_length() > 0\n'
+
+    def sample(label, lines, raw="я"):
+        main.write_text(f'val raw = "{raw}"\n' + lines + checks, encoding="utf-8")
+        output = root / (label + ".json")
+        run(*record, output, "--engine", "jit")
+        return output
+
+    original = sample("original", a + b)
+    swapped = sample("swapped", b + a)
+    grown = sample("grown", b + a, "яя")
+    inserted = sample("inserted", c + a + b + "assert extra.byte_length() > 0\n")
+    main.unlink()
+    assert "main.lsyn" not in run("diff", original, swapped, "--fail-on-copy")
+    for left, right, delta, code in ((original, grown, "+2", 1), (grown, original, "-2", 0)):
+        result = run("diff", left, right, "--fail-on-copy", code=code)
+        assert "main.lsyn:2:17 (was 3:17)" in result and "main.lsyn:3:17 (was 2:17)" in result
+        assert result.count("payload_copied " + delta) == 2
+    for left, right, delta, code in ((original, inserted, "+3", 1), (inserted, original, "-3", 0)):
+        result = run("diff", left, right, "--fail-on-copy", code=code)
+        assert result.count("main.lsyn") == 1 and "main.lsyn:2:17" in result
+        assert "payload_copied " + delta in result
+    legacy = json.loads(original.read_text())
+    for site in legacy["sites"]:
+        site.pop("source_line", None)
+    bad.write_text(json.dumps(legacy))
+    assert "main.lsyn" not in run("diff", bad, original)
+    assert "(was " not in run("diff", bad, swapped)
+    legacy["sites"][0]["source_line"] = "not-a-digest"
+    bad.write_text(json.dumps(legacy))
+    assert "invalid source line fingerprint" in run("diff", bad, original, code=2)
+    main.write_text(program)
     fixture = root / "input.txt"
     for value in ("one", "two"):
         fixture.write_text(value)
