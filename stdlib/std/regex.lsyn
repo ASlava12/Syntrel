@@ -1,0 +1,324 @@
+module std.regex
+from std import unicode
+
+type U = UInt[64]
+const MAX: U = 4096
+
+public struct Span:
+    lo: Char
+    hi: Char
+    kind: Char = 'r'
+
+public struct Node:
+    op: Char
+    children: List[U] = []
+    spans: List[Span] = []
+    negated: Bool = false
+    low: U = 0
+    high: U = 0
+
+struct Parser:
+    chars: List[Char]
+    var pos: U = 0
+    var nodes: List[Node] = []
+
+function peek(borrow p: Parser) -> Char:
+    if p.pos == p.chars.length():
+        return '\0'
+    return p.chars[p.pos]
+
+function consume(inout p: Parser) -> Option[Char]:
+    if p.pos == p.chars.length():
+        return None
+    val c = p.chars[p.pos]
+    p.pos += 1
+    return Some(c)
+
+function accept(inout p: Parser, c: Char) -> Bool:
+    if peek(p) != c:
+        return false
+    p.pos += 1
+    return true
+
+function add(inout p: Parser, node: Node) -> U:
+    val id = p.nodes.length()
+    p.nodes.append(node)
+    return id
+
+function element(inout p: Parser) -> Option[Span]:
+    var c = consume(inout p)?
+    if c == '\\':
+        c = consume(inout p)?
+        match c:
+            case 'w' | 'W' | 'd' | 'D' | 's' | 'S':
+                return Some(Span(c, c, c))
+            case 'n':
+                c = '\n'
+            case 'r':
+                c = '\r'
+            case 't':
+                c = '\t'
+            case _:
+                if unicode.is_alphanumeric(c):
+                    return None
+    return Some(Span(c, c))
+
+function number(inout p: Parser) -> Option[U]:
+    val start = p.pos
+    var n: U = 0
+    while peek(p).code_point() >= 48 and peek(p).code_point() <= 57:
+        n = n * 10 + ((peek(p).code_point() - 48) as U)
+        if n > 1024:
+            return None
+        p.pos += 1
+    if start == p.pos:
+        return None
+    return Some(n)
+
+function atom(inout p: Parser, depth: U) -> Option[U]:
+    val c = peek(p)
+    if accept(inout p, '('):
+        if accept(inout p, '?') and not accept(inout p, ':'):
+            return None
+        val inner = expression(inout p, depth + 1)?
+        if not accept(inout p, ')'):
+            return None
+        return Some(inner)
+    if accept(inout p, '['):
+        val neg = accept(inout p, '^')
+        var spans: List[Span] = []
+        while not accept(inout p, ']'):
+            val a = element(inout p)?
+            if peek(p) == '-' and p.pos + 1 < p.chars.length() and p.chars[p.pos + 1] != ']':
+                p.pos += 1
+                val b = element(inout p)?
+                if a.kind != 'r' or b.kind != 'r' or a.lo.code_point() > b.lo.code_point():
+                    return None
+                spans.append(Span(a.lo, b.lo))
+            else:
+                spans.append(a)
+        if spans.is_empty():
+            return None
+        return Some(add(inout p, Node('c', spans = spans, negated = neg)))
+    if c == '\\' and p.pos + 1 < p.chars.length():
+        val next = p.chars[p.pos + 1]
+        if next == 'b' or next == 'B' or next == 'A' or next == 'z':
+            p.pos += 2
+            return Some(add(inout p, Node(next)))
+    match c:
+        case '.' | '^' | '$':
+            p.pos += 1
+            return Some(add(inout p, Node(c)))
+        case '*' | '+' | '?' | '{':
+            return None
+        case _:
+            val item = element(inout p)?
+            return Some(add(inout p, Node('c', spans = [item])))
+
+function piece(inout p: Parser, depth: U) -> Option[U]:
+    val id = atom(inout p, depth)?
+    var low: U = 0
+    var high = MAX
+    if accept(inout p, '+'):
+        low = 1
+    elif accept(inout p, '?'):
+        high = 1
+    elif accept(inout p, '{'):
+        low = number(inout p)?
+        if not accept(inout p, ','):
+            high = low
+        elif peek(p) != '}':
+            high = number(inout p)?
+        if not accept(inout p, '}') or high < low:
+            return None
+    elif not accept(inout p, '*'):
+        return Some(id)
+    ignore accept(inout p, '?')
+    return Some(add(inout p, Node('q', [id], low = low, high = high)))
+
+function expression(inout p: Parser, depth: U) -> Option[U]:
+    if depth > 32:
+        return None
+    var choices: List[U] = []
+    while true:
+        var seq: List[U] = []
+        while p.pos < p.chars.length() and peek(p) != ')' and peek(p) != '|':
+            seq.append(piece(inout p, depth)?)
+        choices.append(add(inout p, Node('s', seq)))
+        if not accept(inout p, '|'):
+            break
+    return Some(add(inout p, Node('|', choices)))
+
+# Thompson instructions. Index zero is the accepting state.
+public struct Step:
+    op: Char
+    next: U
+    other: U = 0
+
+struct Builder:
+    var steps: List[Step]
+    var work: U = 0
+
+function emit(inout b: Builder, step: Step) -> Option[U]:
+    val id = b.steps.length()
+    if id >= MAX:
+        return None
+    b.steps.append(step)
+    return Some(id)
+
+function lower(borrow nodes: List[Node], id: U, stop: U, inout b: Builder) -> Option[U]:
+    b.work += 1
+    if b.work > 16384:
+        return None
+    val node = nodes[id]
+    var pc = stop
+    match node.op:
+        case 's':
+            var i = node.children.length()
+            while i > 0:
+                i -= 1
+                pc = lower(nodes, node.children[i], pc, inout b)?
+        case '|':
+            var first = true
+            for child in node.children:
+                val entry = lower(nodes, child, stop, inout b)?
+                if first:
+                    pc = entry
+                    first = false
+                else:
+                    pc = emit(inout b, Step('|', pc, entry))?
+        case 'q':
+            val child = node.children[0]
+            if node.high == MAX:
+                val loop_id = emit(inout b, Step('|', stop))?
+                val entry = lower(nodes, child, loop_id, inout b)?
+                b.steps[loop_id] = Step('|', stop, entry)
+                pc = loop_id
+            else:
+                for i in range(node.low, node.high):
+                    val entry = lower(nodes, child, pc, inout b)?
+                    pc = emit(inout b, Step('|', stop, entry))?
+            for i in range(0 as U, node.low):
+                pc = lower(nodes, child, pc, inout b)?
+        case _:
+            pc = emit(inout b, Step(node.op, stop, id))?
+    return Some(pc)
+
+public struct Pattern:
+    literal: Option[Bytes]
+    start: U
+    insensitive: Bool
+    nodes: List[Node]
+    steps: List[Step]
+
+public function compile(source: Text) -> Option[Pattern]:
+    if source.byte_length() > MAX:
+        return None
+    var chars: List[Char] = []
+    var plain = true
+    for c in source:
+        chars.append(c)
+        match c:
+            case '^' | '$' | '.' | '[' | '(' | ')' | '|' | '*' | '+' | '?' | '{' | '\\':
+                plain = false
+            case _:
+                pass
+    var p = Parser(chars)
+    val insensitive = source.starts_with("(?i)")
+    if insensitive:
+        p.pos = 4
+    val root = expression(inout p, 0)?
+    if p.pos != chars.length():
+        return None
+    var b = Builder([Step('!', 0)])
+    val start = lower(p.nodes, root, 0, inout b)?
+    var literal: Option[Bytes] = None
+    if plain:
+        literal = Some(source.encode_utf8())
+    return Some(Pattern(literal, start, insensitive, p.nodes, b.steps))
+
+function word(c: Char) -> Bool:
+    return c == '_' or unicode.is_alphanumeric(c)
+
+function folded(c: Char) -> UInt[32]:
+    for v in unicode.fold_char(c):
+        return v.code_point()
+    return c.code_point()
+
+function includes(span: Span, c: Char, insensitive: Bool) -> Bool:
+    val code = c.code_point()
+    match span.kind:
+        case 'w' | 'W':
+            return word(c) == (span.kind == 'w')
+        case 's' | 'S':
+            return c.to_text().trim().is_empty() == (span.kind == 's')
+        case 'd' | 'D':
+            return (code >= 48 and code <= 57) == (span.kind == 'd')
+        case _:
+            if code >= span.lo.code_point() and code <= span.hi.code_point():
+                return true
+            if not insensitive:
+                return false
+            if span.lo == span.hi:
+                return unicode.fold_char(c) == unicode.fold_char(span.lo)
+            val folded_code = folded(c)
+            return folded_code >= folded(span.lo) and folded_code <= folded(span.hi)
+
+function accepts(borrow node: Node, c: Char, insensitive: Bool) -> Bool:
+    for span in node.spans:
+        if includes(span, c, insensitive):
+            return not node.negated
+    return node.negated
+
+struct Machine:
+    var active: List[U] = []
+    var seen: List[U] = []
+    var generation: U = 0
+    var prev: Char = '\0'
+
+# Visit each instruction at most once per input position, including empty loops.
+function advance(borrow re: Pattern, inout m: Machine, c: Char, end: Bool) -> Bool:
+    m.generation += 1
+    m.active.append(re.start)
+    var next: List[U] = []
+    var i: U = 0
+    while i < m.active.length():
+        val pc = m.active[i]
+        i += 1
+        if pc == 0:
+            return true
+        if m.seen[pc] == m.generation:
+            continue
+        m.seen[pc] = m.generation
+        val step = re.steps[pc]
+        match step.op:
+            case '|':
+                m.active.append(step.next)
+                m.active.append(step.other)
+            case '^' | 'A':
+                if m.generation == 1:
+                    m.active.append(step.next)
+            case '$' | 'z':
+                if end:
+                    m.active.append(step.next)
+            case 'b' | 'B':
+                if (word(m.prev) != word(c)) == (step.op == 'b'):
+                    m.active.append(step.next)
+            case '.':
+                if not end and c != '\n':
+                    next.append(step.next)
+            case _:
+                if not end and accepts(re.nodes[step.other], c, re.insensitive):
+                    next.append(step.next)
+    m.active = next
+    m.prev = c
+    return false
+
+public function is_match(borrow re: Pattern, value: Text) -> Bool:
+    var m = Machine()
+    for i in range(0 as U, re.steps.length()):
+        m.seen.append(0)
+    for c in value:
+        if advance(re, inout m, c, false):
+            return true
+    return advance(re, inout m, '\0', true)

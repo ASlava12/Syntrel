@@ -1,0 +1,31 @@
+from std import regex
+
+function matches(pattern: Text, value: Text) -> Bool:
+    if case Some(re) = regex.compile(pattern):
+        return regex.is_match(re, value)
+    assert false
+    return false
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    assert matches("", "")
+    assert matches("abc", "aaabc")
+    assert matches("foo|bar", "a bar!")
+    assert not matches("^foo|bar$", "a bar!")
+    assert matches("^(ab|c)+d?$", "abccabd")
+    assert not matches("^(ab|c)+d?$", "aad")
+    assert matches("(?i)\\bпривет\\s+[a-z]{2,4}\\b", "ПрИвЕт XYZ!")
+    assert not matches("\\babc\\b", "_abc")
+    assert matches("^\\d{2,}[^a-c]+$", "342Ё")
+    assert not matches("^\\d{2,}[^a-c]+$", "34a")
+    assert matches("^a{0,3}b$", "b")
+    assert not matches("^a{0,3}b$", "aaaab")
+    assert matches("^((a?|b)*)*c$", "ababc")
+    assert not matches("^((a?|b)*)*c$", "aaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    assert matches("^(?:a|)$", "")
+    assert matches("\\A.+\\z", "🎯")
+    assert matches("a\\.b", "a.b")
+    assert matches("^[^\\s]+$", "текст")
+    for bad in ["(", ")", "[", "[z-a]", "*", "a{3,2}", "a{1025}", "(a{1024}){1024}", "\\1", "(?=x)", "\\"]:
+        assert regex.compile(bad).is_none()
+    return Ok(ExitStatus(0))
