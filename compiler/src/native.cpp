@@ -619,6 +619,7 @@ class Generator {
     unsigned integer_bits_;
     bool process_;
     bool profile_costs_{};
+    bool index_details_{};
     ExecutionLimits process_limits_;
     std::optional<ProcessSource> artifact_source_;
     NativeEntry entry_;
@@ -1814,6 +1815,52 @@ class Generator {
     llvm::Value* result_error(const Type& result,llvm::Value* tag) {
         return result_error_value(result,b_.CreateInsertValue(zero(result.type_arguments[1]),tag,{0}));
     }
+    // Keep diagnostic work in the cold branch. Use the original index:
+    // normalized_index saturates values outside the runtime's signed range.
+    void guard_index(llvm::Value* valid,llvm::Value* error_site,uint32_t location,const Type& result,
+                     llvm::Value* raw,const Type* type,auto length,bool text=false) {
+        if (!index_details_) {
+            guard(valid,error_site,location,SYNTREL_INDEX,result);
+            return;
+        }
+        auto* fn=b_.GetInsertBlock()->getParent();
+        auto* ok=llvm::BasicBlock::Create(context_,"index.ok",fn);
+        auto* bad=llvm::BasicBlock::Create(context_,"index.error",fn);
+        b_.CreateCondBr(valid,ok,bad);
+        b_.SetInsertPoint(bad);
+        using Info=detail::IndexFailure;
+        auto* wide=b_.getIntNTy(128);
+        llvm::Value* bits;
+        llvm::Value* overflow=b_.getFalse();
+        bool sign=!type || type->is_signed();
+        if (type && type->is_big_integer()) {
+            // The failure returns immediately. Reuse one slot per function.
+            auto*& scratch=slot_scratch_[wide];
+            if (!scratch) scratch=entry_alloca(wide,"index.bits");
+            runtime("syntrel_big_write_fixed",b_.getVoidTy(),{ptr(),i32(),ptr()},{raw,b_.getInt32(128),scratch});
+            bits=byte_order(b_.CreateLoad(wide,scratch),true);
+            // Encoded size includes a four-byte signed width.
+            overflow=b_.CreateICmpUGT(runtime("syntrel_big_encoded_size",i64(),{ptr()},{raw}),b_.getInt64(20));
+        } else {
+            bits=sign?b_.CreateSExtOrTrunc(raw,wide):b_.CreateZExtOrTrunc(raw,wide);
+            if (raw->getType()->getIntegerBitWidth()>128) {
+                auto* restored=sign?b_.CreateSExt(bits,raw->getType()):b_.CreateZExt(bits,raw->getType());
+                overflow=b_.CreateICmpNE(raw,restored);
+            }
+        }
+        llvm::Value* flags=b_.CreateSelect(overflow,b_.getInt32(Info::Wide),b_.getInt32(0));
+        if (sign) {
+            auto* negative=b_.CreateICmpSLT(bits,llvm::ConstantInt::get(wide,0));
+            flags=b_.CreateOr(flags,b_.CreateSelect(negative,b_.getInt32(Info::Negative),b_.getInt32(0)));
+            bits=b_.CreateSelect(negative,b_.CreateNeg(bits),bits);
+        }
+        if (text) flags=b_.CreateOr(flags,b_.getInt32(Info::Text));
+        runtime("syntrel_index_failure",b_.getVoidTy(),{ptr(),i64(),i64(),i64(),i32()},
+                {error_site,b_.CreateTrunc(bits,i64()),b_.CreateTrunc(b_.CreateLShr(bits,64),i64()),length(),flags});
+        b_.CreateAlignedStore(failure_site(location),error_site,llvm::Align(1));
+        b_.CreateRet(outcome(result,status(SYNTREL_INDEX),zero(result)));
+        b_.SetInsertPoint(ok);
+    }
     llvm::Value* normalized_index(llvm::Value* value,const Type& source) {
         constexpr auto maximum=static_cast<std::uint64_t>(INT64_MAX);
         auto* max=b_.getInt64(maximum);
@@ -1854,7 +1901,8 @@ class Generator {
         };
         llvm::Value* selected=nullptr;
         if (inst.op==Op::Index) {
-            if (!proven_index(inst)) guard(valid(),error_site,location,SYNTREL_INDEX,return_type);
+            if (!proven_index(inst)) guard_index(valid(),error_site,location,return_type,count,&count_type,
+                                                 [&]{return b_.getInt64(source.extent);});
             selected=source.extent?read():zero(element);
         } else if (!source.extent) selected=zero(inst.result.type);
         else {
@@ -1884,7 +1932,8 @@ class Generator {
                              std::uint32_t location,const Type& return_type) {
         auto* idx=normalized_index(args[1],count_type);
         if (!proven_index(inst))
-            guard(b_.CreateICmpULT(idx,b_.getInt64(source.extent)),error_site,location,SYNTREL_INDEX,return_type);
+            guard_index(b_.CreateICmpULT(idx,b_.getInt64(source.extent)),error_site,location,return_type,
+                        args[1],&count_type,[&]{return b_.getInt64(source.extent);});
         if (inst.op==Op::CheckIndex) return idx;
         llvm::Value* value=zero(source);
         if (source.extent) {
@@ -2049,7 +2098,9 @@ class Generator {
             {list_context_,list,element_slot(element,args[1])}),error_site,location,result);
         case Op::CheckIndex:case Op::ReplaceIndex: {
             auto* index=normalized_index(args[1],types.at(inst.operands[1]));
-            guard(b_.CreateICmpULT(index,list_length(list)),error_site,location,SYNTREL_INDEX,result);
+            auto* size=list_length(list);
+            guard_index(b_.CreateICmpULT(index,size),error_site,location,result,args[1],
+                        &types.at(inst.operands[1]),[&]{return size;});
             if (inst.op==Op::CheckIndex) return index;
             return checked_list(runtime("syntrel_list_replace",ptr(),{ptr(),ptr(),i64(),ptr()},
                 {list_context_,list,index,element_slot(element,args[2])}),error_site,location,result);
@@ -2060,7 +2111,8 @@ class Generator {
             auto* valid=b_.CreateIsNotNull(address);
             llvm::Value* selected;
             if (inst.op==Op::Index) {
-                guard(valid,error_site,location,SYNTREL_INDEX,result);
+                guard_index(valid,error_site,location,result,args[1],&types.at(inst.operands[1]),
+                            [&]{return list_length(list);});
                 selected=load_slot(element,address);
             } else {
                 auto* fn=b_.GetInsertBlock()->getParent();
@@ -2880,6 +2932,13 @@ class Generator {
                 const auto magnitude=(bits.isNegative()?-bits:bits).getLimitedValue(INT64_MAX);
                 idx=b_.getInt64(bits.isNegative()?-magnitude:magnitude);
             } else idx=normalized_index(args[1],types.at(inst.operands[1]));
+            auto check=[&](llvm::Value* valid) {
+                auto* raw=inst.literal?llvm::ConstantInt::get(context_,inst.literal->bits):args[1];
+                auto* type=inst.literal?nullptr:&types.at(inst.operands[1]);
+                guard_index(valid,error_site,location,return_type,raw,type,[&]{
+                    return source.is_text()?runtime("syntrel_blob_scalar_length",i64(),{ptr()},{value}):blob_length(value);
+                },source.is_text());
+            };
             if (!source.is_text()) {
                 // A negative normalized index is larger than every legal byte length.
                 auto* valid=b_.CreateICmpULT(idx,blob_length(value));
@@ -2887,7 +2946,7 @@ class Generator {
                     return b_.CreateLoad(b_.getInt8Ty(),b_.CreateGEP(b_.getInt8Ty(),blob_data(value),idx));
                 };
                 if (inst.op==Op::Index) {
-                    guard(valid,error_site,location,SYNTREL_INDEX,return_type);
+                    check(valid);
                     return read();
                 }
                 auto* entry=b_.GetInsertBlock();
@@ -2909,7 +2968,7 @@ class Generator {
             auto element=Type::character();
             auto* data=b_.CreateTrunc(raw,ty(element));
             if (inst.op==Op::Index) {
-                guard(valid,error_site,location,SYNTREL_INDEX,return_type);
+                check(valid);
                 return data;
             }
             const auto& option=inst.result.type;
@@ -5134,7 +5193,7 @@ public:
               const NativeOptions& options,bool process=false,std::optional<ProcessSource> source={})
         : context_(context),module_(module),b_(context),code_(code),root_(root),
           integer_bits_(std::min(options.integer_bits,4096u)),process_(process),
-          process_limits_(options.process_limits),artifact_source_(source),
+          index_details_(process && options.index_details),process_limits_(options.process_limits),artifact_source_(source),
           entry_(detail::describe_native_entry(root_,process_)),guarded_stack_(process && options.process_limits.call_depth==SIZE_MAX) {}
     // A library probe needs the process runtime slots but has no entry
     // arguments to serialize. In particular a public function may take a closure.
@@ -5369,7 +5428,9 @@ detail::PreparedNative detail::prepare_native(const VerifiedModule& input,std::s
 }
 detail::PreparedNative detail::prepare_jit_process(const VerifiedModule& input,const NativeOptions& options,bool profile) {
     const auto& root=input.entrypoint();
-    auto generated=prepare(native_graph(input,root),root,options,true,{},SYNTREL_BUNDLE_GENERIC,
+    auto hosted=options;
+    hosted.index_details=true;
+    auto generated=prepare(native_graph(input,root),root,hosted,true,{},SYNTREL_BUNDLE_GENERIC,
                            profile?ResultBuffer::ProfiledProcess:ResultBuffer::Jit);
     generated.module->getFunction("syntrel_process_entry")->setName(jit_process_symbol);
     return generated;

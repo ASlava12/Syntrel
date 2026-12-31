@@ -33,6 +33,7 @@ int critical(const syntrel_process_metadata& info,int32_t status,uint32_t site) 
     const auto* detail=site?&info.sites[site-1]:nullptr;
     auto text=lang::native_status_text(status,detail?view(detail->arithmetic):std::string_view{},
         detail?view(detail->diagnostic):std::string_view{});
+    if (status==SYNTREL_INDEX) text.message+=lang::detail::IndexFailure::describe();
     process_error(text.code,text.message);
     if (text.location==lang::NativeLocation::Entry || (text.location==lang::NativeLocation::SiteOrEntry && !detail))
         location(info.entry);
@@ -82,6 +83,7 @@ int run_process(const syntrel_process_metadata& info,syntrel_process_entry_fn en
         syntrel_process_outcome outcome{};
         uint32_t site=0;
         lang::detail::CallTrace trace(exchange);
+        lang::detail::IndexFailure index(&site);
 #ifdef LANG_TIMED_LAUNCHER
         deadline.start(syntrel_process_wall_ms);
 #endif

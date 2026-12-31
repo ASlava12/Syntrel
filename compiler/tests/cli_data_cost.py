@@ -177,12 +177,36 @@ probe(b"abcd", 1)
     mixed = run("start-jit", "--data-cost", source)[1]
     assert "payload copied: 3 bytes | shared 3 bytes | max capacity " in mixed, mixed
     for value, pos, size in [('"я🌱"', "3", "2 Unicode scalars"), ('b"abc"', "5", "3"),
-                             ("[1, 2]", "-1", "2"), ("[1]", "18446744073709551616", "1")]:
+                             ("[1, 2]", "-1", "2"), ("[1]", "18446744073709551616", "1"),
+                             ("array.fill(1, 4)", str(-(1 << 127)), "4"), ("[1]", str(1 << 130), "1")]:
         source.write_text(f"function at(pos: Int):\n    val data = {value}\n    ignore data[pos]\nat({pos})\n")
-        for opts in ([], ["--trace"]):
+        expected = pos if int(pos).bit_length() <= 128 else "<more than 128 bits>"
+        detail = f"index {expected}, length {size}"
+        for opts in ([], ["--trace"], ["--data-cost"]):
             err = run("start", *opts, source, error="E_INDEX")[1]
-            detail = f"index {pos}, length {size}"
-            assert detail in err.splitlines()[0] and err.count(detail) == 1 and "main.lsyn:3:" in err, err
+            assert detail in err and err.count(detail) == 1 and "main.lsyn:3:" in err, err
+            jit = run("start-jit", *opts, source, error="E_INDEX")[1]
+            run("build", *opts, source, app)
+            aot = subprocess.run([app], capture_output=True, text=True, timeout=15)
+            assert aot.returncode == 1, aot
+            def first_error(report):
+                return next(line for line in report.splitlines() if line.startswith("error[E_INDEX]"))
+            assert detail in first_error(err) and first_error(jit) == first_error(aot.stderr) == first_error(err), (err,jit,aot)
+            for report in (jit, aot.stderr):
+                assert report.count(detail) == 1 and "main.lsyn:3:" in report, report
+
+    # The standalone process host supplies the hook. An object for an
+    # external caller must still link without the launcher.
+    upper = str((1 << 128) - 1)
+    source.write_text(f"function at(i: UInt[128]):\n    val a = [1]\n    ignore a[i]\nat({upper})\n")
+    obj = Path(work) / "raw.o"
+    run("emit-process", source, obj)
+    assert b"syntrel_index_failure" not in obj.read_bytes()
+    session = subprocess.run([cli, "build", "--session", source, app], input="\n:quit\n",
+                             text=True, capture_output=True, timeout=15, check=True)
+    assert "AOT object reused" in session.stdout + session.stderr, session
+    bad = subprocess.run([app], capture_output=True, text=True, timeout=15)
+    assert bad.returncode == 1 and f"index {upper}, length 1" in bad.stderr, bad
 
     source.write_text('var a = [1]\n' + 'a.append(1)\n' * 24)
     assert "showing 20 of 24 sites" in run("check", "--data-cost", source)[1]

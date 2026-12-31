@@ -2,8 +2,61 @@
 #include <algorithm>
 #include <cstdint>
 #include <utility>
+#include <string>
 
 namespace lang::detail {
+// Only hosted process invocations bind an error slot. Worker failures
+// have distinct slots, even when the scheduler runs them on this thread.
+struct IndexFailure {
+#if defined(__GNUC__)
+    __attribute__((visibility("hidden")))
+#endif
+    inline static thread_local IndexFailure* current=nullptr;
+    IndexFailure* previous;
+    const std::uint32_t* slot;
+    std::uint64_t low{},high{},length{};
+    enum : std::uint32_t { Negative=1, Wide=2, Text=4 };
+    std::uint32_t flags{};
+    bool present{};
+    explicit IndexFailure(const std::uint32_t* site):previous(std::exchange(current,this)),slot(site) {}
+    ~IndexFailure() { current=previous; }
+    IndexFailure(const IndexFailure&)=delete;
+    IndexFailure& operator=(const IndexFailure&)=delete;
+    static void record(const std::uint32_t* site,std::uint64_t lo,std::uint64_t hi,
+                       std::uint64_t size,std::uint32_t mode) noexcept {
+        if (!current || current->slot!=site) return;
+        current->low=lo;
+        current->high=hi;
+        current->length=size;
+        current->flags=mode;
+        current->present=true;
+    }
+    std::string position() const {
+        if (flags&Wide) return "<more than 128 bits>";
+        // Divide the unsigned magnitude in base 2^32, including INT128_MIN.
+        std::uint32_t words[]={std::uint32_t(high>>32),std::uint32_t(high),
+                               std::uint32_t(low>>32),std::uint32_t(low)};
+        std::string digits;
+        do {
+            std::uint64_t carry=0;
+            for (auto& word:words) {
+                auto n=(carry<<32)|word;
+                word=static_cast<std::uint32_t>(n/10);
+                carry=n%10;
+            }
+            digits.push_back(static_cast<char>('0'+carry));
+        } while (words[0] || words[1] || words[2] || words[3]);
+        if (flags&Negative) digits.push_back('-');
+        std::reverse(digits.begin(),digits.end());
+        return digits;
+    }
+    static std::string describe() {
+        if (!current || !current->present) return {};
+        return " (index "+current->position()+", length "+std::to_string(current->length)+
+               (current->flags&Text?" Unicode scalars)":")");
+    }
+};
+
 using TraceExchange=std::uint32_t* (*)(std::uint32_t*) noexcept;
 inline constexpr char trace_exchange_symbol[]="syntrel_trace_exchange_v1";
 // One count followed by the nearest caller sites. A saturated count of

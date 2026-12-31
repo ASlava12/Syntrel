@@ -18,6 +18,9 @@ struct NativeOptions {
     // Embedded only in process entry wrappers. Packed calls pass their
     // budget at invocation time, including calls from the REPL.
     ExecutionLimits process_limits{};
+    // Only the JIT process host and executable launcher supply this hook.
+    // Raw process objects must link without a diagnostic runtime.
+    bool index_details{};
     friend bool operator==(const NativeOptions&,const NativeOptions&)=default;
 };
 struct NativeSite {
