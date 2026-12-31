@@ -35,7 +35,7 @@ inline constexpr std::string_view list_uses_tag="list-uses-v1\n";
 // One source operation may detach for either reason on successive calls.
 // Length-frame the optional origin so no source path is a delimiter.
 inline constexpr std::string_view list_parameter_tag="list-parameter-v2\n";
-inline constexpr std::string_view forwarding_tag="list-forward-v1\n";
+inline constexpr std::string_view forwarding_tag="list-forward-v2\n";
 inline std::size_t cost_number(std::string_view& raw) noexcept {
     if (raw.empty()) return 0;
     std::size_t value{};
@@ -70,17 +70,19 @@ struct CostCallers {
         raw.remove_prefix(list_parameter_tag.size());
         auto arg=cost_number(raw);
         std::size_t i=0;
-        while (arg && i+1<sites.size() && sites[i+1]) {
+        while (arg) {
             auto mapping=lookup(sites[i]);
             if (!mapping.starts_with(forwarding_tag)) break;
             mapping.remove_prefix(forwarding_tag.size());
+            auto count=cost_number(mapping);
             std::size_t next=0;
             while (!mapping.empty()) {
                 auto input=cost_number(mapping);
                 auto parameter=cost_number(mapping);
                 if (input==arg) {next=parameter;break;}
             }
-            if (!next) break;
+            if (!next || i+1==sites.size() || !sites[i+1])
+                return sites[i]+(arg<=count?static_cast<uint32_t>(arg):0);
             arg=next;
             ++i;
         }

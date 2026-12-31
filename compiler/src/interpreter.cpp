@@ -160,7 +160,7 @@ struct Frame {
             arg=next;
             frame=outer;
         }
-        if (depth==SIZE_MAX && frame->incoming) return &frame->incoming->argument_site(arg);
+        if (frame->incoming) return &frame->incoming->argument_site(arg);
         return frame->cost_caller;
     }
     Charge root_loans{}; // host-owned inputs kept alive through root return

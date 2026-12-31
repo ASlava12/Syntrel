@@ -585,9 +585,11 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
         }
     }
     if (profile && is_call(inst.op) && result.diagnostic.empty()) {
+        if (!inst.argument_sites.empty())
+            result.diagnostic=std::string(forwarding_tag)+std::to_string(inst.argument_sites.size())+"\n";
         for (std::size_t arg=1;arg+call_argument_offset(inst.op)<=inst.operands.size();++arg) {
             if (auto param=detail::forwarded_parameter(fn,inst,arg)) {
-                if (result.diagnostic.empty()) result.diagnostic=forwarding_tag;
+                if (result.diagnostic.empty()) result.diagnostic=std::string(forwarding_tag)+"0\n";
                 result.diagnostic+=std::to_string(arg)+"\n"+std::to_string(param)+"\n";
             }
         }
@@ -663,17 +665,22 @@ class Generator {
     using ProcessSiteKey=std::tuple<std::string,uint64_t,std::string,std::string,uint32_t>;
     std::map<ProcessSiteKey,uint32_t> process_ids_;
     std::vector<uint32_t> process_sites_;
+    // Keep each multi-list call and its argument sites contiguous even
+    // when other source locations are deduplicated.
+    llvm::DenseMap<uint32_t,uint32_t> argument_counts_;
     llvm::Value* site_number(uint32_t number) {
         if (number && compact_sites()) {
             const auto& site=entry_.sites.at(number-1);
             // The process ABI exposes file, offset, derived line/column,
             // arithmetic type and diagnostic. Zero denotes the wrapper.
+            auto count=argument_counts_.lookup(number);
             ProcessSiteKey key{site.span.file,site.span.begin,
                 site.arithmetic?site.arithmetic->str():std::string{},site.diagnostic,
                 // Identical source positions can retain different registers.
-                site.list_notes.empty()?0:number};
+                site.list_notes.empty() && !count?0:number};
             auto [it,added]=process_ids_.try_emplace(std::move(key),process_sites_.size()+1);
-            if (added) process_sites_.push_back(number-1);
+            if (added)
+                for (uint32_t i=0;i<=count;++i) process_sites_.push_back(number-1+i);
             number=it->second;
         }
         auto* local=b_.getInt32(number);
@@ -1141,9 +1148,9 @@ class Generator {
                     next=b_.CreateSelect(b_.CreateICmpEQ(arg,b_.getInt32(i)),b_.getInt32(param),next);
         }
         llvm::Value* selected=site_number(location);
-        if (call) {
-            for (std::size_t i=1;i<=call->argument_sites.size();++i)
-                selected=b_.CreateSelect(b_.CreateICmpEQ(arg,b_.getInt32(i)),site_number(location+i),selected);
+        if (call && !call->argument_sites.empty()) {
+            auto* valid=b_.CreateICmpULE(arg,b_.getInt32(call->argument_sites.size()));
+            selected=b_.CreateSelect(valid,b_.CreateAdd(selected,arg),selected);
         }
         auto* caller=b_.CreateShl(b_.CreateZExt(selected,i64()),Info::CallerShift);
         auto* op=b_.CreateAnd(word,b_.getInt64(UINT32_MAX));
@@ -3844,8 +3851,11 @@ class Generator {
                 entry_.sites.back().nonlocal_count=info.nonlocal_count;
                 // Keep parameter order adjacent to the call for work_caller
                 // and replay_sites. Calls end any prepaid run of steps.
-                if (failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX && !process_limits_.trace_calls)
+                if (!inst.argument_sites.empty() && (profile_costs_ ||
+                    (failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX && !process_limits_.trace_calls))) {
                     for (const auto& span:inst.argument_sites) site(span,f.name);
+                    if (compact_sites()) argument_counts_[location]=inst.argument_sites.size();
+                }
                 if (release_it!=block.releases.end() && release_it->first==pos) {
                     Handles dropped;
                     do {
@@ -6190,7 +6200,7 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
                 plan.descriptors.try_emplace(Partition::descriptor(type),type);
             bool limited=options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX;
             replay_sites(code,*fn,unit,merged.sites,profile,profile || limited,
-                         limited && !options.process_limits.trace_calls);
+                         profile || (limited && !options.process_limits.trace_calls));
             units.push_back(found->second);
             ++reused;
         } else {

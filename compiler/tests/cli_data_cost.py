@@ -863,6 +863,19 @@ with tempfile.TemporaryDirectory() as work:
                 row = report.split(f"append (detach nonlocal) | {cost} bytes | calls 1", 1)[1]
                 assert f"main.lsyn:{number}:1" in row.split("inside:", 1)[0], report
 
+    # Both charges reach the same append, but through distinct inputs.
+    nested = named.replace("var small", """function pair(inout first: List[Int], inout second: List[Int]):
+    both(inout second, inout first)
+
+var small""").replace("both(b = inout large, a = inout small)", "pair(inout large, inout small)")
+    for program, line, small, large in [(named, 10, 33, 16), (indirect_lists, 11, 13, 26), (nested, 13, 25, 12)]:
+        source.write_text(program)
+        for report in profiles():
+            assert "list work: 608" in report and report.count("inside:") == 2, report
+            for cost, col in [(232, large), (112, small)]:
+                row = report.split(f"append (detach nonlocal) | {cost} bytes | calls 1", 1)[1]
+                assert f"main.lsyn:{line}:{col}" in row.split("inside:", 1)[0], report
+
     source.write_text(replaced)
     for report in profiles():
         assert "append (detach nonlocal) | 224 bytes | calls 2" in report, report
@@ -977,6 +990,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_forward.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "push(5,", "13:1"),
         ("data_cost_forward.lsyn", "400", ("2:5", "1:1"), "argument passed here", "push(5,", "13:1"),
         ("data_cost_arguments.lsyn", "400", ("2:5", "1:1"), "argument passed here", "b = inout", "10:16"),
+        ("data_cost_arguments.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "b = inout", "10:16"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "data_cost_condition.lsyn":
