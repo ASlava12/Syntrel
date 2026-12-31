@@ -12574,7 +12574,14 @@ private:
         if (output_.cell_output && scopes_.size()==1)
             fail("E_REPL_STATE","a borrowed byte range cannot persist between REPL cells",at);
         const auto u64=Type::natural(64);
-        auto owner=expr(slice.args.front(),nesting+1);
+        // A child reuses the backing Bytes but all bounds are relative to
+        // its immediate parent. Copy IDs before resolving operands or binding
+        // temporaries, either of which can reallocate the locals vector.
+        const auto& source=slice.args.front();
+        auto parent=view_id(source);
+        if (parent && output_.locals[*parent].type!=Type::bytes()) require_owned_binding(*parent,source.span);
+        const auto bounds=parent?output_.locals[*parent].view:std::nullopt;
+        auto owner=parent?local_value(*parent,source.span):expr(source,nesting+1);
         expect(owner.type,Type::bytes(),owner.span);
         auto bound=[&](std::size_t index) {
             auto value=expr(slice.args[index],nesting+1,&u64);
@@ -12592,6 +12599,7 @@ private:
         };
         auto id=save(stmt.name,std::move(owner));
         auto length=[&] {
+            if (bounds) return local_value(bounds->length,at);
             return Expression{ExprKind::ByteLength,u64,{local_value(id,at)},{},{},{},at};
         };
         auto first=save("<begin:"+stmt.name+">",std::move(begin));
@@ -12602,9 +12610,14 @@ private:
             body.back().diagnostic=message;
         };
         guard(first,local_value(stop,at),"borrowed byte range begins after its end");
-        if (end) guard(stop,length(),"borrowed byte range exceeds source length");
+        if (end) guard(stop,length(),bounds?"borrowed byte range exceeds parent length":
+                                           "borrowed byte range exceeds source length");
         auto count=save("<length:"+stmt.name+">",
             {ExprKind::Sub,u64,{local_value(stop,at),local_value(first,at)},{},{},{},at});
+        // Only translate after proving first <= stop <= parent length.
+        // Count stays relative, including for empty ranges at the end.
+        if (bounds) first=save("<offset:"+stmt.name+">",
+            {ExprKind::Add,u64,{local_value(bounds->begin,at),local_value(first,at)},{},{},{},at});
         output_.locals[id].view=ViewBounds{first,count};
     }
     std::pair<std::vector<Statement>, bool> sequence(const std::vector<Stmt>& body, std::size_t nesting,bool split_tail=false,

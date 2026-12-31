@@ -83,6 +83,9 @@ function inspect(borrow raw: Bytes, start: UInt[64], stop: UInt[64]) -> UInt[8]:
 
 assert inspect(b"01ABC34", 2, 5) == 66
 assert port(b":00080/") == Some(80)
+assert fields.decimal(b"9 \t00080 \t7", 1, 10, 1, 5, true) == Some(80)
+assert fields.decimal(b"9\t 7", 1, 3, 1, 5, true) == None
+assert fields.decimal(b"9 01 2 7", 1, 7, 1, 5, true) == None
 """)
     for name in ("inspect", "port", "check_ranges", "number"):
         run(cli, "check", "--no-blob-copy", name, src)
@@ -246,3 +249,83 @@ assert authority(raw, {start}, {stop}) == Some("example.test")
     assert f"Text/Bytes {limit}," in run(app)
     run(cli, "build", "--blob-live-bytes", str(limit - 1), src, app)
     run(app, error="E_LIMIT")
+
+    # All 126 inclusive/exclusive boundary combinations on five distinct bytes.
+    src.write_text("""function inspect(borrow parent: Bytes[:], start: UInt[64], stop: UInt[64]):
+    val child = borrow parent[start:stop]
+    val all = borrow child[:]
+    assert all.length() == stop - start
+    assert all.get(all.length()) == None
+    val tail = borrow all[all.length():]
+    assert tail.is_empty()
+    val prefix = borrow parent[:stop]
+    val suffix = borrow prefix[start:]
+    var count: UInt[64] = 0
+    for byte in suffix:
+        assert byte == all[count]
+        assert byte == parent[start + count]
+        count += 1
+    assert count == child.byte_length()
+
+function test_windows(borrow raw: Bytes):
+    val size = raw.byte_length()
+    for left in range(0, size + 1):
+        for right in range(left, size + 1):
+            val parent = borrow raw[left:right]
+            for i in range(0, parent.length()):
+                assert parent[i] == raw[left + i]
+            for first in range(0, parent.length() + 1):
+                for stop in range(first, parent.length() + 1):
+                    inspect(parent, first, stop)
+
+test_windows(b"ABCDE")
+""")
+    run(cli, "check", "--no-blob-copy", "test_windows", src)
+    options = ("--data-cost", "--blob-live-bytes", "5")
+    for mode in ("start", "start-jit"):
+        assert "Text/Bytes 5," in run(cli, mode, *options, src)
+    run(cli, "build", *options, src, app)
+    assert "Text/Bytes 5," in run(app)
+
+    # The child retains the original backing even after rebinding. The two
+    # effects must occur exactly once, left to right.
+    src.write_text("""function next(inout n: UInt[64]) -> UInt[64]:
+    n += 1
+    return n
+
+var n: UInt[64] = 0
+var raw = b"!!ABC?"
+val parent = borrow raw[2:5]
+val child = borrow parent[next(inout n):next(inout n)]
+raw = b""
+assert n == 2
+assert child.to_bytes() == b"B"
+assert parent[0] == 65
+""")
+    for mode in ("start", "start-jit"):
+        report = run(cli, mode, "--data-cost", src)
+        assert report.count("Bytes slice (output) | 1 bytes") == 1, report
+    run(cli, "build", src, app)
+    run(app)
+
+    # A relative upper bound can fit the backing while exceeding the
+    # parent. Validate even an unused child, before adding the base offset.
+    for bounds, error in (("2:1", "begins after"), ("3:", "begins after"),
+                          ("18446744073709551615:18446744073709551615", "exceeds parent"),
+                          (":3", "exceeds parent")):
+        src.write_text(f"""function invalid(borrow parent: Bytes[:]):
+    val child = borrow parent[{bounds}]
+
+val parent = borrow b"abcdef"[2:4]
+invalid(parent)
+""")
+        for mode in ("start", "start-jit"):
+            run(cli, mode, src, error=error)
+    run(cli, "build", src, app)
+    run(app, error="exceeds parent")
+
+    for line in ("return child", "val leak = [child]", "val f: () -> UInt[8] effects [] = () => child[0]"):
+        src.write_text("""function leak(borrow parent: Bytes[:]) -> Bytes:
+    val child = borrow parent[1:]
+    """ + line + ("" if line.startswith("return") else '\n    return b""') + "\n")
+        run(cli, "check", src, error="E_ACCESS")
