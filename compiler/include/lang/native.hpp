@@ -145,6 +145,7 @@ public:
     ProcessObjectCache(const ProcessObjectCache&)=delete;
     ProcessObjectCache& operator=(const ProcessObjectCache&)=delete;
     ProcessObjectBuild compile(const VerifiedModule&,NativeOptions options={},ProcessSource source={});
+    ProcessObjectBuild compile(const VerifiedModule&,NativeOptions,ProcessSource,bool profile);
     void clear();
     // Make room for a publication receipt without changing future budgets.
     void trim_to(std::size_t bytes);

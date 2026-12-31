@@ -2170,10 +2170,10 @@ int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimit
 }
 
 BuildResult build_project(const VerifiedModule& module,const SourceProject& project,const std::string& path,
-                   const std::string& destination,ExecutableSession* cache,NativeOptions options) {
+                   const std::string& destination,ExecutableSession* cache,NativeOptions options,bool profile=false) {
     project.protect_output(destination);
     auto dependencies=project_dependencies(project,path);
-    return build_executable(module,project,{path,project.source(path),dependencies},destination,cache,options);
+    return build_executable(module,project,{path,project.source(path),dependencies},destination,cache,options,profile);
 }
 
 std::vector<Value> call_arguments(const Function& function,int count,char** args) {
@@ -2439,7 +2439,7 @@ int proof_session(const char* path,const char* name,std::size_t budget,const std
     }
 }
 
-int project_session(const char* input,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={},bool elide=false) {
+int project_session(const char* input,std::size_t budget,const std::string& manifest,PackageGraph::Lock lock_mode,std::optional<std::string> destination={},NativeOptions options={},bool elide=false,bool profile=false) {
     const auto limits=frontend::local_input;
     const auto object_budget=destination?budget/2:0;
     CompilerSession compiler(SessionLimits{{limits.numeric,limits.nesting},budget});
@@ -2460,7 +2460,7 @@ int project_session(const char* input,std::size_t budget,const std::string& mani
             auto checked=compiler.compile(project.load(path,limits,packages?&*packages:nullptr));
             if (destination) {
                 const auto removed=elide?elide_proven_ranges(checked.module):0;
-                const auto built=build_project(checked.module,project,path,*destination,&objects,options);
+                const auto built=build_project(checked.module,project,path,*destination,&objects,options,profile);
                 if (elide) std::cout<<"Proven range postconditions removed: "<<removed<<'\n';
                 // Native objects have priority up to half of the session budget.
                 // Lend the unused portion to semantic queries between requests.
@@ -2655,8 +2655,8 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel start [--data-cost] [--steps N] [file|directory] [arguments...]\n"
              <<"  syntrel start-jit [--data-cost] [--steps N] [file|directory] [arguments...]\n"
-             <<"  syntrel build [-O0|-O2] [--elide-proven] [--steps N] [--target <name>] <file|directory> <executable>\n"
-             <<"  syntrel build [-O0|-O2] [--elide-proven] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
+             <<"  syntrel build [--data-cost] [-O0|-O2] [--elide-proven] [--steps N] [--target <name>] <file|directory> <executable>\n"
+             <<"  syntrel build [--data-cost] [-O0|-O2] [--elide-proven] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
              <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
              <<"    :trace on or :trace off rebuilds with or without caller locations.\n"
              <<"  syntrel build-bundle [limits] [--trace] [--cpu-specialized] <new directory> <profile=source.lsyn>...\n"
@@ -2688,6 +2688,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="start" || command=="start-jit" || command=="check" || command=="build")
         out<<entry_help;
     if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n";
+    if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports native logical work and output sizes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
     if (command=="start" || command=="start-jit")
@@ -2786,7 +2787,7 @@ int main(int argc,char** argv) {
             if (!option.starts_with("--")) return false;
             auto name=option.substr(2);
             if (name=="data-cost") {
-                if (driver!="start" && driver!="start-jit" && driver!="check") throw Diagnostic("E_ARGUMENT","--data-cost requires check, start or start-jit");
+                if (driver!="start" && driver!="start-jit" && driver!="build" && driver!="check") throw Diagnostic("E_ARGUMENT","--data-cost requires check, start, start-jit or build");
                 if (data_cost) throw Diagnostic("E_ARGUMENT","duplicate --data-cost");
                 data_cost=true;
                 return true;
@@ -2978,15 +2979,16 @@ int main(int argc,char** argv) {
             throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
         process_options.target=build_target;
         process_options.process_limits=execution;
+        if (data_cost && command=="build") process_options.process_limits.trace_calls=true;
         if (optimization) process_options.optimization=*optimization;
         if (cache_budget && !session)
             throw Diagnostic("E_ARGUMENT","--cache-bytes requires check --session, prove --session or build --session");
         if (session) {
-            if (data_cost) throw Diagnostic("E_ARGUMENT","--data-cost requires a single check without --session");
+            if (data_cost && command=="check") throw Diagnostic("E_ARGUMENT","--data-cost requires a single check without --session");
             auto budget=cache_budget.value_or(SessionLimits{}.cache_bytes);
             if (command=="prove" && argc==4) return proof_session(argv[2],argv[3],budget,manifest,lock_mode);
             if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options);
-            if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options,elide);
+            if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options,elide,data_cost);
             usage();
             return 2;
         }
@@ -3090,7 +3092,7 @@ int main(int argc,char** argv) {
         }
         const auto removed=elide?elide_proven_ranges(module):0;
         if (command=="build") {
-            build_project(module,project,path,argv[3],nullptr,process_options);
+            build_project(module,project,path,argv[3],nullptr,process_options,data_cost);
             if (elide) std::cout<<"Proven range postconditions removed: "<<removed<<'\n';
             return 0;
         }

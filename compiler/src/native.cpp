@@ -1,3 +1,4 @@
+#include "data_cost.hpp"
 #include "inferred_errors.hpp"
 #include "compiler_stack.hpp"
 #include "lang/call_trace.hpp"
@@ -3426,9 +3427,16 @@ class Generator {
             mode=b_.CreateSelect(b_.CreateICmpEQ(result,original),inplace,tag(K::Detach));
         }
         auto record=[&](llvm::Value* bytes) {
-            runtime("syntrel_jit_data_cost",b_.getVoidTy(),{i32(),i32(),i32(),i64()},
-                {b_.getInt32(location),b_.getInt32(static_cast<uint32_t>(op)),
-                 mode,bytes});
+            std::string_view label=detail::list_operation(op);
+            if (kind==K::Workers) label="task group";
+            if (kind==K::Text || kind==K::Bytes) {
+                bool text=kind==K::Text;
+                label=op==Op::Add?(text?"Text concat":"Bytes concat"):
+                    op==Op::Slice || op==Op::TrySlice?(text?"Text slice":"Bytes slice"):
+                    (text?"Text join":"Bytes join");
+            }
+            runtime("syntrel_profile_cost",b_.getVoidTy(),{i32(),ptr(),i32(),i64()},
+                {site_number(location),b_.CreateGlobalString(llvm::StringRef(label),"cost.op"),mode,bytes});
         };
         if (before) {
             auto* after=runtime("syntrel_list_work",i64(),{ptr()},{list_context_});
@@ -3625,7 +3633,7 @@ class Generator {
                         else cost=detail::CostKind::None;
                     }
                     if (is_call(inst.op) && !inst.span.file.starts_with("<std.") && inst.span.file!=detail::iteration_file)
-                        previous_caller=runtime("syntrel_jit_cost_caller",i32(),{i32()},{b_.getInt32(location)});
+                        previous_caller=runtime("syntrel_profile_caller",i32(),{i32()},{site_number(location)});
                 }
                 llvm::Value* value=nullptr;
                 if (inst.op==Op::Constant)
@@ -4208,7 +4216,7 @@ class Generator {
                 }
                 default: codegen_error("operation not implemented by native backend");
                 }
-                if (previous_caller) runtime("syntrel_jit_cost_caller",i32(),{i32()},{previous_caller});
+                if (previous_caller) runtime("syntrel_profile_caller",i32(),{i32()},{previous_caller});
                 if (cost!=detail::CostKind::None)
                     emit_cost(cost,inst.op,location,before,value,args.empty()?nullptr:args[0],shifted);
                 if (has_cow && creates_local_list(inst.op) && inst.result.type.is_list())
@@ -4535,10 +4543,28 @@ class Generator {
         b_.CreateAlignedStore(detail,b_.CreateGEP(b_.getInt8Ty(),output,b_.getInt64(4)),llvm::Align(1));
         b_.CreateAlignedStore(written,b_.CreateGEP(b_.getInt8Ty(),output,b_.getInt64(8)),llvm::Align(1));
     }
+    // Keep the five-argument process ABI, including when a floating-point
+    // environment or stack guard surrounds the instrumented entry.
+    void profile_wrapper() {
+        auto* body=module_.getFunction("syntrel_process_entry");
+        body->setName("syntrel_profile_body");
+        body->setLinkage(llvm::GlobalValue::InternalLinkage);
+        auto* signature=llvm::FunctionType::get(i32(),{ptr(),i64(),ptr(),ptr(),ptr()},false);
+        auto* wrapper=llvm::Function::Create(signature,llvm::GlobalValue::ExternalLinkage,
+                                             "syntrel_process_entry",module_);
+        b_.SetInsertPoint(llvm::BasicBlock::Create(context_,"entry",wrapper));
+        auto* result=runtime("syntrel_profile_run",i32(),{ptr(),ptr(),i64(),ptr(),ptr(),ptr()},
+            {body,wrapper->getArg(0),wrapper->getArg(1),wrapper->getArg(2),wrapper->getArg(3),wrapper->getArg(4)});
+        b_.CreateRet(result);
+    }
     NativeEntry finish_entry() {
         if (entry_.float_runtime) float_wrapper();
         auto* exported=module_.getFunction(process_?"syntrel_process_entry":detail::native_entry_symbol(entry_));
         if (exported) c_integer_abi(exported,nullptr,true);
+        if (profile_costs_ && artifact_source_) {
+            profile_wrapper();
+            c_integer_abi(module_.getFunction("syntrel_process_entry"),nullptr,true);
+        }
         artifact_metadata();
         return std::move(entry_);
     }
@@ -5075,14 +5101,16 @@ public:
         }
         return std::move(entry_);
     }
-    NativeEntry body(Partition& plan,const NativeEntry& abi,const Function& fn,FunctionObject& unit) {
+    NativeEntry body(Partition& plan,const NativeEntry& abi,const Function& fn,FunctionObject& unit,bool profile) {
+        profile_costs_=profile;
         partition_=&plan;
         body_unit_=&unit;
         entry_=abi;
         function(fn);
         return std::move(entry_);
     }
-    NativeEntry projection(Partition& plan,NativeEntry entry) {
+    NativeEntry projection(Partition& plan,NativeEntry entry,bool profile) {
+        profile_costs_=profile;
         partition_=&plan;
         entry_=std::move(entry);
         for (const auto& [name,base]:plan.bases) {
@@ -5734,6 +5762,12 @@ detail::PreparedNative detail::prepare_standalone(const VerifiedModule& module,c
     return prepare(native_graph(module,root),root,options,true,source,
                            SYNTREL_BUNDLE_GENERIC,detail::ResultBuffer::Caller,true);
 }
+ProcessObject detail::emit_profiled_process(const VerifiedModule& module,const NativeOptions& options,ProcessSource source) {
+    const auto& root=module.entrypoint();
+    auto generated=prepare(native_graph(module,root),root,options,true,source,
+                           SYNTREL_BUNDLE_GENERIC,ResultBuffer::ProfiledProcess,true);
+    return process_artifact(generated);
+}
 ProcessObject emit_process_object(const VerifiedModule& module,NativeOptions options,ProcessSource source) {
     auto generated=detail::prepare_standalone(module,options,source);
     return process_artifact(generated);
@@ -5819,7 +5853,7 @@ ProcessObject emit_bundle_index(std::span<const ProcessProfile> profiles,syntrel
 // The wrapper owns source coordinates and shared list descriptors.
 static ProcessObjectBuild partitioned_process(const NativeGraph& code,
         const Function& root,const NativeOptions& options,ProcessSource source,
-        std::shared_ptr<const ProcessObject> previous,std::array<uint8_t,32>& projection) {
+        std::shared_ptr<const ProcessObject> previous,std::array<uint8_t,32>& projection,bool profile) {
     auto generated=new_module(options);
     std::size_t reused=0;
     std::map<std::array<uint8_t,32>,std::shared_ptr<const FunctionObject>> index;
@@ -5848,7 +5882,7 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
             Partition body;
             auto local=new_module(options);
             local.entry=Generator(*local.context,*local.module,code,root,options,true)
-                .body(body,local_abi,*fn,*unit);
+                .body(body,local_abi,*fn,*unit,profile);
             verify_llvm(*local.module);
             for (auto& [name,type]:body.descriptors) {
                 plan.descriptors.try_emplace(name,type);
@@ -5869,7 +5903,7 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
         return {std::move(previous),true,reused};
     projection=current;
     generated.entry=Generator(*generated.context,*generated.module,code,root,options,true,source)
-        .projection(plan,std::move(merged));
+        .projection(plan,std::move(merged),profile);
     verify_llvm(*generated.module);
     optimize(*generated.module,*generated.target,options.optimization);
     uint64_t largest=0;
@@ -5880,6 +5914,7 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
 }
 
 struct ProcessObjectCache::Entry {
+    bool profile{};
     struct Location {
         std::string file;
         uint64_t offset;
@@ -5968,12 +6003,19 @@ void ProcessObjectCache::trim_to(std::size_t bytes) {
 }
 
 ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,NativeOptions options,ProcessSource source) {
-    if (!byte_budget_ && !separate_functions_)
-        return {std::make_shared<const ProcessObject>(emit_process_object(module,std::move(options),source)),false};
+    return compile(module,std::move(options),source,false);
+}
+ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,NativeOptions options,ProcessSource source,bool profile) {
+    if (entry_ && entry_->profile!=profile) clear();
+    if (!byte_budget_ && !separate_functions_) {
+        auto object=profile?detail::emit_profiled_process(module,options,source):emit_process_object(module,options,source);
+        return {std::make_shared<const ProcessObject>(std::move(object)),false};
+    }
     const auto& root=module.entrypoint();
     const auto code=native_graph(module,root);
     if (separate_functions_) {
         auto candidate=std::make_unique<Entry>();
+        candidate->profile=profile;
         candidate->root=root.name;
         candidate->options=options;
         // The execution policy belongs to the wrapper. Other options can
@@ -5991,7 +6033,7 @@ ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,Nati
             candidate->artifact=entry_->artifact;
             candidate->projection=entry_->projection;
         }
-        auto built=partitioned_process(code,root,options,source,candidate->artifact,candidate->projection);
+        auto built=partitioned_process(code,root,options,source,candidate->artifact,candidate->projection,profile);
         if (!built.reused) {
             candidate->artifact=built.artifact;
             candidate->bytes=candidate->charge(byte_budget_);
@@ -6009,7 +6051,8 @@ ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,Nati
         }))
         return {entry_->artifact,true,entry_->artifact->units.size()};
 
-    auto generated=prepare(code,root,options,true,source);
+    auto generated=prepare(code,root,options,true,source,SYNTREL_BUNDLE_GENERIC,
+                           profile?detail::ResultBuffer::ProfiledProcess:detail::ResultBuffer::Caller);
     auto artifact=std::make_shared<const ProcessObject>(process_artifact(generated));
     auto charge=Entry::base_charge(*artifact,options,root.name,byte_budget_);
     charge.objects<Function>(code.ordered.size());
@@ -6024,6 +6067,7 @@ ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,Nati
     if (charge.total()>byte_budget_) return {std::move(artifact),false};
 
     auto candidate=std::make_unique<Entry>();
+    candidate->profile=profile;
     candidate->artifact=artifact;
     candidate->options=options;
     candidate->root=root.name;

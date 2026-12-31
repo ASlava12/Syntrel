@@ -98,8 +98,15 @@ def smoke(root, work):
     portable = root / "share/syntrel/examples/portable"
     for example in ("driver.c", "samples.lsyn", "file_copy.lsyn", "tcp_echo.lsyn", "join_args.lsyn", "portable_tasks.lsyn", "stream_count.lsyn"):
         assert (portable / example).is_file()
-    for unit in ("tcp.cpp", "tcp_windows.hpp", "files.cpp", "files_windows.hpp", "tasks.cpp", "process_runner.cpp"):
+    for unit in ("tcp.cpp", "tcp_windows.hpp", "files.cpp", "files_windows.hpp", "tasks.cpp", "process_runner.cpp", "process_cost.cpp"):
         assert (root / "share/syntrel/compiler/runtime" / unit).is_file()
+    assert (root / "share/syntrel/compiler/include/lang/data_profile.hpp").is_file()
+    profile_src = work / "cost.lsyn"
+    profile_app = work / "cost"
+    profile_src.write_text("var a = [1]\na.append(2)\nassert a.length() == 2\n")
+    run(cli, "build", "--data-cost", profile_src, profile_app)
+    costs = run(profile_app).stderr
+    assert b"AOT totals" in costs and b"list work: 112" in costs and b"cost.lsyn:2:1" in costs, costs
     obj = work / "cross.obj"
     emitted = run(cli, "emit-object", portable / "fixed_add.lsyn", "add", obj, "windows-x64", "--report")
     assert b"entry\tsyntrel_entry\n" in emitted.stdout and obj.read_bytes()[:2] == b"\x64\x86"

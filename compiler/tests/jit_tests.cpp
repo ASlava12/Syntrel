@@ -35,6 +35,15 @@ assert values.length() == 2
     auto child=program(R"LANG(val numbers = [1, 2, 3]
 assert numbers.length() == 0
 )LANG");
+    for (bool split:{false,true}) {
+        ProcessObjectCache cache(4*1024*1024,split);
+        auto plain=cache.compile(parent);
+        auto profiled=cache.compile(parent,{},{},true);
+        check(!profiled.reused && plain.artifact->object!=profiled.artifact->object,
+              "profiled process never reuses a plain wrapper");
+        check(cache.compile(parent,{},{},true).reused,"same profile retains its objects");
+        check(!cache.compile(parent).reused,"plain build drops instrumented bodies");
+    }
     auto outer=JitProgram::compile_profiled_process(parent);
     auto inner=JitProgram::compile_profiled_process(child);
     struct Nested {

@@ -222,7 +222,7 @@ std::vector<std::string> openbsd_driver(const llvm::Triple& target) {
 }
 
 // The target toolchain supplies libc, the C++ library and the linker.
-void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed) {
+void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed,bool profile) {
     llvm::Triple target(artifact.target);
     std::string triple,cpu;
     const bool macos=target.isMacOSX() && target.isOSBinFormatMachO();
@@ -303,6 +303,7 @@ void link_cross(const ProcessObject& artifact,const fs::path& output,bool timed)
     };
     source("process_main.cpp");
     source("process_runner.cpp");
+    if (profile) source("process_cost.cpp");
     source("call_trace.cpp");
     if (artifact.float_runtime) { source("float.cpp"); source("float_power.cpp"); source("float_text.cpp"); }
     if (artifact.capture_runtime) source("child_process.cpp");
@@ -668,7 +669,7 @@ void link_artifact(const ProcessObject& artifact,const fs::path& output,
 }
 // Exact session inputs, including the logical mapping of imports. Lengths
 // disambiguate field boundaries even for binary data. Limits compare by value.
-LinkSnapshot::Digest project_digest(const SourceProject& project,std::string_view file,const NativeOptions& options) {
+LinkSnapshot::Digest project_digest(const SourceProject& project,std::string_view file,const NativeOptions& options,bool profile) {
     llvm::SHA256 hash;
     auto number=[&](std::uint64_t n) {
         hash.update(llvm::StringRef(reinterpret_cast<const char*>(&n),sizeof n));
@@ -694,12 +695,16 @@ LinkSnapshot::Digest project_digest(const SourceProject& project,std::string_vie
     field(options.target);
     number(static_cast<unsigned>(options.optimization));
     number(options.integer_bits);
+    number(profile);
     return hash.final();
 }
 }
 BuildResult build_executable(const VerifiedModule& module,const SourceProject& project,ProcessSource source,const std::string& destination,
-                      ExecutableSession* cache,NativeOptions options) {
+                      ExecutableSession* cache,NativeOptions options,bool profile) {
     auto output=output_path(source,destination);
+    auto emit=[&] {
+        return profile?detail::emit_profiled_process(module,options,source):emit_process_object(module,options,source);
+    };
     if (!options.target.empty()) {
         if (cache) throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
         if (options.target=="macos-universal") {
@@ -707,7 +712,7 @@ BuildResult build_executable(const VerifiedModule& module,const SourceProject& p
             TemporaryLink temp(output.parent_path());
             for (auto name:{"macos-arm64","macos-x64"}) {
                 options.target=objects::resolve(name);
-                link_cross(emit_process_object(module,options,source),temp.path(name),options.process_limits.wall_ms!=0);
+                link_cross(emit(),temp.path(name),options.process_limits.wall_ms!=0,profile);
             }
             const auto arm=temp.path("macos-arm64").string(),x64=temp.path("macos-x64").string();
             const auto merged=temp.path("universal").string();
@@ -719,17 +724,18 @@ BuildResult build_executable(const VerifiedModule& module,const SourceProject& p
             return {};
         }
         if (llvm::Triple(options.target).getOSName()=="plan9") {
+            if (profile) throw Diagnostic("E_TARGET","Plan 9 builds use a separate runtime without data cost reporting");
             link_plan9(module,options,output);
             return {};
         }
         if (options.process_limits.output_timeout_ms && llvm::Triple(options.target).isOSWindows())
             throw Diagnostic("E_TARGET","Windows cross-build does not support output timeouts");
-        link_cross(emit_process_object(module,options,source),output,options.process_limits.wall_ms!=0);
+        link_cross(emit(),output,options.process_limits.wall_ms!=0,profile);
         return {};
     }
     const auto* launcher=options.process_limits.wall_ms?LANG_TIMED_LAUNCHER:LANG_PROCESS_LAUNCHER;
     if (cache) {
-        const auto key=cache->budget?project_digest(project,source.file,options):LinkSnapshot::Digest{};
+        const auto key=cache->budget?project_digest(project,source.file,options,profile):LinkSnapshot::Digest{};
         if (cache->publication && cache->project_key==key && cache->process_limits==options.process_limits &&
             cache->publication->matches(output))
             return {true,false,cache->published_functions,0};
@@ -737,7 +743,7 @@ BuildResult build_executable(const VerifiedModule& module,const SourceProject& p
         // Once compilation replaces the object cache, an old receipt cannot
         // survive a failure and be paired with the new objects.
         auto previous=std::exchange(cache->publication,std::nullopt);
-        auto built=cache->objects.compile(module,options,source);
+        auto built=cache->objects.compile(module,options,source,profile);
         const auto generated=built.artifact->units.size()-built.reused_functions;
         cache->project_key=key;
         cache->process_limits=options.process_limits;
@@ -749,7 +755,7 @@ BuildResult build_executable(const VerifiedModule& module,const SourceProject& p
         link_artifact(*built.artifact,output,{},launcher,cache);
         return {built.reused,true,built.reused_functions,generated};
     }
-    link_artifact(emit_process_object(module,options,source),output,{},launcher);
+    link_artifact(emit(),output,{},launcher);
     return {};
 }
 NativeTestSuite build_native_tests(const VerifiedModule& module,std::span<const std::string_view> names,

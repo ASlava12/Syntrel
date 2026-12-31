@@ -9,6 +9,7 @@ enum class ResultBuffer { Caller, GuardedCaller, Jit, ProfiledProcess, BareStack
 NativeObject emit_guarded_object(const VerifiedModule&,std::string_view,const NativeOptions&);
 inline constexpr std::uint64_t host_wire_limit=128ull*1024*1024;
 extern "C" std::uint8_t* syntrel_jit_result(void* context,std::uint64_t size) noexcept;
+ProcessObject emit_profiled_process(const VerifiedModule&,const NativeOptions&,ProcessSource);
 NativeEntry describe_native_entry(const Function&,bool process=false);
 const char* native_entry_symbol(const NativeEntry&);
 Value execute_native(const NativeEntry&,void* address,const std::vector<Value>&,

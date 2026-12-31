@@ -1,4 +1,3 @@
-#include "data_cost.hpp"
 #include "inferred_errors.hpp"
 #include "lang/call_trace.hpp"
 #include "lang/jit.hpp"
@@ -169,31 +168,18 @@ struct CostScope {
         current->caller=site;
         return old;
     }
-    static void record(uint32_t site,uint32_t opcode,uint32_t kind,uint64_t bytes) noexcept {
+    static void record(uint32_t site,const char* operation,uint32_t kind,uint64_t bytes) noexcept {
         auto* scope=current;
         if (!scope || scope->failed) return;
         // Never unwind through generated machine code.
         try {
             using K=detail::CostKind;
-            auto op=static_cast<Op>(opcode);
             auto category=static_cast<K>(kind);
             const auto& sites=scope->entry.sites;
             const auto& span=sites.at(site-1).span;
             auto* origin=scope->caller?&sites.at(scope->caller-1).span:nullptr;
-            if (category==K::Text || category==K::Bytes) {
-                bool text=category==K::Text;
-                auto label=op==Op::Add?(text?"Text concat":"Bytes concat"):
-                    op==Op::Slice || op==Op::TrySlice?(text?"Text slice":"Bytes slice"):
-                    (text?"Text join":"Bytes join");
-                scope->costs->record(span,label,"output",bytes,origin);
-            } else if (bytes) {
-                if (category==K::Workers) scope->costs->record(span,"task group","group total",bytes,origin);
-                else {
-                    auto mode=category==K::Reuse?"reuse":category==K::Compare?"compare":
-                        category==K::Materialize?"materialize":category==K::Shift?"shift":"detach";
-                    scope->costs->record(span,detail::list_operation(op),mode,bytes,origin);
-                }
-            }
+            if (bytes || category==K::Text || category==K::Bytes)
+                scope->costs->record(span,operation,detail::cost_mode(category),bytes,origin);
         } catch (...) {scope->failed=true;}
     }
 };
@@ -210,8 +196,8 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
     add("memset",&std::memset);
     add("memcmp",&std::memcmp);
     add("bzero",&zero_memory);
-    add("syntrel_jit_data_cost",&CostScope::record);
-    add("syntrel_jit_cost_caller",&CostScope::exchange);
+    add("syntrel_profile_cost",&CostScope::record);
+    add("syntrel_profile_caller",&CostScope::exchange);
     add("syntrel_trace_exchange",&detail::CallTrace::exchange);
     add("syntrel_stack_floor",&detail::stack_floor);
     add("syntrel_trace_join",&detail::CallTrace::join);

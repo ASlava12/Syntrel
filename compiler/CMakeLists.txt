@@ -89,13 +89,13 @@ add_library(lang_process_runner OBJECT runtime/process_runner.cpp runtime/call_t
 set_target_properties(lang_process_runner PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(lang_process_runner PRIVATE include)
 target_compile_options(lang_process_runner PRIVATE -Wall -Wextra -Wpedantic)
-add_library(lang_timed_launcher STATIC runtime/process_main.cpp runtime/process_runner.cpp runtime/call_trace.cpp)
+add_library(lang_timed_launcher STATIC runtime/process_main.cpp runtime/process_cost.cpp runtime/process_runner.cpp runtime/call_trace.cpp)
 set_target_properties(lang_timed_launcher PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(lang_timed_launcher PUBLIC include)
 target_compile_definitions(lang_timed_launcher PRIVATE LANG_TIMED_LAUNCHER)
 target_compile_options(lang_timed_launcher PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(lang_timed_launcher PRIVATE Threads::Threads)
-add_library(lang_process_launcher STATIC runtime/process_main.cpp $<TARGET_OBJECTS:lang_process_runner>)
+add_library(lang_process_launcher STATIC runtime/process_main.cpp runtime/process_cost.cpp $<TARGET_OBJECTS:lang_process_runner>)
 target_include_directories(lang_process_launcher PUBLIC include)
 target_compile_options(lang_process_launcher PRIVATE -Wall -Wextra -Wpedantic)
 
@@ -297,12 +297,12 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         DESTINATION ${kit}/runtime COMPONENT SDK)
     install(FILES include/lang/child_process.h include/lang/child_process.hpp include/lang/float_runtime.h
         include/lang/float_spelling.hpp DESTINATION ${kit}/include/lang COMPONENT SDK)
-    install(FILES runtime/plan9.c runtime/tasks.cpp runtime/process_main.cpp runtime/process_runner.cpp runtime/process_runner.hpp
+    install(FILES runtime/plan9.c runtime/tasks.cpp runtime/process_main.cpp runtime/process_cost.cpp runtime/process_runner.cpp runtime/process_runner.hpp
         runtime/call_trace.cpp runtime/console.cpp runtime/files.cpp runtime/file_tasks.cpp runtime/tcp.cpp
         runtime/file_writer.hpp runtime/files_windows.hpp runtime/task_scope.hpp runtime/task_start.hpp runtime/tcp_ready.hpp runtime/tcp_windows.hpp runtime/wake_pipe.hpp
         DESTINATION ${kit}/runtime COMPONENT SDK)
     install(FILES include/lang/task_runtime.h include/lang/call_trace.hpp include/lang/console_runtime.h include/lang/file_runtime.h
-        include/lang/files.hpp include/lang/native_status.hpp include/lang/process_abi.h include/lang/process_deadline.hpp
+        include/lang/files.hpp include/lang/native_status.hpp include/lang/data_profile.hpp include/lang/process_abi.h include/lang/process_deadline.hpp
         include/lang/process_host.hpp include/lang/process_output.hpp include/lang/stack_bounds.hpp
         DESTINATION ${kit}/include/lang COMPONENT SDK)
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/file_copy.lsyn" tests/fixtures/tcp_echo.lsyn

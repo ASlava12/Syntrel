@@ -351,3 +351,79 @@ match raw.to_array(4096):
     arrays = run("start-jit", "--data-cost", source)[1]
     assert arrays.count("array (materialize) | 135200 bytes") == 2 and "raw.to_array" in arrays, arrays
     assert arrays.splitlines()[1:] == run("start", "--data-cost", source)[1].splitlines()[1:], arrays
+
+
+def execute(path, *args, status=0):
+    p = subprocess.run([path, *args], input="", text=True, capture_output=True, timeout=15)
+    assert p.returncode == status, p
+    return p.stdout, p.stderr
+
+
+assert "--data-cost" in run("--help", "build")[0]
+with tempfile.TemporaryDirectory() as work:
+    root = Path(work)
+    app = root / "probe"
+    source = root / "main.lsyn"
+    source.write_text(calls.read_text())
+    reference = run("start-jit", "--data-cost", source)[1]
+    expected = [line.replace("JIT totals", "AOT totals") for line in reference.splitlines()
+                if not line.startswith("   |")]
+    for flags in ([], ["-O0", "--steps", "10000", "--wall-ms", "10000"]):
+        run("build", "--data-cost", *flags, source, app)
+        source.rename(root / "hidden")
+        out, report = execute(app)
+        assert not out and report.splitlines() == expected, report
+        (root / "hidden").rename(source)
+
+    run("build", "--data-cost", "--list-work-bytes", "224", source, app)
+    out, err = execute(app, status=1)
+    assert not out and "Data cost (partial) | AOT totals" in err and "list work: 224" in err, err
+    assert "error[E_LIMIT]" in err and "called from:" in err and "main.lsyn:4:13" in err, err
+    assert err.count("append (reuse) | 80 bytes | calls 2") == 2, err
+
+    source.write_text("""@entry
+function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    stdout.write_line(args[0] + "!")?
+    return Ok(ExitStatus(7))
+""")
+    run("build", "--data-cost", source, app)
+    out, report = execute(app, "я", status=7)
+    assert out == "я!\n" and "Text concat (output) | 3 bytes | calls 1" in report, (out, report)
+    run("build", source, app)
+    assert execute(app, "я", status=7) == ("я!\n", "")
+    assert b"syntrel_profile_cost" not in app.read_bytes()
+
+    source.write_text('var a = [1]\n' + 'a.append(1)\n' * 24)
+    run("build", "--data-cost", source, app)
+    _, report = execute(app)
+    assert "showing 10 of 25" in report and report.count("  at: ") == 10, report
+    assert "without a completed site" not in report, report
+
+    # A cached body must still get new source coordinates from the rebuilt wrapper.
+    source.write_text(calls.read_text())
+    with subprocess.Popen([cli, "build", "--data-cost", "--session", source, app],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as session:
+        try:
+            for i in range(3):
+                if i:
+                    if i == 2:
+                        source.write_text("\n" + source.read_text())
+                    session.stdin.write("\n")
+                    session.stdin.flush()
+                log = []
+                for line in session.stdout:
+                    log.append(line)
+                    assert "error[" not in line, log
+                    if line.startswith("OK:"):
+                        break
+                assert log and log[-1].startswith("OK:"), log
+                if i == 1:
+                    assert "AOT object reused" in "".join(log), log
+                _, report = execute(app)
+                assert "append (reuse) | 480 bytes" in report and "inside: <std.list>" in report, report
+                assert f"main.lsyn:{5 if i == 2 else 4}:13" in report, report
+        finally:
+            session.stdin.write(":quit\n")
+            session.stdin.flush()
+            session.wait(timeout=15)
+        assert session.returncode == 0
