@@ -261,6 +261,58 @@ choose(true)
                 assert row in report, report
 
     example = lesson.with_name("list_work_plan.lsyn").read_text()
+    def check_saving(program, before, after, calls=1):
+        saved = before - after
+        source.write_text(program)
+        plan = run("check", "--data-cost", source)[1]
+        hint = f"save length() before the update: {before} -> {after} logical bytes per update, saving {saved}"
+        assert plan.count(hint) == 1, plan
+        fixed = program.replace("val previous = items", "val previous = items.length()").replace(
+            "previous.length()", "previous")
+        def measured(mode, text):
+            source.write_text(text)
+            return int(run(mode, "--data-cost", source)[1].split("list work: ")[1].split()[0])
+        for mode in ("start", "start-jit"):
+            assert measured(mode, program) - measured(mode, fixed) == saved * calls, program
+        assert "saving " not in run("check", "--data-cost", source)[1]
+
+    check_saving(example, 152, 40)
+    snapshot = "var items = [1, 2, 3]\nval previous = items\n"
+    read = "\nassert previous.length() == 3\nignore items\n"
+    for op, before, after in (("items.append(4)", 192, 40), ("items.insert(1, 4)", 192, 104),
+                              ("ignore items.remove_at(1)", 112, 64), ("items[0] = 4", 152, 40),
+                              ("items = items + [4, 5]", 232, 80)):
+        check_saving(snapshot + op + read, before, after)
+    branches = """function change(flag: Bool):
+    var items = [1, 2]
+    val previous = items
+    items.append(3)
+    if flag:
+        assert previous.length() == 2
+    else:
+        assert previous.length() > 0
+    assert items.length() == 3
+
+change(true)
+change(false)
+"""
+    check_saving(branches, 152, 40, 2)
+    repeated = snapshot + "items.append(4)\nfor i in range(3):\n    assert previous.length() == 3\n"
+    check_saving(repeated, 192, 40)
+    for program in (
+            snapshot + "items.append(4)" + read + "ignore previous[0]\n",
+            branches.replace("assert previous.length() > 0", "ignore previous[0]"),
+            repeated + "ignore previous[1]\n",
+            snapshot.replace("val previous", "val held = [items]\nval previous") +
+                "items.append(4)" + read + "ignore held[0]\n",
+            snapshot + "items = items + items" + read,
+            "var items = [1]\nval previous = items\nignore items.remove_at(0)\nassert previous.length() == 1\n",
+            "function make() -> List[Int]:\n    return [1, 2, 3]\nvar items = make()\nval previous = items\nitems.append(4)" + read):
+        source.write_text(program)
+        plan = run("check", "--data-cost", source)[1]
+        assert "saving " not in plan and "save length()" not in plan, (program, plan)
+        run("start", source)
+
     check_work(example, ["materialize 152", "in place 104 | detach 192", "in place 128 | detach 152"],
                ["append (materialize) | 152 bytes", "insert (shift) | 104 bytes",
                 "remove (shift) | 128 bytes", "list work: 496"])

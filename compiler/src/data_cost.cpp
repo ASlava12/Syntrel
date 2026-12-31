@@ -1,5 +1,6 @@
 #include "data_cost.hpp"
 #include "loop_visits.hpp"
+#include "list_ownership.hpp"
 #include <llvm/ADT/SmallString.h>
 #include "register_order.hpp"
 #include <algorithm>
@@ -335,7 +336,86 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
         if (can_detach && remove) minimum=local && full?std::min(local,full):Size{};
         auto maximum=minimum;
         if (can_detach) maximum=local && full?std::max(local,full):Size{};
-        costs.emplace(id,ListEstimate{std::move(text),minimum,maximum});
+        ListEstimate estimate{std::move(text),minimum,maximum};
+        if (materialize && local && *local<*full) estimate.after_length_snapshot=local;
+        costs.emplace(id,std::move(estimate));
+    }
+}
+}
+
+namespace {
+// A first read of length is not enough: any later observation of the
+// elements still needs the old list. Propagate both kinds of use backwards
+// across block arguments, including loop-carried snapshots.
+void check_length_snapshots(const Function& fn,ListWorkPlan& plan) {
+    if (std::none_of(plan.updates.begin(),plan.updates.end(),[](const auto& pair) {
+        return pair.second.after_length_snapshot.has_value();
+    })) return;
+    enum Read : unsigned {Length=1,Other=2};
+    std::unordered_map<Reg,unsigned> reads;
+    std::unordered_map<Reg,std::vector<Reg>> inputs;
+    // Only list block parameters can relay a use to another block.
+    for (const auto& block:fn.blocks)
+        for (const auto& param:block.parameters)
+            if (param.type.is_list()) reads.emplace(param.id,0);
+    std::deque<Reg> pending;
+    auto mark=[&](Reg value,unsigned kind) {
+        auto found=reads.find(value);
+        if (found==reads.end()) return;
+        auto& current=found->second;
+        if ((current|kind)!=current) {
+            current|=kind;
+            pending.push_back(value);
+        }
+    };
+    for (const auto& block:fn.blocks) {
+        for (const auto& inst:block.instructions)
+            for (auto r:inst.operands) mark(r,inst.op==Op::ListLength?Length:Other);
+        if (block.exit.value) mark(*block.exit.value,Other);
+        for (const auto& edge:block.exit.edges) {
+            const auto& params=fn.blocks[edge.target].parameters;
+            for (std::size_t i=0;i<params.size();++i)
+                if (params[i].type.is_list()) inputs[params[i].id].push_back(edge.arguments[i]);
+        }
+    }
+    while (!pending.empty()) {
+        auto reg=pending.front();
+        pending.pop_front();
+        if (auto it=inputs.find(reg);it!=inputs.end())
+            for (auto input:it->second) mark(input,reads.at(reg));
+    }
+
+    auto exclusive=exclusive_lists(fn);
+    for (const auto& block:fn.blocks) {
+        // Also recognize fresh local operands of concatenation and index
+        // replacement. The append optimizer treats these as escapes.
+        std::unordered_set<Reg> fresh;
+        std::unordered_set<Reg> eligible;
+        for (const auto& inst:block.instructions) {
+            if (collection_update(inst) && inst.transferred.empty()) {
+                auto source=inst.operands.front();
+                if ((exclusive.contains(source) || fresh.contains(source)) &&
+                    std::count(inst.operands.begin(),inst.operands.end(),source)==1)
+                    eligible.insert(inst.result.id);
+            }
+            if (inst.op!=Op::ListLength && inst.op!=Op::CheckIndex && inst.op!=Op::Index && inst.op!=Op::GetIndex)
+                for (auto r:inst.operands) fresh.erase(r);
+            if (inst.result.type.is_list() && creates_local_list(inst.op)) fresh.insert(inst.result.id);
+        }
+        std::unordered_map<Reg,unsigned> later;
+        if (block.exit.value) later[*block.exit.value]=Other;
+        for (const auto& edge:block.exit.edges) {
+            const auto& params=fn.blocks[edge.target].parameters;
+            for (std::size_t i=0;i<params.size();++i)
+                if (params[i].type.is_list()) later[edge.arguments[i]]|=reads[params[i].id];
+        }
+        for (auto it=block.instructions.rbegin();it!=block.instructions.rend();++it) {
+            auto price=plan.updates.find(it->result.id);
+            if (price!=plan.updates.end() && price->second.after_length_snapshot &&
+                (!eligible.contains(it->result.id) || later[it->operands.front()]!=Length))
+                price->second.after_length_snapshot.reset();
+            for (auto r:it->operands) later[r]|=it->op==Op::ListLength?Length:Other;
+        }
     }
 }
 }
@@ -354,6 +434,7 @@ ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std:
     analysis.run(0);
     ListWorkPlan plan;
     plan.updates=std::move(analysis.costs);
+    check_length_snapshots(fn,plan);
     for (const auto& range:ranges) {
         plan.loops.emplace(range.header,ListWorkPlan::Loop{range.trips,range.body});
         // Up to 32 bits of instruction count and two 64-bit factors.
@@ -1067,7 +1148,7 @@ ListOwners list_owners(const VerifiedModule& module,const Function& fn) {
 }
 
 std::vector<RelatedSpan> previous_value_uses(const VerifiedModule& module,const Function& fn,
-                                             BlockId block,std::size_t pc) {
+                                             BlockId block,std::size_t pc,const ListEstimate* estimate) {
     const auto& site=fn.blocks[block].instructions[pc];
     if (!collection_update(site) || !site.transferred.empty()) return {};
     auto use=first_read(fn,block,pc+1,site.operands.front());
@@ -1076,7 +1157,13 @@ std::vector<RelatedSpan> previous_value_uses(const VerifiedModule& module,const 
     while (use.span && notes.size()<4) {
         std::string label=notes.empty()?"previous value":"parameter";
         label+=use.conditional?" may be used here":" used here";
-        if (use.length) label+=" (if only the length is needed, save length() before the update)";
+        if (use.length && notes.empty() && estimate) {
+            if (auto after=estimate->after_length_snapshot) {
+                auto before=*estimate->minimum;
+                label+=" (save length() before the update: "+std::to_string(before)+" -> "+
+                    std::to_string(*after)+" logical bytes per update, saving "+std::to_string(before-*after)+")";
+            }
+        } else if (use.length) label+=" (if only the length is needed, save length() before the update)";
         notes.push_back({std::move(label),*use.span});
         if (!use.call || notes.size()==4) break;
         const auto& callee=module.function(use.call->callee);

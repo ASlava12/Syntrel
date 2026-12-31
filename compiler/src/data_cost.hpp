@@ -13,6 +13,7 @@ struct ListEstimate {
     std::string text;
     std::optional<std::size_t> minimum;
     std::optional<std::size_t> maximum;
+    std::optional<std::size_t> after_length_snapshot{};
 };
 struct ListWorkPlan {
     struct Loop {std::uint64_t trips;std::vector<BlockId> body;};
@@ -108,5 +109,5 @@ ListOwners list_owners(const VerifiedModule& module,const Function& fn);
 
 // A source explanation only. Never used to authorize storage reuse.
 std::vector<RelatedSpan> previous_value_uses(const VerifiedModule& module,const Function& fn,
-                                             BlockId block,std::size_t pc);
+                                             BlockId block,std::size_t pc,const ListEstimate* estimate=nullptr);
 }

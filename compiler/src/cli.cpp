@@ -258,12 +258,15 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         }
         const auto& block=site.fn->blocks[site.block];
         const auto& inst=block.instructions[site.pc];
+        const detail::ListEstimate* estimate=nullptr;
         if (inst.result.type.is_list() && detail::collection_update(inst)) {
             auto [entry,fresh]=estimates.try_emplace(site.fn);
             auto& plan=entry->second;
             if (fresh) plan=detail::list_work_plan(module,*site.fn,budget);
-            if (auto cost=plan.updates.find(inst.result.id);cost!=plan.updates.end())
-                std::cerr<<"    logical bytes per update: "<<cost->second.text<<"\n";
+            if (auto cost=plan.updates.find(inst.result.id);cost!=plan.updates.end()) {
+                estimate=&cost->second;
+                std::cerr<<"    logical bytes per update: "<<estimate->text<<"\n";
+            }
             if (auto range=plan.range_ids.find(site.block);range!=plan.range_ids.end())
                 if (auto summary=plan.summaries.extract(range->second);summary)
                     std::cerr<<"    "<<summary.mapped()<<"\n";
@@ -303,7 +306,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             }
         }
         // Trace only displayed updates, never every instruction in a large module.
-        for (const auto& note:detail::previous_value_uses(module,*site.fn,site.block,site.pc))
+        for (const auto& note:detail::previous_value_uses(module,*site.fn,site.block,site.pc,estimate))
             show(note.span,note.label);
     }
 }
