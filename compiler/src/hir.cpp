@@ -6850,6 +6850,34 @@ private:
             const bool length=input.name=="length" || (bytes && input.name=="byte_length");
             const bool materialize=input.name==(bytes?"to_bytes":"to_list");
             const bool decode=bytes && input.name=="decode_utf8";
+            if (bytes && input.name=="skip_any") {
+                if (input.args.size()<2 || input.args.size()>4 || !input.labels.empty() ||
+                    !input.specialization.empty() || !input.owner_specialization.empty())
+                    fail("E_ARGUMENT","skip_any takes a byte set and optional start and stop offsets",input.span);
+                auto argument=[&](std::size_t i,const Type& type) {
+                    const auto& arg=input.args[i];
+                    if (arg.argument_mode!=ParameterMode::Value)
+                        fail("E_ARGUMENT","skip_any requires ordinary arguments",arg.span);
+                    auto value=expr(arg,nesting+1,&type);
+                    expect(value.type,type,value.span);
+                    return value;
+                };
+                auto set=argument(1,Type::bytes());
+                auto base=local_value(bounds.begin,input.span);
+                const auto u64=Type::natural(64);
+                // Clamp before adding the base, even for UINT64_MAX. Reuse
+                // the bounded scan and its literal alphabet optimization.
+                auto absolute=[&](std::size_t i) {
+                    if (i==2 && input.args.size()==2) return base;
+                    auto offset=count;
+                    if (i<input.args.size())
+                        offset={ExprKind::ClampOffset,u64,{argument(i,u64),count},{},{},{},input.span};
+                    return Expression{ExprKind::Add,u64,{base,std::move(offset)},{},{},{},input.span};
+                };
+                Expression scan{ExprKind::SkipAnyByte,u64,{owner,std::move(set),absolute(2),absolute(3)},
+                                {},{},{},input.span};
+                return {ExprKind::Sub,u64,{std::move(scan),base},{},{},{},input.span};
+            }
             if (!length && input.name!="is_empty" && input.name!="get" && !materialize && !decode)
                 fail("E_ACCESS",bytes?"unsupported operation on borrowed byte range; use .to_bytes() for an owned value":
                      "unsupported operation on read-only rest '"+input.args.front().name+"'",input.span);

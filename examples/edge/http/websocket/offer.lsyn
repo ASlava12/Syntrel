@@ -35,7 +35,8 @@ public function valid_key(borrow key: Bytes) -> Bool:
 
 function parse(borrow raw: Bytes, end: UInt[64]) -> Option[Offer]:
     val line = offer_fields.parse_line(raw, 0, end)?
-    val target = uri.parse_origin(raw[line.field_target.begin:line.field_target.end])?
+    val resource = borrow raw[line.field_target.begin:line.field_target.end]
+    val target = uri.parse_origin_range(resource)?
     val headers = offer_fields.parse_fields(raw, line.next, end)?
     val host = headers.field_host.span
     val authority = uri.parse_authority(raw[host.begin:host.end])?

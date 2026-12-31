@@ -215,7 +215,7 @@ static const char* data_risk(const Instruction& inst,DataBound bound,const std::
     case Op::RangeAdvance: case Op::TextNext: case Op::TextBounds:
     case Op::FunctionRef: case Op::FunctionWiden:
     case Op::CountByte: case Op::FindAnyByte: case Op::FindBytes: case Op::RFindBytes:
-    case Op::SkipAnyByte: case Op::EqIgnoreAsciiCase: case Op::StartsWith:
+    case Op::ClampOffset: case Op::SkipAnyByte: case Op::EqIgnoreAsciiCase: case Op::StartsWith:
     case Op::EndsWith: case Op::ContainsText: case Op::ReadLE: case Op::ReadBE:
         return nullptr;
     case Op::DecodeRange:

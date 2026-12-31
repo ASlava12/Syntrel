@@ -1327,6 +1327,9 @@ void instruction(const Instruction& inst, const Types& global, const Types& scop
         break;
     case Op::CharText:
         arity(1);expect(args[0],Type::character(),s);expect(inst.result.type,Type::text(),s);break;
+    case Op::ClampOffset:
+        arity(2);expect(args[0],Type::natural(64),s);expect(args[1],Type::natural(64),s);
+        expect(inst.result.type,Type::natural(64),s);break;
     case Op::ViewIndex: case Op::CheckedViewIndex:
         arity(3);
         expect(args[0],Type::natural(64),s);expect(args[1],Type::natural(64),s);

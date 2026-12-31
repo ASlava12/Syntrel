@@ -475,6 +475,7 @@ private:
         case ExprKind::RFindBytes: return Op::RFindBytes;
         case ExprKind::JsonQuote: return Op::JsonQuote;
         case ExprKind::JsonReadString: return Op::JsonReadString;
+        case ExprKind::ClampOffset: return Op::ClampOffset;
         case ExprKind::SkipAnyByte: return Op::SkipAnyByte;
         case ExprKind::FindAnyByte: return Op::FindAnyByte;
         case ExprKind::CountByte: return Op::CountByte;
@@ -1180,9 +1181,10 @@ private:
             if ((large_array || large_list) && e.order.empty() && !e.type.contains_reader() &&
                 !e.type.contains_shared() && !e.type.contains_callable()) return large_sequence(e);
             std::vector<Slot> args;
-            const bool array_index=(op==Op::Index || op==Op::GetIndex) && e.args[0].type.is_array();
+            const bool bounded_index=(op==Op::Index || op==Op::GetIndex) &&
+                (e.args[0].type.is_array() || view_of(e.args[0]));
             for (const auto& arg:e.args) {
-                if (array_index && args.size()==1 && arg.kind==ExprKind::Literal)
+                if (bounded_index && args.size()==1 && arg.kind==ExprKind::Literal)
                     args.push_back(unsigned_operand(arg));
                 else args.push_back(argument_value(arg,args));
             }

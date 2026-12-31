@@ -27,6 +27,24 @@ function main() -> Result[ExitStatus, ConsoleError]:
                 assert false
     for raw in [b"1x:a", b"+a:b", b":", b"a%20:b", b"f:o#x#y", b"//a@@b", b"//:abc", b"//[::1", b"//[1::2::3]", b"//[v.a]", b"//[v1.]", b"//[::1]extra", b"http://a:4x/", b"//h%xx/", b"//u%2@h", b"a:b?%", b"a:b#%GG", b"/a b", b"//[::1%25zone]"]:
         assert uri.parse_reference(raw).is_none()
+    # Surround each target with bytes that must never complete an escape,
+    # trigger a fragment, or become part of a path or query.
+    for value in [b"/", b"/?", b"/a%3Fb?x=%2F?/", b"//a?/?", b"/a%FF", b"/?%26"]:
+        val envelope = b"!!" + value + b"#more"
+        val target = borrow envelope[2:2 + value.byte_length()]
+        assert uri.parse_origin_range(target) == uri.parse_origin(value)
+        match uri.parse_origin(value):
+            case Some(parts):
+                assert uri.origin_path_end(target) == Some(parts.path.byte_length())
+                assert uri.origin_path(target) == parts.path.decode_utf8().ok()
+            case None:
+                assert false
+    for value in [b"", b"x", b"/%", b"/%2", b"/a?x=%", b"/a?x=%2", b"/a?x=#", b"/a?x=\\xff"]:
+        val envelope = b"!" + value + b"41"
+        val target = borrow envelope[1:1 + value.byte_length()]
+        assert uri.origin_path_end(target).is_none()
+        assert uri.origin_path(target).is_none()
+        assert uri.parse_origin_range(target).is_none()
     assert uri.parse_origin(b"/") == Some(uri.Origin(b"/", None))
     assert uri.parse_origin(b"/?") == Some(uri.Origin(b"/", Some(b"")))
     assert uri.parse_origin(b"//a/../b%2Fc?x=%3F?y/") == Some(uri.Origin(b"//a/../b%2Fc", Some(b"x=%3F?y/")))
@@ -49,6 +67,9 @@ function main() -> Result[ExitStatus, ConsoleError]:
         val path_ok = allowed.find(byte, 0).is_some()
         assert uri.valid_path(b"/" + byte) == path_ok
         assert uri.parse_origin(b"/?" + byte).is_some() == (path_ok or n == 63)
+        val wrapped = b" /?" + byte + b"41"
+        val bounded = borrow wrapped[1:4]
+        assert uri.origin_path(bounded).is_some() == (path_ok or n == 63)
     val data = b"abc" + part + part + b"~"
     val encoded = uri.percent_encode(data)
     assert uri.percent_decode(encoded) == Some(data)
@@ -60,6 +81,17 @@ function main() -> Result[ExitStatus, ConsoleError]:
 expected = quote_from_bytes(b"abc" + bytes(range(256)) * 2 + b"~", safe="").encode()
 with tempfile.TemporaryDirectory() as work:
     src = Path(work) / "target.lsyn"
+    src.write_text('''from std import uri
+function split(borrow data: Bytes) -> Option[UInt[64]]:
+    val target = borrow data[1:data.byte_length() - 1]
+    return uri.origin_path_end(target)
+assert split(b" /a%2Fb?x#") == Some(6)
+assert uri.parse_origin(b"/abc") == Some(uri.Origin(b"/abc", None))
+''')
+    subprocess.check_output([cli, 'check', '--no-blob-copy', 'split', src])
+    for mode in ("start", "start-jit"):
+        output = subprocess.run([cli, mode, "--data-cost", src], capture_output=True, check=True)
+        assert b"Bytes slice" not in output.stderr, output.stderr
     src.write_text(source)
     app = Path(work) / "target"
     subprocess.run([cli, "build", "-O2", src, app], check=True)

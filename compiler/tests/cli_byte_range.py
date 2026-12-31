@@ -375,3 +375,50 @@ assert field.decode_utf8() == Ok("abc")
         run(cli, mode, "--blob-live-bytes", "5", src, error="E_LIMIT")
     run(cli, "build", "--blob-live-bytes", "5", src, app)
     run(app, error="E_LIMIT")
+
+    # Literal and runtime sets share relative offsets, even for inverted
+    # and oversized limits. Bounds may have side effects.
+    src.write_text("""function step(inout calls: UInt[64]) -> UInt[64]:
+    calls += 1
+    return calls
+
+function scan(borrow input: Bytes[:], borrow alphabet: Bytes):
+    assert input.skip_any(b"ab") == 3
+    assert input.skip_any(alphabet, 0) == 3
+    assert input.skip_any(b"ab", 0, 2) == 2
+    assert input.skip_any(b"ab", 3, 1) == 1
+    assert input.skip_any(alphabet, 3, 1) == 1
+    assert input.skip_any(b"ab", 18446744073709551615) == 4
+    assert input.skip_any(alphabet, 18446744073709551615, 18446744073709551615) == 4
+    assert input.skip_any(b"ab!", 0, 18446744073709551615) == 4
+    assert input.skip_any(b"", 1) == 1
+    var calls: UInt[64] = 0
+    assert input.skip_any(b"ab", step(inout calls), step(inout calls)) == 2
+    assert calls == 2
+
+val parent = borrow b"!aaab!a?"[1:7]
+val child = borrow parent[1:5]
+scan(child, b"ab")
+val empty = borrow child[4:]
+assert empty.skip_any(b"ab!") == 0
+""")
+    run(cli, "check", "--no-blob-copy", "scan", src)
+    for mode in ("start", "start-jit"):
+        run(cli, mode, src)
+    run(cli, "build", src, app)
+    run(app)
+
+    # Exercise the generated parser with a query longer than the path.
+    parser = syntax.with_name("http1_request.lsyn")
+    (src.parent / parser.name).write_bytes(parser.read_bytes())
+    request = "GET /a%2Fb?x=" + "x" * 4096 + " HTTP/1.1\r\nHost: example.test:00080"
+    src.write_text(f"""from http1_request import parse_head
+val request = b{json.dumps(request)}
+assert parse_head(request, 0, request.byte_length()) == Some(("GET", "example.test", "/a%2Fb", false))
+""")
+    options = ("--data-cost", "--blob-live-bytes", str(len(request) + 128))
+    run(cli, "build", *options, src, app)
+    for output in (run(cli, "start", *options, src), run(cli, "start-jit", *options, src), run(app)):
+        assert "Bytes slice" not in output and "Text decode (output) | 6 bytes" in output, output
+        if "measured Text/Bytes" in output:
+            assert "copied 21 bytes" in output, output

@@ -58,6 +58,6 @@ public function request_target(borrow raw: Bytes, begin: UInt[64], end: UInt[64]
     if allow_absolute and raw[begin] != 47:
         val (name, path) = absolute(raw[begin:end])?
         return Some((path, Some(name)))
-    val origin = uri.parse_origin(raw[begin:end])?
-    val path = origin.path.decode_utf8().ok()?
+    val target = borrow raw[begin:end]
+    val path = uri.origin_path(target)?
     return Some((path, None))

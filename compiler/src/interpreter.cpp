@@ -920,6 +920,9 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                 bind(frame,inst.result.id,Value::array(inst.result.type,std::vector<Value>(count,*args[0])),budget,inst.span);
             } else if (inst.op==Op::ArrayLength) {
                 bind(frame,inst.result.id,Value::integer(Type::natural(64),llvm::APInt(64,args[0]->type.extent)),budget,inst.span);
+            } else if (inst.op==Op::ClampOffset) {
+                auto offset=std::min(args[0]->bits.getZExtValue(),args[1]->bits.getZExtValue());
+                bind(frame,inst.result.id,Value::integer(inst.result.type,llvm::APInt(64,offset)),budget,inst.span);
             } else if (inst.op==Op::ViewIndex || inst.op==Op::CheckedViewIndex) {
                 auto start=args[0]->bits.getZExtValue(),length=args[1]->bits.getZExtValue();
                 auto index=static_cast<uint64_t>(normalized_index(*args[2]));

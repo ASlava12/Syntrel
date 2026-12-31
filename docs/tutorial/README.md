@@ -6683,6 +6683,25 @@ if case Some(origin) = uri.parse_origin(target):
     assert uri.percent_decode(segment) == Some(b"a/b?")
 ```
 
+Если цель находится внутри строки запроса и нужен только путь, передайте
+диапазон в `uri.origin_path`. Функция проверяет и параметры после `?`.
+Если нужен только индекс разделителя, достаточно `uri.origin_path_end`.
+
+```syntrel
+from std import uri
+
+val line = b"GET /a%2Fb?x=1 HTTP/1.1"
+val target = borrow line[4:14]
+assert uri.origin_path(target) == Some("/a%2Fb")
+assert uri.origin_path_end(target) == Some(6)
+val query = borrow target[7:]
+assert query.skip_any(b"0123456789", 2) == 3
+```
+
+Индексы считаются от начала каждого диапазона. Чтобы получить обе части
+как самостоятельные значения, используйте
+[`uri.parse_origin_range(target)`](../implementation.md#проверка-цели-http-запроса-внутри-диапазона-bytes-adr-1288).
+
 Декодируйте отдельный компонент после выделения его границ. Иначе `%2F` может превратиться в разделитель пути. Для не-ASCII текста сначала получите байты через `encode_utf8()`. Декодер возвращает байты, оставляет `+` без изменений и возвращает `None` для неполных или ошибочных последовательностей вроде `%2` и `%XZ`.
 
 ### Как перевести IP-адрес в число и обратно

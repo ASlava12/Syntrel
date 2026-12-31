@@ -20,14 +20,14 @@ function digit(c: UInt[8]) -> Option[UInt[8]]:
         return Some(c - 87)
     return None
 
-function escape(borrow raw: Bytes, i: UInt[64]) -> Option[UInt[8]]:
+function escape(borrow raw: Bytes[:], i: UInt[64]) -> Option[UInt[8]]:
     if raw.byte_length() - i < 3:
         return None
     val high = digit(raw[i + 1])?
     val low = digit(raw[i + 2])?
     return Some(high * 16 + low)
 
-function scan(borrow raw: Bytes, borrow alphabet: Bytes, start: UInt[64]) -> Option[UInt[64]]:
+function scan(borrow raw: Bytes[:], borrow alphabet: Bytes, start: UInt[64]) -> Option[UInt[64]]:
     var i = raw.skip_any(alphabet, start)
     while i < raw.byte_length() and raw[i] == 37:
         ignore escape(raw, i)?
@@ -36,17 +36,41 @@ function scan(borrow raw: Bytes, borrow alphabet: Bytes, start: UInt[64]) -> Opt
 
 ## A nonempty absolute HTTP path with no query or fragment.
 public function valid_path(borrow raw: Bytes) -> Bool:
-    return raw.starts_with(b"/") and scan(raw, PATH, 1) == Some(raw.byte_length())
+    val path = borrow raw[:]
+    return raw.starts_with(b"/") and scan(path, PATH, 1) == Some(raw.byte_length())
+
+## Validate the entire HTTP origin-form. Return the relative end of the path.
+## If a query is present, this is the position of its first unescaped '?'.
+public function origin_path_end(borrow target: Bytes[:]) -> Option[UInt[64]]:
+    if target.is_empty() or target[0] != 47:
+        return None
+    val end = scan(target, PATH, 1)?
+    if end != target.byte_length():
+        if target[end] != 63 or scan(target, QUERY, end + 1)? != target.byte_length():
+            return None
+    return Some(end)
+
+## Read the escaped path for routing, without materializing the query.
+public function origin_path(borrow target: Bytes[:]) -> Option[Text]:
+    val end = origin_path_end(target)?
+    val path = borrow target[:end]
+    return path.decode_utf8().ok()
 
 ## RFC 9112 section 3.2.1. Preserve an empty query and all escaped delimiters.
+public function parse_origin_range(borrow target: Bytes[:]) -> Option[Origin]:
+    val end = origin_path_end(target)?
+    val path = borrow target[:end]
+    if end == target.byte_length():
+        return Some(Origin(path.to_bytes(), None))
+    val query = borrow target[end + 1:]
+    return Some(Origin(path.to_bytes(), Some(query.to_bytes())))
+
 public function parse_origin(borrow raw: Bytes) -> Option[Origin]:
-    if not raw.starts_with(b"/"):
-        return None
-    val end = scan(raw, PATH, 1)?
+    val target = borrow raw[:]
+    val end = origin_path_end(target)?
+    # Keep the original value when there is no query, even in the interpreter.
     if end == raw.byte_length():
         return Some(Origin(raw, None))
-    if raw[end] != 63 or scan(raw, QUERY, end + 1)? != raw.byte_length():
-        return None
     return Some(Origin(raw[:end], Some(raw[end + 1:])))
 
 ## Decode exactly once after splitting components. Plus is a literal byte.
@@ -54,12 +78,13 @@ public function percent_decode(borrow raw: Bytes) -> Option[Bytes]:
     var i = raw.find(b"%", 0).value_or(raw.byte_length())
     if i == raw.byte_length():
         return Some(raw)
+    val encoded = borrow raw[:]
     var chunks: List[Bytes] = [raw[:i]]
     var block = array.fill(0 as UInt[8], 256)
     var used: UInt[64] = 0
     while i < raw.byte_length():
         if raw[i] == 37:
-            block[used] = escape(raw, i)?
+            block[used] = escape(encoded, i)?
             i += 3
         else:
             block[used] = raw[i]
@@ -125,10 +150,11 @@ function literal(borrow raw: Bytes) -> Bool:
 
 ## RFC 3986 permits an empty host and an empty port. Applications can restrict both.
 public function parse_authority(borrow raw: Bytes) -> Option[Authority]:
+    val source = borrow raw[:]
     var userinfo: Option[Bytes] = None
     var start: UInt[64] = 0
     if case Some(at) = raw.find(b"@", 0):
-        if scan(raw, USERINFO, 0)? != at:
+        if scan(source, USERINFO, 0)? != at:
             return None
         userinfo = Some(raw[:at])
         start = at + 1
@@ -139,7 +165,7 @@ public function parse_authority(borrow raw: Bytes) -> Option[Authority]:
             return None
         end = close + 1
     else:
-        end = scan(raw, REG_NAME, start)?
+        end = scan(source, REG_NAME, start)?
     var port: Option[Bytes] = None
     if end != raw.byte_length():
         if raw[end] != 58 or raw.skip_any(b"0123456789", end + 1) != raw.byte_length():
@@ -149,6 +175,7 @@ public function parse_authority(borrow raw: Bytes) -> Option[Authority]:
 
 ## A URI or relative reference. Components retain case and percent escapes.
 public function parse_reference(borrow raw: Bytes) -> Option[Reference]:
+    val source = borrow raw[:]
     val size = raw.byte_length()
     var start: UInt[64] = 0
     var scheme: Option[Bytes] = None
@@ -166,7 +193,7 @@ public function parse_reference(borrow raw: Bytes) -> Option[Reference]:
         val stop = raw.find_any(b"/?#", start).value_or(size)
         authority = Some(parse_authority(raw[start:stop])?)
         start = stop
-    val end = scan(raw, PATH, start)?
+    val end = scan(source, PATH, start)?
     if scheme.is_none() and authority.is_none() and start < end and raw[start] != 47:
         val slash = raw.find(b"/", start, end).value_or(end)
         if raw.find(b":", start, slash).is_some():
@@ -174,11 +201,11 @@ public function parse_reference(borrow raw: Bytes) -> Option[Reference]:
     var i = end
     if i < size and raw[i] == 63:
         val first = i + 1
-        i = scan(raw, QUERY, first)?
+        i = scan(source, QUERY, first)?
         query = Some(raw[first:i])
     if i < size and raw[i] == 35:
         val first = i + 1
-        i = scan(raw, QUERY, first)?
+        i = scan(source, QUERY, first)?
         fragment = Some(raw[first:i])
     if i != size:
         return None

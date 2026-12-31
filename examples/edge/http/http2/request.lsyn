@@ -128,10 +128,11 @@ public function parse(borrow fields: List[hpack_decode.Field]) -> Option[Head]:
     if not scheme:
         return None
     val raw = path?
+    val target = borrow raw[:]
     val resource = if verb == b"OPTIONS" and raw == b"*":
         "*"
     else:
-        uri.parse_origin(raw)?.path.decode_utf8().ok()?
+        uri.origin_path(target)?
     if origin.is_none():
         origin = host
     val (domain, port) = origin?

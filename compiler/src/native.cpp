@@ -4272,6 +4272,8 @@ class Generator {
                     value=try_convert(inst,args[0],types.at(inst.operands[0]),error_site,location,f.result);
                 else if (inst.op==Op::TryConstruct)
                     value=try_construct(inst,args,error_site,location,f.result);
+                else if (inst.op==Op::ClampOffset)
+                    value=b_.CreateSelect(b_.CreateICmpULT(args[0],args[1]),args[0],args[1]);
                 else if (inst.op==Op::ViewIndex || inst.op==Op::CheckedViewIndex) {
                     auto* relative=normalized_index(args[2],types.at(inst.operands[2]));
                     auto* absolute=b_.CreateAdd(args[0],relative);
