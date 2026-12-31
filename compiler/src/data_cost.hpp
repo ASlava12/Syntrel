@@ -51,6 +51,7 @@ struct EntryEstimate {
     std::string text;
     std::vector<RelatedSpan> notes;
 };
+EntryEstimate entry_live(const VerifiedModule& module,const ExecutionLimits& limits);
 EntryEstimate entry_list_work(const VerifiedModule& module,std::optional<std::size_t> budget,ListPlans& plans);
 
 // Only an unchanged visible input can carry attribution across a call.

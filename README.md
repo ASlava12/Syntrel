@@ -235,6 +235,7 @@ syntrel start-jit --data-cost --optimize-data docs/tutorial/examples/optimize_da
 Чтобы [найти превышение размера строки](docs/tutorial/README.md#как-найти-превышение-размера-строки), выполните `syntrel check --data-cost --blob-bytes 63 docs/tutorial/examples/data_cost_loop.lsyn`. План укажет на 32-ю итерацию.
 Для проверки общего бюджета запустите `syntrel start-jit --blob-live-bytes 200 docs/tutorial/examples/data_cost_loop.lsyn`. На сложении останется 66 логических байт, а результату нужно 68.
 В [примере со списком целых чисел](docs/tutorial/README.md#как-различить-бюджеты-списка-и-чисел) можно отдельно ограничить размер живых списков через `--list-live-bytes` и чисел `Int` через `--bigint-live-bytes`.
+Команда `syntrel check --data-cost --blob-live-bytes 13 docs/tutorial/examples/live_reads.lsyn` [покажет до запуска](docs/tutorial/README.md#что-удерживает-данные-в-момент-пика), почему на сборку строки не хватает одного байта.
 Строка [`entry list work`](docs/tutorial/README.md#как-узнать-бюджет-программы) учитывает и создание списка. В этом примере нужно 352 логических байта. Пометка `at least` указывает нижнюю границу.
 При разных расходах план показывает диапазон, если известны обе границы. С [лимитом 300](docs/tutorial/README.md#где-закончится-бюджет) в примере `list_work_entry.lsyn` он указывает третью итерацию второго вызова `fill()`.
 При исчерпании `--list-work-bytes` сообщение показывает цену операции и остаток бюджета в логических байтах.

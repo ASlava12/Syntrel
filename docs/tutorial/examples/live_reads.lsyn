@@ -1,0 +1,5 @@
+val kept = "12345678"
+val part = "я"
+val joined = part + part
+assert kept.byte_length() == 8
+assert joined.byte_length() == 4

@@ -152,7 +152,7 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project,std::optional<std::size_t> budget,
                     std::optional<std::size_t> elements,bool reserve,std::optional<std::size_t> blob_limit,bool reserve_blobs,
-                    bool optimized_lengths) {
+                    bool optimized_lengths,const ExecutionLimits& live_limits) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
     struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0; std::vector<const Instruction*> lengths{};};
     std::map<Key,Site> sites;
@@ -259,6 +259,9 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         if (src==project.sources().end()) location(span,{},{},note);
         else location(span,src->first,src->second,note);
     };
+    auto live=detail::entry_live(module,live_limits);
+    if (!live.text.empty()) std::cerr<<live.text<<"\n";
+    for (const auto& note:live.notes) show(note.span,note.label);
     auto entry=detail::entry_list_work(module,budget,estimates);
     if (!entry.text.empty()) std::cerr<<entry.text<<"\n";
     for (const auto& note:entry.notes) show(note.span,note.label);
@@ -2810,7 +2813,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
              <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
-             <<"  syntrel check [--data-cost [--list-work-bytes N] [--list-elements N] [--blob-bytes N]] [--trace] [file|directory]\n"
+             <<"  syntrel check [--data-cost [--list-work-bytes N] [--list-elements N] [--blob-bytes N] [--list-live-bytes N] [--blob-live-bytes N] [--bigint-live-bytes N]] [--trace] [file|directory]\n"
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
@@ -2861,7 +2864,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="check" || command=="start-jit" || command=="build")
         out<<"  --reserve-list-growth requests one native buffer for eligible range appends (check with --data-cost).\n"
            <<"  --reserve-blob-growth reuses native storage for linear Text/Bytes concatenation in range loops.\n";
-    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n  --blob-bytes N checks known Text/Bytes concatenation and join sizes.\n";
+    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n  --blob-bytes N checks known Text/Bytes concatenation and join sizes.\n  --list-live-bytes N, --blob-live-bytes N and --bigint-live-bytes N check known entry-block peaks.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
@@ -3150,7 +3153,8 @@ int main(int argc,char** argv) {
                 } else if (command=="test" && option=="--wall-ms") {
                     if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
                     execution.wall_ms=wall_limit(argv[++first]);
-                } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost" || option=="--list-work-bytes" || option=="--list-elements" || option=="--blob-bytes") && read_budget(first)) continue;
+                } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost" ||
+                           (option.starts_with("--") && memory_option(option.substr(2)))) && read_budget(first)) continue;
                 else if (option=="--session" && (command=="build" || command=="check" || command=="prove") && !session) session=true;
                 else if (option=="--") {
                     if (optional_entry && first+1==argc) {usage(); return 2;}
@@ -3164,12 +3168,10 @@ int main(int argc,char** argv) {
             if (argc<3 && !optional_input) {usage(); return 2;}
         }
         NativeOptions process_options;
-        if (command=="check" && budgets.contains("list-work-bytes") && !data_cost)
-            throw Diagnostic("E_ARGUMENT","check --list-work-bytes requires --data-cost");
-        if (command=="check" && budgets.contains("list-elements") && !data_cost)
-            throw Diagnostic("E_ARGUMENT","check --list-elements requires --data-cost");
-        if (command=="check" && budgets.contains("blob-bytes") && !data_cost)
-            throw Diagnostic("E_ARGUMENT","check --blob-bytes requires --data-cost");
+        if (command=="check" && !data_cost)
+            for (const auto& option:memory_options)
+                if (budgets.contains(option.name))
+                    throw Diagnostic("E_ARGUMENT","check --"+std::string(option.name)+" requires --data-cost");
         if (session && !build_target.empty())
             throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
         if (command=="check" && reserve_growth && !data_cost)
@@ -3286,10 +3288,13 @@ int main(int argc,char** argv) {
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
         if (optimize_lengths) detail::optimize_list_lengths(module);
         if (command=="check") {
+            auto live_limits=ExecutionLimits::application();
+            for (const auto& option:memory_options)
+                if (budgets.contains(option.name)) live_limits.*option.field=execution.*option.field;
             if (data_cost) show_data_plan(module,project,budgets.contains("list-work-bytes")?
                 std::optional{execution.list_work_bytes}:std::nullopt,
                 budgets.contains("list-elements")?std::optional{execution.list_elements}:std::nullopt,reserve_growth,
-                budgets.contains("blob-bytes")?std::optional{execution.blob_bytes}:std::nullopt,reserve_blobs,optimize_lengths);
+                budgets.contains("blob-bytes")?std::optional{execution.blob_bytes}:std::nullopt,reserve_blobs,optimize_lengths,live_limits);
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
             return 0;
         }

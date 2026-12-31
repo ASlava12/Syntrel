@@ -793,7 +793,13 @@ change({flag})
     # Drop the more recent holder, leaving the first one live.
     source.write_text("var a = [1, 2]\nval b = [a]\nval c = [a]\nassert c.length() == 1\n"
                       "a.append(3)\nassert b.length() == 1\n")
-    for report in [run("check", "--data-cost", source)[1],
+    peak, boundary, updates = run("check", "--data-cost", source)[1].partition("  entry list work:")
+    # c raises the earlier peak, but only b still holds a at append.
+    assert boundary and "main.lsyn:3:9" in peak and "main.lsyn:6:8" in peak, peak
+    totals = "List 416, Text/Bytes 0, Int 48"
+    for mode in ("start", "start-jit"):
+        assert totals in peak and totals in run(mode, "--data-cost", source)[1], peak
+    for report in [updates,
                    *check_credit(610, "append (detach shared) needs 152 logical bytes, 146 remaining")]:
         assert "main.lsyn:2:9" in report and "main.lsyn:3:9" not in report and owner in report, report
 
@@ -1338,6 +1344,36 @@ assert fork() == 10
     denied_live('val a = ""\nval x = a + a\nassert x == a\n', 1, 1, 1, concat, 2)
 
     live = lesson.with_name("live_data.lsyn")
+    for flag in ("--list-live-bytes", "--bigint-live-bytes", "--blob-live-bytes"):
+        run("check", flag, "1", live, error="requires --data-cost")
+        assert flag in run("--help", "check")[0]
+    plan = run("check", "--data-cost", "--list-live-bytes", "160", "--bigint-live-bytes", "40", live)[1]
+    assert "entry peak live if completed: List 160, Text/Bytes 0, Int 40 logical bytes" in plan, plan
+    for flag, cap, amount, current, at in (
+            ("--list-live-bytes", 159, 96, 64, "3:1"),
+            ("--bigint-live-bytes", 31, 16, 16, "3:1"),
+            ("--bigint-live-bytes", 39, 8, 32, "4:16")):
+        denied = run("check", "--data-cost", flag, str(cap), live)[1]
+        assert f"exceeds {flag} if reached: needs {amount} logical bytes, {current} charged" in denied, denied
+        assert f"live_data.lsyn:{at}" in denied.splitlines()[1], denied
+    assert "Int still live (16 logical bytes), next read" in denied and "live_data.lsyn:5:8" in denied, denied
+
+    held = lesson.with_name("live_reads.lsyn")
+    denied = run("check", "--data-cost", "--blob-live-bytes", "13", held)[1]
+    assert "needs 4 logical bytes, 10 charged, 3 remaining" in denied, denied
+    assert "Text/Bytes still live (8 logical bytes), next read" in denied and "live_reads.lsyn:4:8" in denied, denied
+    before, part, join, read, last = held.read_text().splitlines()
+    for lines, peak in (([before, part, join, read, last], 14), ([before, read, part, join, last], 8)):
+        source.write_text("\n".join(lines)+"\n")
+        plan = run("check", "--data-cost", "--blob-live-bytes", str(peak), source)[1]
+        assert ("still live" in plan) == (peak == 14), plan
+        for mode in ("start", "start-jit"):
+            actual = run(mode, "--data-cost", source)[1]
+            assert f"List 0, Text/Bytes {peak}, Int 0" in actual and f"Text/Bytes {peak}" in plan, (actual, plan)
+    source.write_text("val a = 1\nval b = a << 70\nassert b > a\n")
+    partial = run("check", "--data-cost", "--bigint-live-bytes", "31", source)[1]
+    assert "live estimate stops here" in partial and "entry peak live if completed" not in partial, partial
+
     def check_live(program, flag, cap, needed, charged, at, effective=None, previous=False):
         options = [flag, str(cap), program]
         messages = [run(mode, *options, error="E_LIMIT")[1] for mode in ("start", "start-jit")]
