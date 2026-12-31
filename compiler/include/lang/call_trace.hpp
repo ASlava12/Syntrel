@@ -51,6 +51,10 @@ struct ProcessFailure {
         std::reverse(digits.begin(),digits.end());
         return digits;
     }
+    static bool detached_shared() noexcept {
+        return current && current->present && (current->flags&ListWork) &&
+               static_cast<CostKind>(current->flags>>ModeShift)==CostKind::DetachShared;
+    }
     static std::string describe() {
         if (!current || !current->present) return {};
         // The same fixed record transports either index magnitude and

@@ -552,11 +552,15 @@ std::optional<Type> arithmetic_site(const Instruction& inst) {
 // so a relocated site keeps its explanation, including on object reuse.
 template<class IsText>
 NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId block,std::size_t pc,
-                            bool explain_work,IsText is_text) {
+                            bool explain_work,const detail::ListOwners& owners,IsText is_text) {
     const auto& inst=fn.blocks[block].instructions[pc];
     NativeSite result{inst.span,fn.name,arithmetic_site(inst),inst.diagnostic};
     if (explain_work && inst.transferred.empty() && detail::collection_update(inst))
-        result.previous_uses=detail::previous_value_uses(*code.module,fn,block,pc);
+        result.list_notes=detail::previous_value_uses(*code.module,fn,block,pc);
+    else if (auto it=owners.find(pc);it!=owners.end()) {
+        result.diagnostic=list_owner_tag;
+        result.list_notes.push_back(it->second);
+    }
     if ((inst.op==Op::Index || inst.op==Op::Slice) && is_text(inst.operands.front()))
         result.diagnostic=text_bounds_site;
     else if (inst.op==Op::CallIndirect && inst.result.type.nominal=="Range") {
@@ -591,10 +595,11 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
     for (const auto& p:fn.parameters) if (p.type.is_text()) text.insert(p.id);
     for (std::size_t n=0;n<fn.blocks.size();++n) if (reached[n]) {
         const auto& block=fn.blocks[n];
+        const auto owners=explain_work?detail::list_owners(block):detail::ListOwners{};
         for (const auto& p:block.parameters) if (p.type.is_text()) text.insert(p.id);
         for (std::size_t pc=0;pc<block.instructions.size();++pc) {
             const auto& inst=block.instructions[pc];
-            sites.push_back(instruction_site(code,fn,n,pc,explain_work,[&](Reg r){return text.contains(r);}));
+            sites.push_back(instruction_site(code,fn,n,pc,explain_work,owners,[&](Reg r){return text.contains(r);}));
             if (inst.result.type.is_text()) text.insert(inst.result.id);
             if (extra!=unit.callee_sites.end() && *extra==sites.size()-start) {
                 const auto& target=*code.definitions.at(inst.callee);
@@ -651,7 +656,7 @@ class Generator {
             ProcessSiteKey key{site.span.file,site.span.begin,
                 site.arithmetic?site.arithmetic->str():std::string{},site.diagnostic,
                 // Identical source positions can retain different registers.
-                site.previous_uses.empty()?0:number};
+                site.list_notes.empty()?0:number};
             auto [it,added]=process_ids_.try_emplace(std::move(key),process_sites_.size()+1);
             if (added) process_sites_.push_back(number-1);
             number=it->second;
@@ -3755,6 +3760,8 @@ class Generator {
                 own(p.id,p.type,regs.at(p.id));
             }
             for (const auto& p:block.parameters) own(p.id,p.type,regs.at(p.id));
+            const bool explain_work=failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX;
+            const auto owners=explain_work?detail::list_owners(block):detail::ListOwners{};
             bool finish_division=false;
             const Instruction* projected=nullptr;
             std::size_t paid_until=0;
@@ -3762,10 +3769,10 @@ class Generator {
             for (const auto& inst:block.instructions) types.emplace(inst.result.id,inst.result.type);
             for (std::size_t pos=0;pos<block.instructions.size();++pos) {
                 const auto& inst=block.instructions[pos];
-                auto info=instruction_site(code_,f,n,pos,failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX,
+                auto info=instruction_site(code_,f,n,pos,explain_work,owners,
                                            [&](Reg r){return types.at(r).is_text();});
                 auto location=site(inst.span,f.name,std::move(info.arithmetic),std::move(info.diagnostic));
-                entry_.sites.back().previous_uses=std::move(info.previous_uses);
+                entry_.sites.back().list_notes=std::move(info.list_notes);
                 if (release_it!=block.releases.end() && release_it->first==pos) {
                     Handles dropped;
                     do {
@@ -4801,10 +4808,10 @@ class Generator {
             // List updates have no assertion text. Their diagnostic field
             // can hold ready-to-print notes without changing the process ABI.
             std::string notes;
-            for (const auto& use:site.previous_uses) {
+            for (const auto& use:site.list_notes) {
                 if (use.span.file.empty()) continue;
                 auto [line,column]=locations.at(use.span.file,use.span.begin);
-                if (notes.empty()) notes=list_uses_tag;
+                if (notes.empty()) notes=site.diagnostic==list_owner_tag?list_owner_tag:list_uses_tag;
                 notes+="  "+use.label+": "+use.span.file+":";
                 notes+=line?std::to_string(line)+":"+std::to_string(column):std::to_string(use.span.begin);
                 notes+='\n';
@@ -6277,8 +6284,8 @@ ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,Nati
     charge.string(generated.entry.span.file);
     for (const auto& site:generated.entry.sites) {
         charge.string(site.span.file);
-        charge.objects<Entry::Location>(site.previous_uses.size());
-        for (const auto& use:site.previous_uses) charge.string(use.span.file);
+        charge.objects<Entry::Location>(site.list_notes.size());
+        for (const auto& use:site.list_notes) charge.string(use.span.file);
     }
     for (const auto* fn:code.ordered) {
         if (charge.total()>byte_budget_) return {std::move(artifact),false};
@@ -6299,7 +6306,7 @@ ProcessObjectBuild ProcessObjectCache::compile(const VerifiedModule& module,Nati
     };
     for (const auto& site:generated.entry.sites) {
         remember(site.span);
-        for (const auto& use:site.previous_uses) remember(use.span);
+        for (const auto& use:site.list_notes) remember(use.span);
     }
     remember(generated.entry.span);
     candidate->bytes=candidate->charge(byte_budget_);

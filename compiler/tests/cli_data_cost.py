@@ -1,4 +1,5 @@
 """Static data plans, observed work and diagnostics must agree on source sites."""
+from itertools import product
 from pathlib import Path
 import subprocess
 import sys
@@ -101,14 +102,61 @@ with tempfile.TemporaryDirectory() as work:
     ]:
         source.write_text(body + "\n")
         check_credit(limit, detail)
+    owner = "another list retains this value here"
     for statement, limit, detail in [
         ("a.append(3)", 430, "append (detach shared) needs 152 logical bytes, 142 remaining"),
         ("a.insert(1, 3)", 430, "insert (detach shared) needs 152 logical bytes, 142 remaining"),
         ("ignore a.remove_at(0)", 330, "remove (detach shared) needs 72 logical bytes, 42 remaining"),
     ]:
         source.write_text(f"var a = [1, 2]\nval b = [a]\n{statement}\nassert b[0].length() == 2\n")
-        for report in check_credit(limit, detail):
+        for report in [run("check", "--data-cost", source)[1], *check_credit(limit, detail)]:
             assert "previous value" not in report, report
+            assert report.count(owner) == 1 and "main.lsyn:2:9" in report, report
+
+    # Compare predictions with the independent runtime reference count.
+    for initial, update, keep, operation in product(
+            ("[a]", "[[9]]"),
+            ("", "b.append(a)", "b.append([9])", "b.insert(0, a)", "b[0] = [9]", "b[0] = a"),
+            (True, False),
+            ("a.append(3)", "a.insert(0, 3)", "ignore a.remove_at(1)", "a[0] = 4")):
+        read = "assert b.length() > 0"
+        steps = [operation, read] if keep else [read, operation]
+        source.write_text("\n".join(["var a = [1, 2]", "var b = " + initial, update, *steps, "ignore a", ""]))
+        plan = run("check", "--data-cost", source)[1]
+        observed = run("start", "--data-cost", source)[1]
+        assert (owner in plan) == ("(detach shared)" in observed), (source.read_text(), plan, observed)
+
+    # Drop the more recent holder, leaving the first one live.
+    source.write_text("var a = [1, 2]\nval b = [a]\nval c = [a]\nassert c.length() == 1\n"
+                      "a.append(3)\nassert b.length() == 1\n")
+    for report in [run("check", "--data-cost", source)[1],
+                   *check_credit(610, "append (detach shared) needs 152 logical bytes, 146 remaining")]:
+        assert "main.lsyn:2:9" in report and "main.lsyn:3:9" not in report and owner in report, report
+
+    source.write_text("var a = [1, 2]\nvar b: List[List[Int]] = []\nb.append(a)\n"
+                      "a.append(3)\nassert b.length() == 1\n")
+    for report in [run("check", "--data-cost", source)[1],
+                   *check_credit(430, "append (detach shared) needs 152 logical bytes, 142 remaining")]:
+        assert owner in report and "main.lsyn:3:1" in report, report
+
+    source.write_text("var a = [1, 2]\nvar b = [a]\nb.append([9])\n"
+                      "a.append(3)\nassert b.length() == 2\n")
+    for report in [run("check", "--data-cost", source)[1],
+                   *check_credit(610, "append (detach shared) needs 152 logical bytes, 146 remaining")]:
+        assert owner in report and "main.lsyn:2:9" in report, report
+
+    # Released or overwritten containers no longer force a detach.
+    for body, limit in [("val b = [a]\nassert b.length() == 1", 327),
+                        ("var b = [a]\nb[0] = [9]", 503)]:
+        source.write_text(f"var a = [1, 2]\n{body}\na.append(3)\nignore a\n")
+        for report in [run("check", "--data-cost", source)[1],
+                       *check_credit(limit, "append (reuse) needs 40 logical bytes, 39 remaining")]:
+            assert owner not in report, report
+
+    source.write_text("function make() -> List[Int]:\n    return [1, 2]\nvar a = make()\n"
+                      "val b = [a]\na.append(3)\nassert b.length() == 1\n")
+    for report in check_credit(430, "append (detach nonlocal) needs 152 logical bytes, 142 remaining"):
+        assert owner not in report, report
     source.write_text('ignore stdout.write_line("once")\nvar a = [1]\na.append(2)\nassert a.length() == 2\n')
     out, totals = run("start-jit", "--data-cost", source)
     assert out == "once\n" and totals.count("JIT totals") == 1, (out, totals)
@@ -128,7 +176,8 @@ with tempfile.TemporaryDirectory() as work:
     assert nested[0] == [1, 2]
 aliases()
 """)
-    assert "otherwise detach" in run("check", "--data-cost", source)[1]
+    plan = run("check", "--data-cost", source)[1]
+    assert "detach: another list" in plan and "main.lsyn:3:18" in plan, plan
     assert "append (detach shared)" in run("start", "--data-cost", source)[1]
     detached = run("start-jit", "--data-cost", source)[1]
     assert "append (detach) | 152 bytes" in detached, detached

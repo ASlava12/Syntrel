@@ -152,23 +152,26 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
-    struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing;};
+    struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::optional<RelatedSpan> owner;};
     std::map<Key,Site> sites;
     for (const auto& fn:module.get().functions) {
         auto copies=detail::growing_copies(fn);
         for (BlockId id=0;id<fn.blocks.size();++id) {
             const auto& block=fn.blocks[id];
+            const auto owners=detail::list_owners(block);
             for (std::size_t pc=0;pc<block.instructions.size();++pc) {
                 const auto& inst=block.instructions[pc];
                 const auto& at=inst.span;
                 const bool growing=copies.contains(inst.result.id);
                 auto report=[&](unsigned priority,std::string_view label) {
                     if (at.file.empty() || at.file.front()=='<') return;
-                    sites.try_emplace({growing?0:priority+1,at.file,at.begin,at.end,label},Site{&fn,id,pc,growing});
+                    sites.try_emplace({growing?0:priority+1,at.file,at.begin,at.end,label},Site{&fn,id,pc,growing,owners.contains(pc)?std::optional{owners.at(pc)}:std::nullopt});
                 };
                 if (detail::collection_update(inst)) {
                     if (inst.transferred.empty()) {
                         report(0,"materialize: work scales with the whole result");
+                    } else if (owners.contains(pc)) {
+                        report(0,"detach: another list retains the input, work scales with the result");
                     } else if (inst.op==Op::ListAppend) {
                         report(3,"append: reuse, charge the added element");
                     } else if (inst.op==Op::ListInsert || inst.op==Op::ListRemove) {
@@ -209,6 +212,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
             else
                 std::cerr<<"each append can copy the growing list. Check uses of the previous value\n";
         }
+        if (site.owner) show(site.owner->span,site.owner->label);
         // Trace only displayed updates, never every instruction in a large module.
         for (const auto& note:detail::previous_value_uses(module,*site.fn,site.block,site.pc))
             show(note.span,note.label);

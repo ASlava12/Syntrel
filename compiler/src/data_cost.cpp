@@ -177,6 +177,60 @@ Use first_read(const Function& fn,BlockId start,std::size_t after,Reg source) {
 }
 }
 
+// One lifetime per outer list, shared across consuming updates that
+// preserve all old elements. Other transfers and block exits end the proof.
+// Keep the original capture span even across a long series of appends.
+ListOwners list_owners(const Block& block) {
+    ListOwners result;
+    struct Holder {std::size_t lifetime; const Span* span;};
+    std::vector<bool> live;
+    std::unordered_map<Reg,std::size_t> lifetimes;
+    std::unordered_map<Reg,std::vector<Holder>> holders;
+    auto drop=[&](Reg value) {
+        if (auto node=lifetimes.extract(value);node) live[node.mapped()]=false;
+    };
+    auto release=block.releases.begin();
+    for (std::size_t pc=0;pc<block.instructions.size();++pc) {
+        const auto& inst=block.instructions[pc];
+        while (release!=block.releases.end() && release->first==pc) {
+            drop(release->second);
+            ++release;
+        }
+        if (!inst.transferred.empty() && collection_update(inst) && inst.op!=Op::ListAppend) {
+            if (auto it=holders.find(inst.operands.front());it!=holders.end()) {
+                auto& stack=it->second;
+                while (!stack.empty() && !live[stack.back().lifetime]) stack.pop_back();
+                if (!stack.empty())
+                    result.emplace(pc,RelatedSpan{"another list retains this value here",*stack.back().span});
+            }
+        }
+        const bool append=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow || inst.op==Op::ListInsert;
+        const bool nested=inst.result.type.is_list() && inst.result.type.elements.front().is_list();
+        for (auto i:inst.transferred) {
+            auto value=inst.operands[i];
+            if (i==0 && nested && (append || inst.op==Op::Add)) {
+                if (auto node=lifetimes.extract(value);node) {
+                    node.key()=inst.result.id;
+                    lifetimes.insert(std::move(node));
+                }
+            } else drop(value);
+        }
+        if (!nested) continue;
+        auto retain=[&](Reg value) {
+            auto [it,fresh]=lifetimes.try_emplace(inst.result.id,live.size());
+            if (fresh) live.push_back(true);
+            holders[value].push_back({it->second,&inst.span});
+        };
+        // Mixed literals can contain expanded runs rather than direct elements.
+        if (inst.op==Op::List && !inst.index) {
+            for (auto value:inst.operands) retain(value);
+        } else if (append || inst.op==Op::ReplaceIndex) {
+            retain(inst.operands.back());
+        }
+    }
+    return result;
+}
+
 std::vector<RelatedSpan> previous_value_uses(const VerifiedModule& module,const Function& fn,
                                              BlockId block,std::size_t pc) {
     const auto& site=fn.blocks[block].instructions[pc];

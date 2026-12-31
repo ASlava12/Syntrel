@@ -40,6 +40,8 @@ int critical(const syntrel_process_metadata& info,int32_t status,uint32_t site) 
     else if (detail && text.location!=lang::NativeLocation::None) location(*detail);
     if (status==SYNTREL_LIST_WORK && detail) {
         auto notes=view(detail->diagnostic);
+        if (notes.starts_with(lang::list_owner_tag) && lang::detail::ProcessFailure::detached_shared())
+            std::cerr<<notes.substr(lang::list_owner_tag.size());
         if (notes.starts_with(lang::list_uses_tag)) std::cerr<<notes.substr(lang::list_uses_tag.size());
     }
     lang::detail::CallTrace::visit([&](uint32_t id,const char* label) {

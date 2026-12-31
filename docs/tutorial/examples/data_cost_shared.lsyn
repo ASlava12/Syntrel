@@ -1,0 +1,4 @@
+var items = [1, 2]
+val history = [items]
+items.append(3)
+assert history[0].length() == 2
