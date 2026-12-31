@@ -7738,21 +7738,21 @@ private:
             Signature missing; missing.missing=true; dependency(name,std::move(missing));
             return process_call(input,nesting,name=="process.pipeline",name=="process.shell");
         }
-        if (name=="files.remove_if" && !receiver && !bare && !signatures_.contains(name)) {
+        if ((name=="files.remove_if" || name=="files.create_bytes") && !receiver && !bare && !signatures_.contains(name)) {
             Signature missing; missing.missing=true; dependency(name,std::move(missing));
             if (input.args.size()!=2 || !input.specialization.empty())
-                fail("E_ARGUMENT",name+" expects path and expected bytes",s);
+                fail("E_ARGUMENT",name+" expects a path and a Bytes value",s);
             const Type types[]={Type::text(),Type::bytes()};
-            const char* labels[]={"path","expected"};
+            const char* labels[]={"path",name=="files.remove_if"?"expected":"data"};
             std::vector<Expression> args;
             for (std::size_t i=0;i<2;++i) {
                 if (input.args[i].argument_mode!=ParameterMode::Value ||
                     (i<input.labels.size() && !input.labels[i].empty() && input.labels[i]!=labels[i]))
-                    fail("E_ARGUMENT",name+" expects path and expected bytes",s);
+                    fail("E_ARGUMENT",name+" expects a path and a Bytes value",s);
                 args.push_back(expr(input.args[i],nesting+1,&types[i]));
                 expect(args.back().type,types[i],args.back().span);
             }
-            return {ExprKind::FilesRemoveIf,Type::result(Type::boolean(),Type::file_error()),std::move(args),{},{},{},s};
+            return {name=="files.remove_if"?ExprKind::FilesRemoveIf:ExprKind::FilesCreateBytes,Type::result(Type::boolean(),Type::file_error()),std::move(args),{},{},{},s};
         }
         if ((name=="files.append_bytes" || name=="files.replace_bytes" || name=="files.read_at") && !receiver && !bare && !signatures_.contains(name)) {
             Signature missing; missing.missing=true; dependency(name,std::move(missing));

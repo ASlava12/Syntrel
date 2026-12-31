@@ -1,0 +1,5 @@
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, FileError]:
+    if files.create_bytes(path = args[0], data = args[1].encode_utf8())?:
+        return Ok(ExitStatus(0))
+    return Ok(ExitStatus(3))

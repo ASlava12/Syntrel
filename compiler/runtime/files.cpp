@@ -659,14 +659,14 @@ syntrel_file_status append(std::string_view path,std::string_view bytes,uint64_t
     return commit_blocks(path,single(bytes),remaining,expected,prefix,replace);
 }
 #ifdef _WIN32
-syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,bool sync_data) {
+syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,bool sync_data,bool exclusive) {
     try {
         auto destination=win::local_path(path);
         if (destination.empty()) return SYNTREL_FILE_INVALID_PATH;
         auto size=measure(blocks,remaining);
         if (!size) return SYNTREL_FILE_BUDGET;
         if (remaining!=UINT64_MAX) remaining-=*size;
-        return win::publish(destination,blocks,sync_data);
+        return win::publish(destination,blocks,sync_data,nullptr,exclusive);
     } catch (const std::bad_alloc&) {return SYNTREL_FILE_MEMORY;}
       catch (const std::length_error&) {return SYNTREL_FILE_MEMORY;}
 }
@@ -723,7 +723,7 @@ static syntrel_file_status send_all(int fd,Blocks blocks,detail::WriteCall send_
     return SYNTREL_FILE_OK;
 }
 
-static syntrel_file_status publish(std::string_view,Blocks,uint64_t&,detail::WriteCall,detail::SyncCall,int);
+static syntrel_file_status publish(std::string_view,Blocks,uint64_t&,detail::WriteCall,detail::SyncCall,int,bool=false);
 
 syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,uint64_t expected,
                                   std::string_view prefix,bool replace,bool remove) {
@@ -799,8 +799,8 @@ syntrel_file_status detail::write_using(std::string_view path,std::string_view b
     return publish(path,single(bytes),remaining,send_bytes,sync_data,locked);
 }
 
-syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,bool sync_data) {
-    return publish(path,blocks,remaining,::write,sync_data?::fsync:nullptr,-1);
+syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,bool sync_data,bool exclusive) {
+    return publish(path,blocks,remaining,::write,sync_data?::fsync:nullptr,-1,exclusive);
 }
 
 #if defined(__APPLE__)
@@ -899,7 +899,7 @@ static syntrel_file_status patch_clone(int dest,Blocks blocks,uint64_t size) {
 }
 
 static syntrel_file_status publish(std::string_view path,Blocks blocks,uint64_t& remaining,detail::WriteCall send_bytes,
-                                   detail::SyncCall sync_data,int locked) {
+                                   detail::SyncCall sync_data,int locked,bool exclusive) {
     if (!valid_path(path)) return SYNTREL_FILE_INVALID_PATH;
     auto slash=path.rfind('/');
     auto leaf=slash==path.npos?path:path.substr(slash+1);
@@ -996,9 +996,15 @@ static syntrel_file_status publish(std::string_view path,Blocks blocks,uint64_t&
                 target.remember(current);
                 if (!target.at(parent.value,destination.c_str())) return SYNTREL_FILE_SIZE_CHANGED;
             }
-            if (::renameat(stage.value,"data",parent.value,destination.c_str())<0)
-                return write_error(errno);
-            staging.data=false;
+            if (exclusive) {
+                // Only publish complete data. linkat never replaces a competing name.
+                if (::linkat(stage.value,"data",parent.value,destination.c_str(),0)<0)
+                    return errno==EEXIST?SYNTREL_FILE_SIZE_CHANGED:write_error(errno);
+            } else {
+                if (::renameat(stage.value,"data",parent.value,destination.c_str())<0)
+                    return write_error(errno);
+                staging.data=false;
+            }
             const bool cleaned=staging.clear();
             if (locked>=0 && retry([&]{return ::fsync(parent.value);})<0)
                 return SYNTREL_FILE_PUBLISHED_CLEANUP_ERROR;
@@ -1019,7 +1025,7 @@ ReadResult next_text(Streams&,uint64_t,uint64_t&) {return {SYNTREL_FILE_UNAVAILA
 ReadResult read_at(std::string_view,uint64_t,uint64_t,uint64_t,uint64_t,uint64_t&,ReadGate) {return {SYNTREL_FILE_UNAVAILABLE};}
 ReadResult read(std::string_view,uint64_t,uint64_t,uint64_t&,bool,ReadGate) {return {SYNTREL_FILE_UNAVAILABLE};}
 syntrel_file_status commit_blocks(std::string_view,Blocks,uint64_t&,uint64_t,std::string_view,bool,bool) {return SYNTREL_FILE_UNAVAILABLE;}
-syntrel_file_status write_blocks(std::string_view,Blocks,uint64_t&,bool) {return SYNTREL_FILE_UNAVAILABLE;}
+syntrel_file_status write_blocks(std::string_view,Blocks,uint64_t&,bool,bool) {return SYNTREL_FILE_UNAVAILABLE;}
 syntrel_file_status append(std::string_view,std::string_view,uint64_t&,uint64_t,std::string_view,bool) {return SYNTREL_FILE_UNAVAILABLE;}
 syntrel_file_status write(std::string_view,std::string_view,uint64_t&,bool) {return SYNTREL_FILE_UNAVAILABLE;}
 #endif
@@ -1126,6 +1132,14 @@ extern "C" uint32_t syntrel_files_write_blocks(const uint8_t* path,uint64_t path
                                                uint64_t* remaining,uint32_t sync_data) {
     if ((count && !slots) || count>SIZE_MAX/sizeof(syntrel_blob*)) return SYNTREL_FILE_IO_FAILURE;
     return lang::files::write_blocks(view(path,path_size),{slots,static_cast<std::size_t>(count),block_at},*remaining,sync_data!=0);
+}
+syntrel_file_status lang::files::create_bytes(std::string_view path,std::string_view bytes,uint64_t& remaining) {
+    Blocks blocks{&bytes,1,[](const void* src,std::size_t){return *static_cast<const std::string_view*>(src);}};
+    return write_blocks(path,blocks,remaining,true,true);
+}
+extern "C" uint32_t syntrel_files_create_bytes(const uint8_t* path,uint64_t path_size,const uint8_t* data,uint64_t size,
+                                               uint64_t* remaining) {
+    return lang::files::create_bytes(view(path,path_size),view(data,size),*remaining);
 }
 syntrel_file_status lang::files::remove_if(std::string_view path,std::string_view expected,uint64_t& remaining) {
     return commit_blocks(path,{},remaining,expected.size(),expected,true,true);

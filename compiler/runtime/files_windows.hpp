@@ -192,11 +192,12 @@ inline bool same_file(const BY_HANDLE_FILE_INFORMATION& a,const BY_HANDLE_FILE_I
 }
 
 inline syntrel_file_status publish(const std::wstring& name,Blocks blocks,bool sync_data,
-                                   Handle* original=nullptr) {
+                                   Handle* original=nullptr,bool exclusive=false) {
     const auto parent=name.substr(0,name.rfind(L'\\')+1);
     if (parent.size()==name.size()) return SYNTREL_FILE_INVALID_PATH;
     DWORD attrs=GetFileAttributesW(name.c_str());
     if (attrs!=INVALID_FILE_ATTRIBUTES) {
+        if (exclusive) return SYNTREL_FILE_SIZE_CHANGED;
         if (attrs&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) return SYNTREL_FILE_NOT_REGULAR;
         if (attrs&FILE_ATTRIBUTE_READONLY) return SYNTREL_FILE_PERMISSION_DENIED;
     } else if (GetLastError()!=ERROR_FILE_NOT_FOUND) return error();
@@ -248,7 +249,14 @@ inline syntrel_file_status publish(const std::wstring& name,Blocks blocks,bool s
     auto held=process_host::DeadlineCleanup::guard();
     if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
     auto bytes=static_cast<DWORD>(storage.size());
-    if (!SetFileInformationByHandle(stage.file.value,extended,rename,bytes)) {
+    if (exclusive) {
+        std::memset(rename,0,sizeof(DWORD));
+        if (!SetFileInformationByHandle(stage.file.value,FileRenameInfo,rename,bytes)) {
+            const auto code=GetLastError();
+            if (code==ERROR_ALREADY_EXISTS || code==ERROR_FILE_EXISTS) return SYNTREL_FILE_SIZE_CHANGED;
+            return error(code);
+        }
+    } else if (!SetFileInformationByHandle(stage.file.value,extended,rename,bytes)) {
         auto code=GetLastError();
         if (code!=ERROR_INVALID_PARAMETER && code!=ERROR_NOT_SUPPORTED &&
             code!=ERROR_INVALID_FUNCTION && code!=ERROR_CALL_NOT_IMPLEMENTED) return error(code);

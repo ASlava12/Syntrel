@@ -234,7 +234,7 @@ public:
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform network I/O",expression.span);
             if (expression.kind==ExprKind::FilesReadText || expression.kind==ExprKind::FilesReadBytes || expression.kind==ExprKind::FilesReadAt ||
                 expression.kind==ExprKind::FilesWriteText || expression.kind==ExprKind::FilesWriteBytes ||
-                expression.kind==ExprKind::FilesAppendBytes || expression.kind==ExprKind::FilesReplaceBytes || expression.kind==ExprKind::FilesRemoveIf)
+                expression.kind==ExprKind::FilesAppendBytes || expression.kind==ExprKind::FilesReplaceBytes || expression.kind==ExprKind::FilesRemoveIf || expression.kind==ExprKind::FilesCreateBytes)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot perform file I/O",expression.span);
             if (expression.kind==ExprKind::Child || expression.kind==ExprKind::ProcessCapture || expression.kind==ExprKind::ProcessPipeline)
                 throw Diagnostic("E_EFFECT","requires/ensures cannot start an external process",expression.span);
@@ -486,6 +486,7 @@ private:
         case ExprKind::FilesWriteText: return Op::FilesWriteText;
         case ExprKind::FilesWriteBytes: return Op::FilesWriteBytes;
         case ExprKind::FilesRemoveIf: return Op::FilesRemoveIf;
+        case ExprKind::FilesCreateBytes: return Op::FilesCreateBytes;
         case ExprKind::FilesReplaceBytes: return Op::FilesReplaceBytes;
         case ExprKind::FilesAppendBytes: return Op::FilesAppendBytes;
         case ExprKind::Array: return Op::Array;

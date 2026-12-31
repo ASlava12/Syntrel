@@ -329,7 +329,7 @@ enum class Op {
     Constant, Add, Sub, Mul, Equal, Less, Not, Call,
     Neg, FloorDiv, Mod, BitNot, BitAnd, BitOr, BitXor, Shl, Shr,
     NotEqual, LessEqual, Greater, GreaterEqual, ConvertExact, Tuple, Project, Product, ReplaceField,
-    MakeVariant, IsVariant, VariantProject, Require, Ensure, Assert, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, CheckIndex, ReplaceIndex, List, ListLength, ListAppend, TextNext, RangeAdvance, SharedCreate, SharedGet, FunctionRef, CallIndirect, FunctionWiden, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesReadAt, FilesWriteText, FilesWriteBytes, FilesAppendBytes, FilesReplaceBytes, FilesRemoveIf, ProcessCapture, ProcessPipeline, ReadGroup, TaskGroup, ViewIndex, ListAppendCow, ListInsert, ListRemove, CountByte, StreamBegin, StreamNext, StreamEnd, StdinBegin,
+    MakeVariant, IsVariant, VariantProject, Require, Ensure, Assert, WrapDistinct, UnwrapDistinct, TryConvert, TryConstruct, ByteLength, ScalarLength, EncodeUtf8, DecodeUtf8, Index, GetIndex, Slice, TrySlice, CodePoint, CharText, Array, ArrayLength, ArrayFill, CheckIndex, ReplaceIndex, List, ListLength, ListAppend, TextNext, RangeAdvance, SharedCreate, SharedGet, FunctionRef, CallIndirect, FunctionWiden, ClosureCreate, ConsoleWrite, ConsoleWriteLine, TextJoin, IntegerText, FloatDiv, FloatText, ParseFloat, FilesReadText, FilesReadBytes, FilesReadAt, FilesWriteText, FilesWriteBytes, FilesAppendBytes, FilesReplaceBytes, FilesRemoveIf, FilesCreateBytes, ProcessCapture, ProcessPipeline, ReadGroup, TaskGroup, ViewIndex, ListAppendCow, ListInsert, ListRemove, CountByte, StreamBegin, StreamNext, StreamEnd, StdinBegin,
     ConsoleWriteBytes, StderrWrite, StderrWriteLine, StderrWriteBytes, StreamLineNext, FindAnyByte, StreamBind, ReaderNext, StreamEndParent, FloatPower, FindBytes, JoinList, ListToArray, BytesToArray, ArrayToBytes, ReadLE, ReadBE, WriteLE, WriteBE, TextBounds, SkipAnyByte, JsonQuote, JsonReadString, VariantText, RFindBytes, Tcp, AsciiLower, EqIgnoreAsciiCase, ParseInt, SplitOnce, RSplitOnce, StartsWith, EndsWith, ContainsText, StripPrefix, StripSuffix, TrimText, TextByteSlice, PreviousField, TcpClient, VirtUartStatus, VirtUartWrite, VirtTime, VirtCompare, VirtUserWrite, VirtProcessId, VirtSignal, VirtClearIpi,
     AtomicLoad, AtomicStore, AtomicAdd, AtomicSwap, AtomicCas, VirtUartRead, VirtUserRead, VirtUserBatch, Child
 };
@@ -461,7 +461,7 @@ inline bool forwards_local_list(Op op,const Type& result) {
 constexpr bool opens_stream(Op op) {return op==Op::StreamBegin || op==Op::StdinBegin;}
 constexpr bool is_stream(Op op) {return opens_stream(op) || op==Op::StreamNext || op==Op::StreamLineNext || op==Op::StreamEnd || op==Op::StreamEndParent || op==Op::StreamBind || op==Op::ReaderNext;}
 constexpr bool is_file_read(Op op) {return op==Op::FilesReadText || op==Op::FilesReadBytes || op==Op::FilesReadAt;}
-constexpr bool is_file_write(Op op) {return op==Op::FilesWriteText || op==Op::FilesWriteBytes || op==Op::FilesAppendBytes || op==Op::FilesReplaceBytes || op==Op::FilesRemoveIf;}
+constexpr bool is_file_write(Op op) {return op==Op::FilesWriteText || op==Op::FilesWriteBytes || op==Op::FilesAppendBytes || op==Op::FilesReplaceBytes || op==Op::FilesRemoveIf || op==Op::FilesCreateBytes;}
 
 // Source order is also observation order. One bit per scoped join.
 struct TaskJoins {

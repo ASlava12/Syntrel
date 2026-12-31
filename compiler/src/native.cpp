@@ -2885,9 +2885,9 @@ class Generator {
         if (is_file_write(inst.op)) {
             auto* bytes=blocks?list_address(args[1],b_.getInt64(0)):data(args[1]);
             auto* length=blocks?list_length(args[1]):size(args[1]);
-            const bool conditional=inst.op==Op::FilesRemoveIf || inst.op==Op::FilesAppendBytes || inst.op==Op::FilesReplaceBytes;
-            auto* code=inst.op==Op::FilesRemoveIf?
-                runtime("syntrel_files_remove_if",i32(),{ptr(),i64(),ptr(),i64(),ptr()},
+            const bool conditional=inst.op==Op::FilesCreateBytes || inst.op==Op::FilesRemoveIf || inst.op==Op::FilesAppendBytes || inst.op==Op::FilesReplaceBytes;
+            auto* code=(inst.op==Op::FilesRemoveIf || inst.op==Op::FilesCreateBytes)?
+                runtime(inst.op==Op::FilesRemoveIf?"syntrel_files_remove_if":"syntrel_files_create_bytes",i32(),{ptr(),i64(),ptr(),i64(),ptr()},
                     {path,path_size,bytes,length,files_remaining_}):
                 blocks && !conditional?
                 runtime("syntrel_files_write_blocks",i32(),{ptr(),i64(),ptr(),i64(),ptr(),i32()},
@@ -3413,7 +3413,7 @@ class Generator {
             return value;
         case Op::ProcessCapture:
             return process_capture(inst,args,types.at(inst.operands[1])==Type::text(),error_site,location,return_type);
-        case Op::FilesReadText: case Op::FilesReadBytes: case Op::FilesReadAt: case Op::FilesWriteText: case Op::FilesWriteBytes: case Op::FilesRemoveIf: case Op::FilesReplaceBytes: case Op::FilesAppendBytes:
+        case Op::FilesReadText: case Op::FilesReadBytes: case Op::FilesReadAt: case Op::FilesWriteText: case Op::FilesWriteBytes: case Op::FilesCreateBytes: case Op::FilesRemoveIf: case Op::FilesReplaceBytes: case Op::FilesAppendBytes:
             return file_operation(inst,args,is_file_write(inst.op) && types.at(inst.operands[1]).is_list(),error_site,location,return_type);
         case Op::ConsoleWrite: case Op::ConsoleWriteLine: case Op::ConsoleWriteBytes:
         case Op::StderrWrite: case Op::StderrWriteLine: case Op::StderrWriteBytes: {

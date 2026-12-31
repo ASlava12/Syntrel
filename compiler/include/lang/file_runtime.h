@@ -64,6 +64,8 @@ uint32_t syntrel_files_commit_blocks(const uint8_t* path,uint64_t path_size,cons
                                      uint64_t* remaining,uint64_t expected,const uint8_t* prefix,uint64_t prefix_size,uint32_t replace);
 uint32_t syntrel_files_write_blocks(const uint8_t* path,uint64_t path_size,const uint8_t* slots,uint64_t count,
                                     uint64_t* remaining,uint32_t sync_data);
+uint32_t syntrel_files_create_bytes(const uint8_t* path,uint64_t path_size,const uint8_t* data,uint64_t size,
+                                    uint64_t* remaining);
 uint32_t syntrel_files_remove_if(const uint8_t* path,uint64_t path_size,const uint8_t* expected,uint64_t size,
                                  uint64_t* remaining);
 uint32_t syntrel_files_commit(const uint8_t* path,uint64_t path_size,const uint8_t* data,uint64_t size,
