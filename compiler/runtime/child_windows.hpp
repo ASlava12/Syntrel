@@ -22,9 +22,9 @@ struct Handle {
 };
 struct Pipe {
     Handle read,write;
-    bool open() {
+    bool open(DWORD capacity=0) {
         SECURITY_ATTRIBUTES sa{sizeof(sa),nullptr,TRUE};
-        return CreatePipe(&read.value,&write.value,&sa,0)!=0;
+        return CreatePipe(&read.value,&write.value,&sa,capacity)!=0;
     }
 };
 struct Attributes {
@@ -162,7 +162,7 @@ static Capture capture(std::span<const Command> commands,std::optional<uint32_t>
     }
     Pipe in,out,err;
     std::vector<Pipe> links(commands.size()-1);
-    if (!in.open() || !out.open() || !err.open()) return {SYNTREL_CHILD_IO_FAILURE};
+    if (!in.open() || !out.open(65536) || !err.open(65536)) return {SYNTREL_CHILD_IO_FAILURE};
     for (auto& link:links) if (!link.open()) return {SYNTREL_CHILD_IO_FAILURE};
     // Close the job before joining a potentially blocked writer on every
     // return path. No child outside this job inherits a pipeline handle.
@@ -225,6 +225,7 @@ static Capture capture(std::span<const Command> commands,std::optional<uint32_t>
     Capture result{SYNTREL_CHILD_OK};
     result.statuses.resize(stages.size());
     auto active=stages.size();
+    unsigned yields=0;
     while (active || out.read.value || err.read.value) {
         if (expired()) return {SYNTREL_CHILD_TIMED_OUT};
         if (write_error) return {SYNTREL_CHILD_IO_FAILURE};
@@ -247,7 +248,16 @@ static Capture capture(std::span<const Command> commands,std::optional<uint32_t>
             stage.finished=true;
             --active;
         }
-        if (!progress && (active || out.read.value || err.read.value)) Sleep(1);
+        // A producer blocked on a full pipe needs a chance to refill it.
+        // Avoid paying a Windows timer tick at every buffer boundary while
+        // still sleeping promptly for genuinely idle commands.
+        if (progress) yields=8;
+        else if (active || out.read.value || err.read.value) {
+            if (yields) {
+                --yields;
+                SwitchToThread();
+            } else Sleep(1);
+        }
     }
     return result;
 }

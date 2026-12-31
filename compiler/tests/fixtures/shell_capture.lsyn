@@ -19,4 +19,8 @@ function main(args: List[Text]) -> Result[ExitStatus, ProcessError]:
             assert index == 0
         case _:
             assert false
+    if args.length() > 2:
+        val bulk = process.shell(args[2], here, timeout_ms = 10000, tail_bytes = 12)?
+        assert bulk.status == ProcessStatus.Exited(0)
+        assert bulk.stdout == b"last-12-byte"
     return Ok(ExitStatus(0))
