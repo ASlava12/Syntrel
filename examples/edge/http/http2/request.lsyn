@@ -50,7 +50,8 @@ function authority(borrow raw: Bytes) -> Option[(Text, UInt[16], Bool)]:
     var host = ""
     if raw.starts_with(b"["):
         val close = raw.find(b"]", 1)?
-        val address = ip.parse_ipv6(raw[1:close])?
+        val inner = borrow raw[1:close]
+        val address = ip.parse_ipv6_range(inner)?
         host = "[" + ip.format_ipv6(address) + "]"
         end = close + 1
     else:

@@ -23,6 +23,9 @@ for sample in ["::", "::1", "ffff::", "2001:0:0:1:0:0:1:1", "1:2:3:0:5:6:7:8",
                "0:0:0:0:0:ffff:c000:201", "::ffff:192.0.2.1", "::192.0.2.1",
                "ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255", "0.0.0.0", "255.255.255.255"]:
     add(sample)
+for missing in range(1, 9):
+    for left in range(9 - missing):
+        add(":".join(["abcd"] * left) + "::" + ":".join(["f"] * (8 - missing - left)))
 for i in range(64):
     words = [rng.randrange(65536) if rng.getrandbits(1) else 0 for _ in range(8)]
     addr = ipaddress.IPv6Address(":".join(f"{word:x}" for word in words))
@@ -33,7 +36,8 @@ for invalid in ["", ":", ":::", "::0:", "1::2::3", "0:0:0:0:0:0:0:0::", "1:2:3:4
                 "1:2:3:4:5:6:7:8:9", "1:2:3:4:5:6:7:1.2.3.4", "12345::", "abcg::",
                 "1.2.3.4::", "::1.2.3.4:5", "[::1]", "fe80::1%1", "::ffff:256.0.0.1",
                 "::ffff:1.02.3.4", "::ffff:1.2.3.", "1.2.3.4.5", "+1.2.3.4", "00.1.2.3",
-                "1.2.3", "1..2.3", "1.2.3.256", " ::1", "::1/64"]:
+                "1::2:3:4:5:6:192.0.2.1", "1:2:3:4:5:6:7:", ":1:2:3:4:5:6:7",
+                "::ffff:0.0.0.0:", "1:::2", "1:2:3:4:5:6::7:8", "1.2.3.4.", "1.2.3", "1..2.3", "1.2.3.256", " ::1", "::1/64"]:
     cases[invalid] = "-"
 
 with tempfile.TemporaryDirectory() as work:
@@ -42,9 +46,15 @@ with tempfile.TemporaryDirectory() as work:
     src.write_text('''from std import ip
 
 function inspect(raw: Bytes) -> Text:
-    if case Some(v4) = ip.parse_ipv4(raw):
+    val frame = b"1:" + raw + b":2"
+    val inner = borrow frame[2:frame.byte_length() - 2]
+    val four = ip.parse_ipv4_range(inner)
+    val six = ip.parse_ipv6_range(inner)
+    assert four == ip.parse_ipv4(raw)
+    assert six == ip.parse_ipv6(raw)
+    if case Some(v4) = four:
         return f"{v4} {ip.format_ipv4(v4)}"
-    if case Some(v6) = ip.parse_ipv6(raw):
+    if case Some(v6) = six:
         return f"{v6} {ip.format_ipv6(v6)}"
     return "-"
 
@@ -61,3 +71,14 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         for (raw, expected), actual in zip(cases.items(), result):
             assert actual == expected, (command, raw, expected, actual)
     print(len(cases), "IP cases passed in all three modes")
+
+    # Cover the full call graph, including both sides of :: and a dotted tail.
+    src.write_text("""from std import ip
+function probe(borrow view: Bytes[:]) -> Bool:
+    return ip.parse_ipv4_range(view).is_some() or ip.parse_ipv6_range(view).is_some()
+
+val inner = borrow b"[::ffff:192.0.2.1]"[1:17]
+assert probe(inner)
+""")
+    for guard in ("--no-blob-copy", "--no-list-buffer"):
+        subprocess.run([cli, "check", guard, "probe", src], check=True)

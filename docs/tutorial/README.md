@@ -6736,6 +6736,20 @@ if case Some(address) = ip.parse_ipv6(b"2001:0DB8:0:0:0:0:0:1"):
 
 Программа напечатает `2001:db8::1`. Для IPv4 используйте `ip.parse_ipv4(b"192.0.2.1")` и `ip.format_ipv4(address)`. В [проверке пакета IPv6](../../examples/protocol/standards/paths_check.lsyn) число сравнивается непосредственно с полем заголовка.
 
+Если адрес уже находится внутри буфера, [разберите его на месте](../implementation.md#разбор-ip-адресов-без-копирования-групп-adr-1290).
+Найдите закрывающую скобку и передайте только байты между скобками.
+
+```lsyn
+from std import ip
+
+val endpoint = b"[::ffff:192.0.2.1]:443"
+if case Some(close) = endpoint.find(b"]", 1):
+    val host = borrow endpoint[1:close]
+    assert ip.parse_ipv6_range(host) == ip.parse_ipv6(b"::ffff:c000:201")
+    val tail = borrow host[7:]
+    assert ip.parse_ipv4_range(tail) == Some(3221225985 as UInt[32])
+```
+
 ### Как получить SHA-256 от байтов
 
 `std.digest.sha256` возвращает 32 байта. Если нужна строка из 64 шестнадцатеричных цифр, вызовите `sha256_hex`.

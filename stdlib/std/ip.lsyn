@@ -1,28 +1,36 @@
 module std.ip
-from std import bytes
+from std import fields
 
 ## Parse four decimal octets in network order. Leading zeroes are not accepted.
 public function parse_ipv4(borrow raw: Bytes) -> Option[UInt[32]]:
-    if raw.byte_length() < 7 or raw.byte_length() > 15:
+    val address = borrow raw[:]
+    return parse_ipv4_range(address)
+
+public function parse_ipv4_range(borrow raw: Bytes[:]) -> Option[UInt[32]]:
+    val end = raw.byte_length()
+    if end < 7 or end > 15:
         return None
-    var packed = b""
-    for part in bytes.split(raw, b"."):
+    var packed: UInt[32] = 0
+    var start: UInt[64] = 0
+    for i in range(0, 4):
+        val stop = if i == 3:
+            end
+        else:
+            raw.find(b".", start)?
+        val part = borrow raw[start:stop]
         val n = part.byte_length()
         if n == 0 or n > 3 or (n > 1 and part[0] == 48):
             return None
-        if part.skip_any(b"0123456789", 0) != n:
-            return None
-        val octet = part.parse_int::[UInt[8]]().ok()?
-        packed = packed + octet.to_be_bytes()
-    if packed.byte_length() != 4:
-        return None
-    return packed.read_be::[UInt[32]]()
+        val octet = fields.decimal_digits(part)?.try_as::[UInt[8]]().ok()?
+        packed = (packed << 8) | (octet as UInt[32])
+        start = stop + 1
+    return Some(packed)
 
 public function format_ipv4(address: UInt[32]) -> Text:
     val data = address.to_be_bytes()
     return f"{data[0]}.{data[1]}.{data[2]}.{data[3]}"
 
-function word(borrow part: Bytes) -> Option[UInt[16]]:
+function word(borrow part: Bytes[:]) -> Option[UInt[16]]:
     if part.is_empty() or part.byte_length() > 4:
         return None
     var n: UInt[16] = 0
@@ -40,39 +48,55 @@ function word(borrow part: Bytes) -> Option[UInt[16]]:
         n = n * 16 + digit
     return Some(n)
 
-function side(borrow raw: Bytes, allow_tail: Bool) -> Option[Bytes]:
-    var packed = b""
-    if raw.is_empty():
-        return Some(packed)
-    var tail = false
-    for part in bytes.split(raw, b":"):
-        if tail or packed.byte_length() >= 16:
+# Count 16-bit words separately, since leading zero words affect compression.
+function side(borrow raw: Bytes[:], allow_tail: Bool) -> Option[(UInt[128], UInt[8])]:
+    var packed: UInt[128] = 0
+    var count: UInt[8] = 0
+    val end = raw.byte_length()
+    if end == 0:
+        return Some((packed, count))
+    var start: UInt[64] = 0
+    while start <= end:
+        if count == 8:
             return None
-        if allow_tail and part.find(b".", 0).is_some():
-            packed = packed + parse_ipv4(part)?.to_be_bytes()
-            tail = true
-        else:
-            packed = packed + word(part)?.to_be_bytes()
-    return Some(packed)
+        val stop = raw.find(b":", start).value_or(end)
+        val part = borrow raw[start:stop]
+        if allow_tail and stop == end and part.find(b".").is_some():
+            if count > 6:
+                return None
+            val v4 = parse_ipv4_range(part)?
+            return Some(((packed << 32) | (v4 as UInt[128]), count + 2))
+        val group = word(part)?
+        packed = (packed << 16) | (group as UInt[128])
+        count += 1
+        start = stop + 1
+    return Some((packed, count))
 
 ## A bare IPv6 address, without URI brackets, port, zone or prefix length.
 public function parse_ipv6(borrow raw: Bytes) -> Option[UInt[128]]:
+    val address = borrow raw[:]
+    return parse_ipv6_range(address)
+
+public function parse_ipv6_range(borrow raw: Bytes[:]) -> Option[UInt[128]]:
     if raw.byte_length() < 2 or raw.byte_length() > 45:
         return None
-    match raw.find(b"::", 0):
+    match raw.find(b"::"):
         case None:
-            val packed = side(raw, true)?
-            if packed.byte_length() != 16:
+            val (packed, count) = side(raw, true)?
+            if count != 8:
                 return None
-            return packed.read_be::[UInt[128]]()
+            return Some(packed)
         case Some(at):
-            val left = side(raw[:at], false)?
-            val right = side(raw[at + 2:], true)?
-            val used = left.byte_length() + right.byte_length()
-            if used >= 16:
+            val prefix = borrow raw[:at]
+            val suffix = borrow raw[at + 2:]
+            val (left, high) = side(prefix, false)?
+            val (right, low) = side(suffix, true)?
+            if high + low >= 8:
                 return None
-            val zero = array.fill(0 as UInt[8], 16).to_bytes()
-            return (left + zero[:16 - used] + right).read_be::[UInt[128]]()
+            # A leading :: leaves no prefix to shift by a full 128 bits.
+            if high == 0:
+                return Some(right)
+            return Some((left << ((8 - high) * 16)) | right)
 
 const HEX = b"0123456789abcdef"
 

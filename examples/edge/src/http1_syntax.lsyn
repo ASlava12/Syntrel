@@ -26,9 +26,7 @@ function site(borrow endpoint: Bytes[:], borrow target_host: Option[Text]) -> Op
             return None
     if literal:
         val inner = borrow endpoint[1:host_end - 1]
-        if inner.byte_length() > 45:
-            return None
-        val address = ip.parse_ipv6(inner.to_bytes())?
+        val address = ip.parse_ipv6_range(inner)?
         if target_host.is_some():
             return target_host
         return Some("[" + ip.format_ipv6(address) + "]")

@@ -154,9 +154,11 @@ public struct Reference:
     query: Option[Bytes]
     fragment: Option[Bytes]
 
-function literal(borrow raw: Bytes) -> Bool:
-    if not raw.starts_with(b"v") and not raw.starts_with(b"V"):
-        return ip.parse_ipv6(raw).is_some()
+function literal(borrow raw: Bytes[:]) -> Bool:
+    if raw.is_empty():
+        return false
+    if raw[0] != 118 and raw[0] != 86:
+        return ip.parse_ipv6_range(raw).is_some()
     val dot = raw.skip_any(b"0123456789abcdefABCDEF", 1)
     if dot == 1 or dot + 1 >= raw.byte_length() or raw[dot] != 46:
         return false
@@ -175,7 +177,8 @@ public function parse_authority(borrow raw: Bytes) -> Option[Authority]:
     var end = start
     if start < raw.byte_length() and raw[start] == 91:
         val close = raw.find(b"]", start + 1)?
-        if not literal(raw[start + 1:close]):
+        val inner = borrow raw[start + 1:close]
+        if not literal(inner):
             return None
         end = close + 1
     else:
