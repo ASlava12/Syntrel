@@ -4114,6 +4114,32 @@ assert packet.byte_length() == 13
 с `b"END"` и покажет 7 байтов на втором проходе. Проверить место
 остановки можно командой `syntrel start --blob-bytes 4 predicate.lsyn`.
 
+### Как ограничить размер пакета через предикат
+
+Сохраните пример в `guard.lsyn`.
+
+```lsyn
+function short(n: UInt[64]) -> Bool:
+    return n <= 3
+
+function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires short(n)
+    return block.to_bytes(1 + n * 2)
+
+val block = array.fill(65 as UInt[8], 32)
+assert pack(block, 3).byte_length() == 7
+```
+
+Запустите `syntrel check --data-cost --blob-bytes 7 guard.lsyn`.
+Условие `short(n)` допускает от нуля до трёх полей. Заголовок занимает
+один байт, каждое поле добавляет два. Для функции отчёт покажет
+диапазон от 1 до 7 байт, а для вызова с аргументом 3 — ровно 7.
+
+При запуске `syntrel start --blob-bytes 6 guard.lsyn` программа
+остановится на `to_bytes`, поскольку пакету нужен ещё один байт.
+Теперь замените `pack(block, 3)` на `pack(block, 4)` и повторите
+команду. На этот раз сработает `requires` до создания пакета.
+
 ### Как извлечь часть пакета
 
 В заголовке пакета часто указана длина данных. Когда начало уже

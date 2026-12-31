@@ -1035,8 +1035,52 @@ struct BlobAnalysis {
     explicit BlobAnalysis(const VerifiedModule& m):module(m) {}
     BlobPlan run(const Function&,const ListWorkPlan&,std::optional<std::size_t>,BlobReservations*,bool,
                  BlobFacts={},const PrefixFacts& ={},std::optional<BlobSize>* =nullptr,CallTrace* =nullptr);
+    bool spend(std::size_t amount) {
+        if (amount>remaining) {remaining=0;return false;}
+        remaining-=amount;
+        return true;
+    }
+    const Function* callee(const Instruction&);
+    bool assume(const Instruction&,bool,const PrefixFacts&,PrefixFacts&);
     CallResult call(const Instruction&,const BlobFacts&,const PrefixFacts&,CallTrace* =nullptr);
 };
+
+// Both inline comparisons and predicates use identical endpoint rules.
+bool refine_comparison(Op op,Reg x,Reg y,bool truth,const auto& get,PrefixFacts& out) {
+    if (op==Op::Equal || op==Op::NotEqual) {
+        if (truth!=(op==Op::Equal)) {
+            if (get(x).single() && get(x)==get(y)) return false;
+            // A hole inside an interval cannot be represented, but a
+            // disequality can exclude one of its endpoints.
+            auto exclude=[&](Reg r,PrefixRange other) {
+                auto v=get(r);
+                if (!other.single() || v.single()) return;
+                if (other.lo==v.lo) ++v.lo;
+                else if (other.lo==v.hi) --v.hi;
+                out[r]=v;
+            };
+            exclude(x,get(y));
+            exclude(y,get(x));
+            return true;
+        }
+        PrefixRange both{std::max(get(x).lo,get(y).lo),std::min(get(x).hi,get(y).hi)};
+        if (both.lo<=both.hi) {
+            out[x]={both.lo,both.hi,get(x).path};
+            out[y]={both.lo,both.hi,get(y).path};
+        }
+        return both.lo<=both.hi;
+    }
+    if (!is_ordering(op)) return true;
+    if ((op==Op::Greater || op==Op::GreaterEqual)==truth) std::swap(x,y);
+    const unsigned delta=(op==Op::Less || op==Op::Greater)==truth;
+    auto a=get(x),b=get(y);
+    if (a.lo>b.hi || b.hi-a.lo<delta) return false;
+    a.hi=std::min(a.hi,b.hi-delta);
+    b.lo=std::max(b.lo,a.lo+delta);
+    out[x]=a;
+    out[y]=b;
+    return true;
+}
 
 std::uint64_t conversion_capacity(const Instruction& inst,const RegisterTypes& types) {
     const auto& type=*types.at(inst.operands.front());
@@ -1122,42 +1166,9 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
             }
             if (it==defs.end()) return true;
             const auto& test=*it->second;
+            if (test.op==Op::Call && analysis) return analysis->assume(test,truth,facts,out);
             if (test.operands.size()!=2 || !tracked(*types.at(test.operands[0]))) return true;
-            auto x=test.operands[0],y=test.operands[1];
-            auto op=test.op;
-            if (op==Op::Equal || op==Op::NotEqual) {
-                if (truth!=(op==Op::Equal)) {
-                    if (get(x).single() && get(x)==get(y)) return false;
-                    // A hole inside an interval cannot be represented, but a
-                    // disequality can exclude one of its endpoints.
-                    auto exclude=[&](Reg r,PrefixRange other) {
-                        auto v=get(r);
-                        if (!other.single() || v.single()) return;
-                        if (other.lo==v.lo) ++v.lo;
-                        else if (other.lo==v.hi) --v.hi;
-                        out[r]=v;
-                    };
-                    exclude(x,get(y));
-                    exclude(y,get(x));
-                    return true;
-                }
-                PrefixRange both{std::max(get(x).lo,get(y).lo),std::min(get(x).hi,get(y).hi)};
-                if (both.lo<=both.hi) {
-                    out[x]={both.lo,both.hi,get(x).path};
-                    out[y]={both.lo,both.hi,get(y).path};
-                }
-                return both.lo<=both.hi;
-            }
-            if (!is_ordering(op)) return true;
-            if ((op==Op::Greater || op==Op::GreaterEqual)==truth) std::swap(x,y);
-            const unsigned delta=(op==Op::Less || op==Op::Greater)==truth;
-            auto a=get(x),b=get(y);
-            if (a.lo>b.hi || b.hi-a.lo<delta) return false;
-            a.hi=std::min(a.hi,b.hi-delta);
-            b.lo=std::max(b.lo,a.lo+delta);
-            out[x]=a;
-            out[y]=b;
-            return true;
+            return refine_comparison(test.op,test.operands[0],test.operands[1],truth,get,out);
         };
         for (const auto& inst:block.instructions) {
             auto r=inst.result.id;
@@ -1177,7 +1188,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 for (auto arg:args) if (tracked(*types.at(arg))) calls->values[r][arg]=get(arg);
             }
             if (inst.op==Op::Require || inst.op==Op::Assert) refine(args[0],true,facts);
-            if (flags && inst.result.type==Type::boolean()) {
+            if (inst.result.type==Type::boolean() && (flags || (analysis && inst.op==Op::Constant))) {
                 if (inst.op==Op::Constant) {
                     auto bit=inst.literal->bits.getZExtValue();
                     facts[r]={bit,bit};
@@ -1481,20 +1492,145 @@ std::string blob_report(PayloadBounds first,PayloadBounds step,std::uint64_t tri
     return note;
 }
 
-CallResult BlobAnalysis::call(const Instruction& inst,const BlobFacts& facts,const PrefixFacts& values,CallTrace* trace) {
+const Function* BlobAnalysis::callee(const Instruction& inst) {
     if (!remaining || active.size()>8) return {};
     if (functions.empty())
         for (const auto& fn:module.get().functions) functions.emplace(fn.name,&fn);
     const auto* child=functions.at(inst.callee);
     if (std::find(active.begin(),active.end(),child)!=active.end()) return {};
-    auto spend=[&](std::size_t amount) {
-        if (amount>remaining) {remaining=0;return false;}
-        remaining-=amount;
-        return true;
-    };
     if (!spend(1+child->parameters.size())) return {};
     for (const auto& block:child->blocks)
         if (!spend(1+block.parameters.size()+block.instructions.size())) return {};
+    return child;
+}
+
+// Project the requested Bool result onto the original scalar parameters.
+// Keep paths separate until return: a missing constraint on just one path
+// must prevent narrowing that parameter on the caller's side.
+bool BlobAnalysis::assume(const Instruction& call,bool truth,const PrefixFacts& values,PrefixFacts& out) {
+    const auto* fn=callee(call);
+    if (!fn) return true;
+    active.push_back(fn);
+    const auto types=register_types(*fn);
+    const auto u64=Type::natural(64);
+    struct Path {
+        BlockId id{};
+        PrefixFacts ranges;
+        std::unordered_map<Reg,Reg> origins;
+        std::unordered_set<BlockId> seen;
+        Reg origin(Reg r) const {return origins.contains(r)?origins.at(r):r;}
+    };
+    std::vector<Path> paths(1);
+    PrefixFacts initial;
+    for (std::size_t i=0;i<call.operands.size();++i) {
+        const auto& param=fn->parameters[i];
+        if (param.type!=u64 && param.type!=Type::boolean()) continue;
+        auto found=values.find(call.operands[i]);
+        auto range=param.type==u64?PrefixRange{}:PrefixRange{0,1};
+        if (found!=values.end()) range=found->second;
+        initial.emplace(param.id,range);
+    }
+    paths.front().ranges=initial;
+    std::unordered_map<Reg,const Instruction*> defs;
+    for (const auto& block:fn->blocks)
+        for (const auto& inst:block.instructions) defs.emplace(inst.result.id,&inst);
+
+    auto intersect=[](PrefixFacts& ranges,Reg r,PrefixRange bound) {
+        auto [it,fresh]=ranges.emplace(r,bound);
+        if (fresh) return true;
+        auto& current=it->second;
+        if (current.lo>bound.hi || current.hi<bound.lo) return false;
+        current.lo=std::max(current.lo,bound.lo);
+        current.hi=std::min(current.hi,bound.hi);
+        return true;
+    };
+    PrefixFacts joined;
+    bool matched=false;
+    while (!paths.empty()) {
+        auto path=std::move(paths.back());
+        paths.pop_back();
+        const auto& block=fn->blocks[path.id];
+        if (!path.seen.insert(path.id).second ||
+            !spend(1+block.instructions.size()+path.ranges.size()+path.origins.size()+path.seen.size())) {
+            active.pop_back();
+            return true; // Discard all provisional exits on a cycle or cutoff.
+        }
+        for (const auto& inst:block.instructions) {
+            if (inst.op!=Op::Constant || (inst.result.type!=u64 && inst.result.type!=Type::boolean())) continue;
+            auto value=inst.literal->bits.getZExtValue();
+            path.ranges[inst.result.id]={value,value};
+        }
+        auto select=[&](Path& state,bool take) {
+            auto r=state.origin(*block.exit.value);
+            while (defs.contains(r) && defs.at(r)->op==Op::Not) {
+                r=state.origin(defs.at(r)->operands.front());
+                take=!take;
+            }
+            auto& ranges=state.ranges;
+            if (auto it=ranges.find(r);it!=ranges.end() && it->second.single()) return it->second.lo==take;
+            ranges[r]={take,take};
+            if (!defs.contains(r)) return true;
+            const auto& inst=*defs.at(r);
+            if (inst.op==Op::Call) {
+                PrefixFacts args,refined;
+                for (auto arg:inst.operands) {
+                    auto source=state.origin(arg);
+                    if (ranges.contains(source)) args[arg]=ranges.at(source);
+                }
+                if (!assume(inst,take,args,refined)) return false;
+                for (const auto& [arg,bound]:refined)
+                    if (!intersect(ranges,state.origin(arg),bound)) return false;
+                return true;
+            }
+            if (inst.operands.size()!=2) return true;
+            const auto& type=*types.at(inst.operands[0]);
+            if (type!=u64 && type!=Type::boolean()) return true;
+            auto get=[&](Reg arg) {
+                if (ranges.contains(arg)) return ranges.at(arg);
+                return type==u64?PrefixRange{}:PrefixRange{0,1};
+            };
+            return refine_comparison(inst.op,state.origin(inst.operands[0]),state.origin(inst.operands[1]),
+                                     take,get,ranges);
+        };
+        if (block.exit.kind==ExitKind::Return) {
+            if (!select(path,truth)) continue;
+            matched=true;
+            for (const auto& [r,original]:initial) {
+                auto range=path.ranges.at(r);
+                auto [it,fresh]=joined.emplace(r,range);
+                if (!fresh) {
+                    it->second.lo=std::min(it->second.lo,range.lo);
+                    it->second.hi=std::max(it->second.hi,range.hi);
+                }
+            }
+        }
+        for (std::size_t k=0;k<block.exit.edges.size();++k) {
+            auto next=path;
+            if (block.exit.kind==ExitKind::Branch && !select(next,k==0)) continue;
+            const auto& edge=block.exit.edges[k];
+            const auto& params=fn->blocks[edge.target].parameters;
+            next.id=edge.target;
+            for (std::size_t i=0;i<params.size();++i) next.origins[params[i].id]=path.origin(edge.arguments[i]);
+            paths.push_back(std::move(next));
+        }
+    }
+    active.pop_back();
+    if (!matched) return false;
+    // Multiple parameters can refer to the same caller register. Only
+    // publish their intersection after checking that it is nonempty.
+    PrefixFacts projected;
+    for (std::size_t i=0;i<call.operands.size();++i) {
+        auto r=fn->parameters[i].id;
+        if (!joined.contains(r) || joined.at(r)==initial.at(r)) continue;
+        if (!intersect(projected,call.operands[i],joined.at(r))) return false;
+    }
+    for (const auto& [r,bound]:projected) out[r]=bound;
+    return true;
+}
+
+CallResult BlobAnalysis::call(const Instruction& inst,const BlobFacts& facts,const PrefixFacts& values,CallTrace* trace) {
+    const auto* child=callee(inst);
+    if (!child) return {};
     BlobFacts inputs;
     PrefixFacts numbers;
     for (std::size_t i=0;i<inst.operands.size();++i) {

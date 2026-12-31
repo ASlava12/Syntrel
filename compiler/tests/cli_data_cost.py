@@ -2407,6 +2407,76 @@ assert packet.byte_length() == 11
         assert "needs 5 bytes" in run("start", "--blob-bytes", "4", source, error="E_LIMIT")[1]
 
     check_call_branches()
+
+    def check_predicate_bounds():
+        short = """function short(n: UInt[64]) -> Bool:
+    return n <= 3
+
+"""
+        packet = """function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires short(n)
+    return block.to_bytes(1 + n * 2)
+
+val block = array.fill(65 as UInt[8], 32)
+assert pack(block, 3).byte_length() == 7
+"""
+        for flags in ((), ("--blob-bytes", "7"), ("--optimize-data", "--blob-bytes", "6")):
+            plan = plan_for(short + packet, *flags)
+            direct = plan_for(short + packet.replace("short(n)", "n <= 3"), *flags)
+            assert plan == direct and "dynamic prefix: 1 to 7 bytes" in plan, plan
+        for mode in ("start", "start-jit"):
+            source.write_text(short + packet)
+            run(mode, "--blob-bytes", "7", source)
+            assert "needs 7 bytes" in run(mode, "--blob-bytes", "6", source, error="E_LIMIT")[1]
+            source.write_text(short + packet.replace("pack(block, 3)", "pack(block, 4)"))
+            error = run(mode, "--blob-bytes", "7", source, error="E_PRECONDITION")[1]
+            assert "main.lsyn:5:5" in error, error
+
+        # Intersect conjuncts, but take the hull of all accepting paths.
+        for expr, bounds in [("n >= 2 and n <= 3", "5 to 7"),
+                             ("n == 1 or n == 7", "3 to 15"),
+                             ("not (3 < n)", "1 to 7"),
+                             ("n < 4 or n == 20", "1 to 32"),
+                             ("n != 0 and n < 6", "3 to 11")]:
+            plan = plan_for(short.replace("n <= 3", expr) + packet, "--blob-bytes", "7")
+            assert f"dynamic prefix: {bounds} bytes" in plan, plan
+        early = """function short(n: UInt[64]) -> Bool:
+    if n < 2:
+        return true
+    return n >= 4 and n <= 6
+
+"""
+        assert "1 to 13 bytes" in plan_for(early + packet)
+        # One unconstrained true return must cancel a provisional bound.
+        unknown = early.replace("return n >= 4 and n <= 6", "return true")
+        assert "1 to 32 bytes" in plan_for(unknown + packet)
+        recursive = early.replace("return n >= 4 and n <= 6", "return short(n - 1)")
+        assert "1 to 32 bytes" in plan_for(recursive + packet)
+
+        wrapped = """function fits(limit: UInt[64], n: UInt[64]) -> Bool:
+    return n < limit
+
+function large(n: UInt[64]) -> Bool:
+    return not fits(4, n)
+
+"""
+        assert "1 to 7 bytes" in plan_for(wrapped + packet.replace("short(n)", "not large(n)"))
+        same = """function fits(a: UInt[64], b: UInt[64]) -> Bool:
+    return a >= 2 and b <= 4
+
+"""
+        assert "5 to 9 bytes" in plan_for(same + packet.replace("short(n)", "fits(n, n)"))
+        assertion = packet.replace("requires short(n)", "requires n <= 15\n    assert short(n)")
+        combined = short.replace("n <= 3", "n >= 2 and n < 10")
+        assert "5 to 19 bytes" in plan_for(combined + assertion)
+        run("start", source)
+        # The false branch is feasible only for n >= 4.
+        branch = packet.replace("requires short(n)", "if short(n):\n        return b\"\"")
+        branch = branch.replace("pack(block, 3).byte_length() == 7", "pack(block, 4).byte_length() == 9")
+        assert "9 to 32 bytes" in plan_for(short + branch)
+        run("start", source)
+
+    check_predicate_bounds()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
