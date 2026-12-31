@@ -15,11 +15,43 @@
 namespace lang::detail {
 // Only admit audited MIR operations. Native aggregates retain blob handles,
 // and indexing reads a scalar. Literal initialization is outside this check.
-static const char* blob_copy_risk(const Instruction& inst) {
+static const char* data_risk(const Instruction& inst,DataBound bound,const std::unordered_set<Reg>& empty) {
+    const bool buffers=bound==DataBound::ListBuffer;
+    const bool slots=bound==DataBound::ListCopy;
+    const bool blobs=bound==DataBound::BlobCopy;
+    const auto& result=inst.result.type;
     switch (inst.op) {
+    case Op::Constant:
+        // Includes lists embedded in tuples, enum payloads and indirect arrays.
+        return buffers && inst.literal->resources().max_list?"constant needs a list slot buffer":nullptr;
+    case Op::List: case Op::Array:
+        if (!result.heap_sequence() || inst.operands.empty()) return nullptr;
+        if (buffers) return "nonempty constructor needs a list slot buffer";
+        return slots && inst.index?"packed constructor may copy existing list slots":nullptr;
+    case Op::ArrayFill: case Op::BytesToArray:
+        if (buffers && result.indirect_array()) return "indirect array needs a list slot buffer";
+        return blobs && inst.op==Op::BytesToArray?"array conversion may copy a Bytes payload":nullptr;
+    case Op::ListToArray:
+        if (buffers && result.indirect_array()) return "array conversion may allocate a list slot buffer";
+        return slots?"array conversion may copy existing list slots":nullptr;
+    case Op::SharedCreate: case Op::ClosureCreate:
+        return buffers?"shared storage or closure capture needs a slot buffer":nullptr;
     case Op::Add:
-        return inst.result.type.is_blob()?"concatenation may copy Text/Bytes payload":nullptr;
-    case Op::Constant: case Op::Sub: case Op::Mul: case Op::Equal: case Op::Less: case Op::Not:
+        if (blobs && result.is_blob()) return "concatenation may copy Text/Bytes payload";
+        if (!result.is_list() || blobs) return nullptr;
+        return buffers?"list concatenation may allocate a slot buffer":"list concatenation may copy existing slots";
+    case Op::ListAppend: case Op::ListAppendCow: case Op::ListInsert:
+        if (blobs) return nullptr;
+        if (buffers) return "list growth or detachment may allocate a slot buffer";
+        if (empty.contains(inst.operands.front())) return nullptr;
+        return inst.op==Op::ListInsert?"insertion may copy or shift existing slots":
+                                       "append may copy existing slots on growth or detachment";
+    case Op::ReplaceIndex: case Op::ListRemove:
+        if (blobs || !result.heap_sequence()) return nullptr;
+        if (buffers) return "list detachment may allocate a slot buffer";
+        return inst.op==Op::ListRemove?"removal may copy or shift existing slots":
+                                       "replacement may copy existing slots on detachment";
+    case Op::Sub: case Op::Mul: case Op::Equal: case Op::Less: case Op::Not:
     case Op::Neg: case Op::FloorDiv: case Op::Mod: case Op::FloatDiv: case Op::FloatPower:
     case Op::BitNot: case Op::BitAnd: case Op::BitOr: case Op::BitXor: case Op::Shl: case Op::Shr:
     case Op::NotEqual: case Op::LessEqual: case Op::Greater: case Op::GreaterEqual:
@@ -30,11 +62,10 @@ static const char* blob_copy_risk(const Instruction& inst) {
     // UTF-8 conversion validates or retags the same native handle.
     case Op::EncodeUtf8: case Op::DecodeUtf8: case Op::ViewIndex: case Op::PreviousField:
     case Op::ByteLength: case Op::ScalarLength: case Op::Index: case Op::GetIndex:
-    case Op::CodePoint: case Op::Array: case Op::ArrayLength: case Op::ArrayFill:
-    case Op::CheckIndex: case Op::ReplaceIndex: case Op::List: case Op::ListLength:
-    case Op::ListAppend: case Op::ListAppendCow: case Op::ListInsert: case Op::ListRemove:
-    case Op::ListToArray: case Op::RangeAdvance: case Op::TextNext: case Op::TextBounds:
-    case Op::FunctionRef: case Op::FunctionWiden: case Op::ClosureCreate:
+    case Op::CodePoint: case Op::ArrayLength:
+    case Op::CheckIndex: case Op::ListLength:
+    case Op::RangeAdvance: case Op::TextNext: case Op::TextBounds:
+    case Op::FunctionRef: case Op::FunctionWiden:
     case Op::CountByte: case Op::FindAnyByte: case Op::FindBytes: case Op::RFindBytes:
     case Op::SkipAnyByte: case Op::EqIgnoreAsciiCase: case Op::StartsWith:
     case Op::EndsWith: case Op::ContainsText: case Op::ReadLE: case Op::ReadBE:
@@ -43,29 +74,30 @@ static const char* blob_copy_risk(const Instruction& inst) {
         const auto& type=inst.result.type;
         const auto& payload=inst.op==Op::TrySlice?type.type_arguments.front():type;
         // A collection slice copies slots, including handles, but not blob contents.
-        if (!payload.is_blob()) return nullptr;
-        return "slice may copy Text/Bytes payload; read the original range by index";
+        if (payload.is_blob())
+            return blobs?"slice may copy Text/Bytes payload; read the original range by index":nullptr;
+        if (blobs) return nullptr;
+        return buffers?"collection slice may allocate a slot buffer":"collection slice may copy existing slots";
     }
     case Op::TextByteSlice: case Op::TrimText: case Op::StripPrefix: case Op::StripSuffix:
     case Op::SplitOnce: case Op::RSplitOnce:
-        return "substring may copy Text/Bytes payload";
+        return blobs?"substring may copy Text/Bytes payload":nullptr;
     case Op::AsciiLower: case Op::CharText: case Op::IntegerText: case Op::FloatText:
     case Op::VariantText: case Op::JsonQuote: case Op::JsonReadString: case Op::ArrayToBytes:
-        return "conversion may materialize Text/Bytes payload";
-    case Op::BytesToArray:
-        return "array conversion may copy a Bytes payload";
+        if (slots && inst.op==Op::ArrayToBytes) return "byte conversion may copy indirect array slots";
+        return blobs?"conversion may materialize Text/Bytes payload":nullptr;
     case Op::JoinList: case Op::TextJoin:
-        return "join may copy Text/Bytes payload";
+        return blobs?"join may copy Text/Bytes payload":nullptr;
     case Op::CallIndirect:
-        return "indirect call has no verified Text/Bytes copy bound";
+        return "indirect call has no verified data cost bound";
     case Op::TaskGroup:
-        return "task group has no verified Text/Bytes copy bound";
+        return "task group has no verified data cost bound";
     default:
-        return "operation has no verified Text/Bytes copy bound";
+        return "operation has no verified data cost bound";
     }
 }
 
-std::size_t check_no_blob_copy(const VerifiedModule& module,const Function& root) {
+std::size_t check_data_bound(const VerifiedModule& module,const Function& root,const DataCheck& check) {
     // Breadth-first traversal gives a shortest call chain. Mark on enqueue so
     // recursion cannot exhaust the host stack or skip later blocks of a cycle.
     std::unordered_map<std::string_view,const Function*> functions;
@@ -75,19 +107,27 @@ std::size_t check_no_blob_copy(const VerifiedModule& module,const Function& root
     std::unordered_set<const Function*> seen{&root};
     for (std::size_t i=0;i<work.size();++i) {
         const auto& fn=*work[i].fn;
+        // Transfer is not proof of capacity or exclusivity. An empty SSA
+        // value, however, has no old slots even when growth detaches it.
+        std::unordered_set<Reg> empty;
+        if (check.bound==DataBound::ListCopy)
+            for (const auto& block:fn.blocks) for (const auto& inst:block.instructions)
+                if (inst.result.type.is_list() && ((inst.op==Op::List && inst.operands.empty()) ||
+                    (inst.op==Op::Constant && inst.literal->items().empty())))
+                    empty.insert(inst.result.id);
         for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
             if (inst.op==Op::Call) {
                 const auto* target=functions.at(inst.callee);
                 if (seen.insert(target).second) work.push_back({target,i,&inst.span});
                 continue;
             }
-            if (auto* cause=blob_copy_risk(inst)) {
+            if (auto* cause=data_risk(inst,check.bound,empty)) {
                 std::vector<RelatedSpan> notes;
                 for (auto j=i;j;j=work[j].parent)
                     notes.push_back({"called from "+work[work[j].parent].fn->name,*work[j].call});
-                auto message="cannot verify --no-blob-copy for "+root.name;
+                auto message=std::string("cannot verify ")+check.option+" for "+root.name;
                 if (&fn!=&root) message+=" in "+fn.name;
-                throw Diagnostic("E_BLOB_COPY",message+": "+cause,inst.span,std::move(notes));
+                throw Diagnostic(check.code,message+": "+cause,inst.span,std::move(notes));
             }
         }
     }

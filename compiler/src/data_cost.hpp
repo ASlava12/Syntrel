@@ -5,8 +5,19 @@
 #include "lang/data_profile.hpp"
 
 namespace lang::detail {
-// Reject operations that may materialize Text/Bytes from runtime data.
-std::size_t check_no_blob_copy(const VerifiedModule& module,const Function& root);
+enum class DataBound { BlobCopy, ListCopy, ListBuffer };
+struct DataCheck {
+    DataBound bound;
+    const char* option;
+    const char* code;
+    const char* summary;
+};
+inline constexpr DataCheck data_checks[]={
+    {DataBound::BlobCopy,"--no-blob-copy","E_BLOB_COPY","No derived Text/Bytes payload copies"},
+    {DataBound::ListCopy,"--no-list-copy","E_LIST_COPY","No bulk copies or shifts of existing list slots"},
+    {DataBound::ListBuffer,"--no-list-buffer","E_LIST_BUFFER","No new list slot buffers"},
+};
+std::size_t check_data_bound(const VerifiedModule& module,const Function& root,const DataCheck& check);
 std::unordered_set<Reg> growing_copies(const Function& fn);
 std::optional<VerifiedModule> optimized_list_lengths(const VerifiedModule& module);
 inline void optimize_list_lengths(VerifiedModule& module) {

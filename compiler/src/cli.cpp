@@ -2842,6 +2842,8 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
              <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
+             <<"  syntrel check --no-list-copy <function> [file|directory]  Check copying or shifting old list slots\n"
+             <<"  syntrel check --no-list-buffer <function> [file|directory]  Check list slot allocation\n"
              <<"  syntrel check --no-blob-copy <function> [file|directory]  Check native Text/Bytes payload copies\n"
              <<"  syntrel check [--data-cost [--list-work-bytes N] [--list-elements N] [--blob-bytes N] [--list-live-bytes N] [--blob-live-bytes N] [--bigint-live-bytes N]] [--trace] [file|directory]\n"
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
@@ -2983,7 +2985,11 @@ int main(int argc,char** argv) {
             return 0;
         }
         bool data_cost=false;
-        std::string no_blob_copy;
+        std::map<detail::DataBound,std::string> bounds;
+        auto data_check=[](std::string_view option)->const detail::DataCheck* {
+            for (const auto& check:detail::data_checks) if (option==check.option) return &check;
+            return nullptr;
+        };
         std::set<std::string_view> budgets;
         // Package parsing shifts argv, so keep the original command for budget checks.
         const bool application=driver=="start" || driver=="start-jit" || driver=="build" ||
@@ -3149,10 +3155,10 @@ int main(int argc,char** argv) {
                         name.starts_with("macos-") || name=="openbsd-x64";
                     if (name!="macos-universal" && (!platform || build_target==name))
                         throw Diagnostic("E_TARGET","unsupported build target (see syntrel build --help)");
-                } else if (command=="check" && option=="--no-blob-copy") {
-                    if (!no_blob_copy.empty() || ++first>=argc || !*argv[first] || argv[first][0]=='-')
-                        throw Diagnostic("E_ARGUMENT","expected one --no-blob-copy <function>");
-                    no_blob_copy=argv[first];
+                } else if (auto* check=data_check(option);command=="check" && check) {
+                    if (bounds.contains(check->bound) || ++first>=argc || !*argv[first] || argv[first][0]=='-')
+                        throw Diagnostic("E_ARGUMENT","expected one "+std::string(option)+" <function>");
+                    bounds.emplace(check->bound,argv[first]);
                 } else if ((command=="check" || command=="start" || command=="start-jit" || command=="build") &&
                            (option=="--optimize-data" || option=="--optimize-list-lengths")) {
                     auto& enabled=option=="--optimize-data"?optimize_data:optimize_lengths;
@@ -3207,8 +3213,8 @@ int main(int argc,char** argv) {
             for (const auto& option:memory_options)
                 if (budgets.contains(option.name))
                     throw Diagnostic("E_ARGUMENT","check --"+std::string(option.name)+" requires --data-cost");
-        if (session && !no_blob_copy.empty())
-            throw Diagnostic("E_ARGUMENT","--no-blob-copy requires a single check without --session");
+        if (session && !bounds.empty())
+            throw Diagnostic("E_ARGUMENT","data bounds require a single check without --session");
         if (session && !build_target.empty())
             throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
         if (command=="check" && reserve_growth && !data_cost)
@@ -3325,10 +3331,10 @@ int main(int argc,char** argv) {
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
         if (optimize_lengths) detail::optimize_list_lengths(module);
         if (command=="check") {
-            if (!no_blob_copy.empty()) {
-                const auto& root=module.function(project.name_for_command(no_blob_copy));
-                auto count=detail::check_no_blob_copy(module,root);
-                std::cout<<"No derived Text/Bytes payload copies: "<<display_symbol(root.name)
+            for (const auto& check:detail::data_checks) if (bounds.contains(check.bound)) {
+                const auto& root=module.function(project.name_for_command(bounds.at(check.bound)));
+                auto count=detail::check_data_bound(module,root,check);
+                std::cout<<check.summary<<": "<<display_symbol(root.name)
                          <<" (functions checked: "<<count<<")\n";
             }
             auto live_limits=ExecutionLimits::application();

@@ -418,6 +418,31 @@ function first_byte(borrow data: Bytes) -> UInt[8]:
 `syntrel start-jit --data-cost` и укажите путь к ней.
 [Границы гарантии и пример Edge](../implementation.md#проверка-копирования-text-и-bytes-adr-1279).
 
+### Как отличить выделение буфера от копирования списка
+
+Сохраните этот пример в `first_item.lsyn`.
+
+```syntrel
+function first_item(x: UInt[8]) -> List[UInt[8]]:
+    var items: List[UInt[8]] = []
+    items.append(x)
+    return items
+
+assert first_item(7).length() == 1
+```
+
+1. Выполните `syntrel check --no-list-copy first_item first_item.lsyn`.
+   Проверка пройдёт. До первого добавления в списке нет ячеек,
+   которые нужно переносить.
+2. Выполните `syntrel check --no-list-buffer first_item first_item.lsyn`.
+   Компилятор укажет на `append`. Первому элементу нужно место.
+3. Выполните `syntrel start-jit --data-cost first_item.lsyn`.
+   В строке `append` вы увидите один новый буфер и ноль скопированных байтов.
+
+[Подробнее о проверках списков](../implementation.md#буферы-и-копирование-ячеек-списка-adr-1280).
+
+### Как найти чтение старого списка в другой функции
+
 Если прежний список читается внутри функции, сохраните
 [data_cost_branch.lsyn](examples/data_cost_branch.lsyn) и сравните вывод трёх команд.
 
