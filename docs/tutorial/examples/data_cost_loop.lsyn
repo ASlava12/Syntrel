@@ -1,0 +1,11 @@
+function assemble():
+    var text = ""
+    var pieces: List[Text] = []
+    for i in range(64):
+        text = text + "я"
+        pieces.append("я")
+    val joined = "".join(pieces)
+    assert joined == text
+    assert joined.byte_length() == 128
+
+assemble()

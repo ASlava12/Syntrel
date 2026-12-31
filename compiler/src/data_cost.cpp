@@ -1,4 +1,5 @@
 #include "data_cost.hpp"
+#include "register_order.hpp"
 #include <algorithm>
 #include <deque>
 #include <unordered_map>
@@ -10,6 +11,79 @@ bool collection_update(const Instruction& inst) {
         inst.op==Op::ListInsert || inst.op==Op::ListRemove ||
         (inst.op==Op::ReplaceIndex && inst.result.type.heap_sequence()) ||
         (inst.op==Op::Add && inst.result.type.is_list());
+}
+
+// A CFG loop alone says nothing about growth. Track only edges that preserve
+// a sequence or extend it, including block argument renaming. Registers are
+// unique within a verified function. Resets, slices and calls break the chain.
+std::unordered_set<Reg> growing_copies(const Function& fn) {
+    struct Node {
+        std::vector<Reg> users,inputs;
+        bool visited{};
+        std::size_t component{};
+    };
+    std::unordered_map<Reg,Node> nodes;
+    std::vector<std::pair<Reg,Reg>> copies;
+    auto link=[&](Reg from,Reg to,bool copy=false) {
+        nodes[from].users.push_back(to);
+        nodes[to].inputs.push_back(from);
+        if (copy) copies.emplace_back(from,to);
+    };
+    std::unordered_set<Reg> empty,zero;
+    for (const auto& block:fn.blocks) {
+        for (const auto& inst:block.instructions) {
+            const auto& type=inst.result.type;
+            if (inst.op==Op::Constant && type.is_integer() && inst.literal->bits.isZero())
+                zero.insert(inst.result.id);
+            if (!type.is_blob() && !type.is_list()) continue;
+            const auto id=inst.result.id;
+            const auto& args=inst.operands;
+            if ((inst.op==Op::Constant && (type.is_blob()?inst.literal->data.size()==0:inst.literal->items().empty())) ||
+                (inst.op==Op::List && args.empty())) empty.insert(id);
+            if (inst.op==Op::Add) {
+                // A transferred list can keep the left storage. It still has
+                // to copy the right operand when prepending to an accumulator.
+                link(args[0],id,!empty.contains(args[1]) && (type.is_blob() || inst.transferred.empty()));
+                link(args[1],id,!empty.contains(args[0]));
+            } else if (inst.op==Op::ListAppend || inst.op==Op::ListAppendCow || inst.op==Op::ListInsert) {
+                // Inserting at zero shifts the full list even with unique storage.
+                bool front=inst.op==Op::ListInsert && zero.contains(args[1]);
+                link(args.front(),id,front || inst.transferred.empty());
+            }
+        }
+        for (const auto& edge:block.exit.edges) {
+            const auto& params=fn.blocks[edge.target].parameters;
+            for (std::size_t i=0;i<params.size();++i)
+                if (params[i].type.is_blob() || params[i].type.is_list())
+                    link(edge.arguments[i],params[i].id);
+        }
+    }
+    if (copies.empty()) return {};
+
+    // Iterative Kosaraju. A costly edge is recurrent iff both ends are
+    // in the same strongly connected component of the value-flow graph.
+    auto order=register_finish_order(nodes);
+    std::vector<Reg> pending;
+    std::size_t component=0;
+    for (auto it=order.rbegin();it!=order.rend();++it) {
+        if (nodes.at(*it).component) continue;
+        nodes.at(*it).component=++component;
+        pending.push_back(*it);
+        while (!pending.empty()) {
+            auto id=pending.back();
+            pending.pop_back();
+            for (auto arg:nodes.at(id).inputs) {
+                auto& input=nodes.at(arg);
+                if (input.component) continue;
+                input.component=component;
+                pending.push_back(arg);
+            }
+        }
+    }
+    std::unordered_set<Reg> result;
+    for (auto [from,to]:copies)
+        if (nodes.at(from).component==nodes.at(to).component) result.insert(to);
+    return result;
 }
 
 namespace {

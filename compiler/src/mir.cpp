@@ -1,3 +1,4 @@
+#include "register_order.hpp"
 #include "mir_sites.hpp"
 #include "symbol_display.hpp"
 #include "inferred_errors.hpp"
@@ -966,26 +967,8 @@ void verify_bit_bounds(const Function& f,const std::vector<const Instruction*>& 
     }
     // Iterative Kosaraju: evaluate each strongly connected component once,
     // in dependency order, independent of the integer widths.
-    std::vector<Reg> order,component;
-    std::vector<std::pair<Reg,std::size_t>> stack;
-    for (auto& [root,node]:nodes) {
-        if (node.visited) continue;
-        node.visited=true;
-        stack.emplace_back(root,0);
-        while (!stack.empty()) {
-            auto& [id,next]=stack.back();
-            const auto& users=nodes.at(id).users;
-            if (next==users.size()) {
-                order.push_back(id);
-                stack.pop_back();
-            } else {
-                auto dest=users[next++];
-                if (nodes.at(dest).visited) continue;
-                nodes.at(dest).visited=true;
-                stack.emplace_back(dest,0);
-            }
-        }
-    }
+    auto order=detail::register_finish_order(nodes);
+    std::vector<Reg> component;
     while (!order.empty()) {
         auto root=order.back();
         order.pop_back();

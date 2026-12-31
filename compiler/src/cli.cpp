@@ -143,33 +143,37 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
-    struct Site {const Function* fn; BlockId block; std::size_t pc;};
+    struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing;};
     std::map<Key,Site> sites;
-    for (const auto& fn:module.get().functions) for (BlockId id=0;id<fn.blocks.size();++id) {
-        const auto& block=fn.blocks[id];
-        for (std::size_t pc=0;pc<block.instructions.size();++pc) {
-            const auto& inst=block.instructions[pc];
-            const auto& at=inst.span;
-            auto report=[&](unsigned priority,std::string_view label) {
-                if (at.file.empty() || at.file.front()=='<') return;
-                sites.try_emplace({priority,at.file,at.begin,at.end,label},Site{&fn,id,pc});
-            };
-            if (detail::collection_update(inst)) {
-                if (inst.transferred.empty()) {
-                    report(0,"materialize: work scales with the whole result");
-                } else if (inst.op==Op::ListAppend) {
-                    report(3,"append: reuse, charge the added element");
-                } else if (inst.op==Op::ListInsert || inst.op==Op::ListRemove) {
-                    report(1,"shift suffix, detach if shared or nonlocal");
-                } else {
-                    report(1,"reuse if local and unique, otherwise detach");
+    for (const auto& fn:module.get().functions) {
+        auto copies=detail::growing_copies(fn);
+        for (BlockId id=0;id<fn.blocks.size();++id) {
+            const auto& block=fn.blocks[id];
+            for (std::size_t pc=0;pc<block.instructions.size();++pc) {
+                const auto& inst=block.instructions[pc];
+                const auto& at=inst.span;
+                const bool growing=copies.contains(inst.result.id);
+                auto report=[&](unsigned priority,std::string_view label) {
+                    if (at.file.empty() || at.file.front()=='<') return;
+                    sites.try_emplace({growing?0:priority+1,at.file,at.begin,at.end,label},Site{&fn,id,pc,growing});
+                };
+                if (detail::collection_update(inst)) {
+                    if (inst.transferred.empty()) {
+                        report(0,"materialize: work scales with the whole result");
+                    } else if (inst.op==Op::ListAppend) {
+                        report(3,"append: reuse, charge the added element");
+                    } else if (inst.op==Op::ListInsert || inst.op==Op::ListRemove) {
+                        report(1,"shift suffix, detach if shared or nonlocal");
+                    } else {
+                        report(1,"reuse if local and unique, otherwise detach");
+                    }
+                } else if (inst.op==Op::Add && inst.result.type.is_blob()) {
+                    report(2,"concat: output is the sum of both byte lengths");
+                } else if (inst.op==Op::TextJoin || inst.op==Op::JoinList) {
+                    report(2,"join: output includes parts and separators");
+                } else if (inst.op==Op::Slice || inst.op==Op::TrySlice) {
+                    report(2,"slice: materialize the selected data on success");
                 }
-            } else if (inst.op==Op::Add && inst.result.type.is_blob()) {
-                report(2,"concat: output is the sum of both byte lengths");
-            } else if (inst.op==Op::TextJoin || inst.op==Op::JoinList) {
-                report(2,"join: output includes parts and separators");
-            } else if (inst.op==Op::Slice || inst.op==Op::TrySlice) {
-                report(2,"slice: materialize the selected data on success");
             }
         }
     }
@@ -184,6 +188,18 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
             else location(span,src->first,src->second,note);
         };
         show({file,begin,end},label);
+        if (site.growing) {
+            const auto& inst=site.fn->blocks[site.block].instructions[site.pc];
+            std::cerr<<"    possible quadratic work: ";
+            if (inst.result.type.is_blob())
+                std::cerr<<"repeated concatenation can copy a growing prefix or suffix. Collect parts in output order and join once\n";
+            else if (inst.op==Op::ListInsert)
+                std::cerr<<"repeated insertion can move the entire growing list\n";
+            else if (inst.op==Op::Add)
+                std::cerr<<"concatenation can copy a growing list. Reuse applies to the left operand only\n";
+            else
+                std::cerr<<"each append can copy the growing list. Check uses of the previous value\n";
+        }
         // Trace only displayed updates, never every instruction in a large module.
         for (const auto& note:detail::previous_value_uses(module,*site.fn,site.block,site.pc))
             show(note.span,note.label);

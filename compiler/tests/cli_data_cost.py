@@ -190,3 +190,86 @@ assert window.length() == 5
     assert err.count("called from:") == 1 and "val window" in err, err
     trace = run("start", "--trace", "--list-work-bytes", "256", source, error="E_LIMIT")[1]
     assert "rolling_best_with" in trace and trace.count("val window") == 1, trace
+
+    loop = lesson.with_name("data_cost_loop.lsyn")
+    warning = "possible quadratic work"
+    assert run("check", loop)[1] == ""
+    plan = run("check", "--data-cost", loop)[1]
+    assert plan.count(warning) == 1 and "join once" in plan and "data_cost_loop.lsyn:5:" in plan, plan
+    costs = run("start", "--data-cost", loop)[1]
+    assert "Text concat (output) | 4160 bytes | calls 64" in costs and "Text join (output) | 128 bytes" in costs
+    assert "list work: 2208" in costs
+    for driver in ("start", "start-jit"):
+        assert run(driver, "--list-work-bytes", "2208", loop) == ("", "")
+        err = run(driver, "--list-work-bytes", "2207", loop, error="E_LIMIT")[1]
+        assert "data_cost_loop.lsyn:6:9" in err, err
+    source.write_text(loop.read_text().replace("range(64)", "range(128)").replace("== 128", "== 256"))
+    costs = run("start", "--data-cost", source)[1]
+    assert "Text concat (output) | 16512 bytes" in costs and "Text join (output) | 256 bytes" in costs
+    assert "list work: 4384" in costs
+
+    source.write_text("""function build():
+    var a = [1]
+    var b = [1]
+    var c = [1]
+    var d = [1]
+    var e = [1]
+    for i in range(8):
+        a.insert(0, i)
+        b.insert(b.length(), i)
+        c = [i] + c
+        d = d + [i]
+        val old = e
+        e.append(i)
+        assert old.length() > 0
+    assert a.length() == b.length() and c.length() == d.length() and e.length() == 9
+build()
+""")
+    plan = run("check", "--data-cost", source)[1]
+    assert plan.count(warning) == 3 and "repeated insertion" in plan and "left operand" in plan, plan
+    assert "each append" in plan and "save length()" in plan, plan
+    costs = run("start", "--data-cost", source)[1]
+    for expected in ("insert (shift) | 1472", "insert (reuse) | 320", "list concat (reuse) | 1440",
+                     "list concat (reuse) | 320", "append (materialize) | 2016"):
+        assert expected in costs, costs
+
+    source.write_text("""function build():
+    var text = ""
+    var buffer = b""
+    var parts: List[Text] = []
+    for i in range(8):
+        text = "a"
+        text = text + "b"
+        buffer = buffer + b""
+        parts.append(text)
+        if i == 7:
+            buffer = buffer + b"end"
+            break
+    assert "".join(parts).byte_length() == 16
+    assert buffer.byte_length() == 3
+build()
+""")
+    assert warning not in run("check", "--data-cost", source)[1]
+    run("start", source)
+
+    # The warning must survive the 20-site cap and forwarding through a branch.
+    source.write_text('var v = [0]\n' + 'v.append(1)\n' * 24 + """var acc = b""
+for i in range(8):
+    if i > 0:
+        acc = b"x" + acc
+assert acc.byte_length() == 7
+""")
+    plan = run("check", "--data-cost", source)[1]
+    assert plan.count(warning) == 1 and "showing 20 of 25" in plan, plan
+    run("start", source)
+
+    # Long value chains must not consume the native call stack. Only the
+    # version with a back edge feeds the last result into the first concat.
+    for repeated in (False, True):
+        header = "    for i in range(2):\n" if repeated else ""
+        indent = "        " if repeated else "    "
+        source.write_text('function chain():\n    var s = ""\n' + header +
+                          (indent + 's = s + "a"\n') * 5000 +
+                          '    assert s.byte_length() > 0\nchain()\n')
+        plan = run("check", "--data-cost", source)[1]
+        assert "showing 20 of 5000" in plan and plan.count(warning) == (20 if repeated else 0), plan
