@@ -55,12 +55,18 @@ struct ProcessFailure {
         return current && current->present && (current->flags&ListWork)?
                static_cast<CostKind>(current->flags>>ModeShift):CostKind::None;
     }
+    // For list work the low half of high holds the operation. The high
+    // half can hold the nearest caller without changing the host ABI.
+    static constexpr unsigned CallerShift=32;
+    static std::uint32_t work_caller() noexcept {
+        return work_mode()==CostKind::DetachNonlocal?static_cast<std::uint32_t>(current->high>>CallerShift):0;
+    }
     static std::string describe() {
         if (!current || !current->present) return {};
         // The same fixed record transports either index magnitude and
         // length, or required work, operation and remaining credit.
         if (current->flags&ListWork)
-            return work_error(static_cast<WorkOperation>(current->high),
+            return work_error(static_cast<WorkOperation>(static_cast<std::uint32_t>(current->high)),
                               cost_mode(static_cast<CostKind>(current->flags>>ModeShift)),
                               current->low,current->length,current->low==UINT64_MAX);
         auto size=std::to_string(current->length);

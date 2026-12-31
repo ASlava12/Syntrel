@@ -161,6 +161,7 @@ struct Budget {
     Charge limit,used{};
     ExecutionMetrics* metrics;
     DataCosts* costs;
+    bool trace_calls{};
     const Span* cost_caller{};
     // Only populated for profiled operations. Analyze each function or
     // update once even if a hot loop records the same operation repeatedly.
@@ -201,6 +202,8 @@ struct Budget {
                     if (auto it=owners.find(inst.result.id);it!=owners.end()) {
                         const auto& hints=it->second.for_detach(mode=="detach nonlocal");
                         notes.insert(notes.end(),hints.begin(),hints.end());
+                        if (!trace_calls && mode=="detach nonlocal" && it->second.parameter && frame->cost_caller)
+                            notes.push_back({"argument passed here",*frame->cost_caller});
                     }
                 }
                 throw Diagnostic("E_LIMIT","List work budget exhausted",inst.span,std::move(notes));
@@ -208,19 +211,22 @@ struct Budget {
             remaining-=n;
         }
         if (costs) {
-            auto& row=costs->record(inst.span,detail::list_operation(inst.op),mode,list_work-remaining,cost_caller);
+            const detail::ListOwner* source=nullptr;
             if (frame && (mode=="detach shared" || mode=="detach nonlocal")) {
                 auto [it,fresh]=profile_owners.try_emplace(frame->function);
                 if (fresh) it->second=detail::list_owners(code->resolve(frame->slot),*frame->function);
                 auto owner=it->second.find(inst.result.id);
-                if (owner!=it->second.end()) row.explain(owner->second.for_detach(mode=="detach nonlocal"));
-                else row.notes.clear();
-            } else if (frame && inst.transferred.empty() && detail::collection_update(inst)) {
+                if (owner!=it->second.end()) source=&owner->second;
+            }
+            auto& row=costs->record(inst.span,detail::list_operation(inst.op),mode,list_work-remaining,cost_caller,
+                                    source && source->parameter && mode=="detach nonlocal");
+            if (source) row.explain(source->for_detach(mode=="detach nonlocal"));
+            else if (frame && inst.transferred.empty() && detail::collection_update(inst)) {
                 auto [it,fresh]=profile_reads.try_emplace(&inst);
                 if (fresh) it->second=detail::previous_value_uses(code->resolve(frame->slot),*frame->function,
                                                                  frame->block,frame->pc-1);
                 row.explain(it->second);
-            }
+            } else row.notes.clear();
         }
         if (metrics) metrics->list_work_bytes+=list_work-remaining;
         list_work=remaining;
@@ -292,8 +298,8 @@ Frame make_frame(const Function& f,std::span<const Value* const> args,std::optio
     if (args.size()!=f.parameters.size()) throw Diagnostic("E_ARGUMENT","wrong argument count for "+f.name,f.span);
     Frame frame{&f,0,0,{},dest,{}};
     if (caller) frame.slot=caller->slot;
-    if (budget.costs && caller && call)
-        frame.cost_caller=library_site(call->span)?caller->cost_caller:&call->span;
+    if (caller && call && (budget.costs || budget.list_work!=SIZE_MAX))
+        frame.cost_caller=budget.costs && library_site(call->span)?caller->cost_caller:&call->span;
     const auto offset=call?call_argument_offset(call->op):0u;
     std::vector<bool> transferred;
     if (call && !call->transferred.empty()) {
@@ -384,7 +390,8 @@ static std::uint64_t extra_integer_steps(Op op,const Arguments& args) {
 }
 
 static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& entry,
-                const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,ExecutionLimits* unused=nullptr,const Arguments* task_inputs=nullptr,bool allow_client=false,DataCosts* costs=nullptr) {
+                const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink,FileAccess file_access,ProcessAccess process_access,ExecutionLimits* unused=nullptr,const Arguments* task_inputs=nullptr,bool allow_client=false,DataCosts* costs=nullptr,
+                const Span* task_site=nullptr) {
     syntrel_console_context console;
     syntrel_console_init(&console,sink,limits.io_bytes,metrics?&metrics->io_written_bytes:nullptr);
     if (!limits.call_depth) throw Diagnostic("E_LIMIT","call depth limit exceeded");
@@ -393,7 +400,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     if (limits.blob_bytes>maximum_blob_bytes)
         throw Diagnostic("E_LIMIT","Text/Bytes byte budget exceeds implementation ceiling");
     if (limits.list_elements>maximum_list_elements) throw Diagnostic("E_LIMIT","List element budget exceeds implementation ceiling");
-    Budget budget{limits.bigint_bits,limits.blob_bytes,limits.list_elements,limits.list_work_bytes,{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes},{},metrics,costs};
+    Budget budget{limits.bigint_bits,limits.blob_bytes,limits.list_elements,limits.list_work_bytes,{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes},{},metrics,costs,limits.trace_calls};
     // A new execution never treats a retained host value as local storage.
     const std::shared_ptr<const void> write_domain=std::make_shared<char>();
     auto file_remaining=limits.file_io_bytes;
@@ -405,6 +412,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     for (const auto& arg : arguments) initial.push_back(&arg);
     std::deque<Frame> stack;
     stack.push_back(make_frame(entry,task_inputs?*task_inputs:initial,std::nullopt,budget));
+    stack.back().cost_caller=task_site;
     stack.back().slot=entry_slot;
     if (task_inputs) isolate_task_lists(stack.back());
     auto consume=[&](const Span& span) {
@@ -1003,6 +1011,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     bool propagate{};
                     FileAccess access{FileAccess::Unavailable};
                     bool client{};
+                    const Span* site{};
                 };
                 const auto n=inst.task_callees.size();
                 detail::TaskReads reads(inst,[&](const auto& name)->const Function& {return module.function(name);});
@@ -1021,6 +1030,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     if (limits.list_work_bytes!=SIZE_MAX) child.list_work_bytes=share(budget.list_work);
                     child.call_depth-=stack.size();
                     Job job{code,frame.slot,&target,child};
+                    job.site=&inst.span;
                     job.propagate=inst.joins.propagates(i);
                     job.client=process_access==ProcessAccess::Local;
                     if (reads.enabled(i) && file_access!=FileAccess::Unavailable) job.access=FileAccess::Local;
@@ -1031,7 +1041,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     auto& job=static_cast<Job*>(context)[index];
                     try {
                         job.output=execute(job.code,job.slot,*job.target,{},job.limits,&job.metrics,nullptr,
-                                           job.access,ProcessAccess::Unavailable,&job.limits,&job.inputs,job.client);
+                                           job.access,ProcessAccess::Unavailable,&job.limits,&job.inputs,job.client,nullptr,job.site);
                     } catch (...) {job.failure=std::current_exception();}
                     return uint32_t(job.failure || (job.propagate && !job.output->bits.isZero()));
                 };
@@ -1913,8 +1923,8 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     throw Diagnostic("E_INTERNAL","interpreter stack unexpectedly empty");
 }
 DataCosts::Row& DataCosts::record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,
-                       const Span* caller) {
-    const bool internal=caller && library_site(span) && !caller->file.empty();
+                       const Span* caller,bool parameter) {
+    const bool internal=caller && (parameter || library_site(span)) && !caller->file.empty();
     const auto& at=internal?*caller:span;
     auto& row=sites[{at.file,at.begin,at.end,std::string(operation),std::string(mode),
                      internal?span.file:std::string{},internal?span.begin:0,internal?span.end:0}];

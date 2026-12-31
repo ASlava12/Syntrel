@@ -86,15 +86,16 @@ extern "C" void syntrel_profile_cost(uint32_t id,const char* operation,uint32_t 
     const auto* site=position(id);
     if (!site) {active->failed=true;return;}
     const auto name=file(*site);
-    bool internal=active->caller && (name.starts_with("<std.") || name=="<core:iteration>");
+    const auto& text=site->diagnostic;
+    View raw=text.size?View(text.data,static_cast<size_t>(text.size)):View{};
+    bool parameter=category==Kind::DetachNonlocal && raw.starts_with(lang::list_parameter_tag);
+    bool internal=active->caller && (parameter || name.starts_with("<std.") || name=="<core:iteration>");
     auto* at=internal?active->caller:site;
     try {
         auto& row=active->rows[Key{{file(*at),at->begin},operation,lang::detail::cost_mode(category),
                                   internal?Position{name,site->begin}:Position{}}];
         row.buffers.add(category,bytes,capacity,copied);
         if (category==Kind::DetachShared || category==Kind::DetachNonlocal || category==Kind::Materialize) {
-            const auto& text=site->diagnostic;
-            View raw=text.size?View(text.data,static_cast<size_t>(text.size)):View{};
             auto notes=lang::list_hints(raw,category);
             if (!row.calls) row.notes=notes;
             else if (row.notes.data()!=notes.data() && row.notes!=notes) row.notes={};

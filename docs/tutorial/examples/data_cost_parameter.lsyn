@@ -1,0 +1,9 @@
+function add(value: Int, inout items: List[Int]):
+    items.append(value)
+
+var small = [1]
+var large = [1, 2, 3, 4]
+add(2, inout small)
+add(5, inout large)
+assert small.length() == 2
+assert large.length() == 5

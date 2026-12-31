@@ -558,7 +558,7 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
     if (explain_work && inst.transferred.empty() && detail::collection_update(inst))
         result.list_notes=detail::previous_value_uses(*code.module,fn,block,pc);
     else if (auto it=owners.find(inst.result.id);it!=owners.end()) {
-        result.diagnostic=list_owner_tag;
+        result.diagnostic=it->second.parameter?list_parameter_tag:list_owner_tag;
         result.list_notes=it->second.notes;
         const auto& origins=it->second.nonlocal;
         result.nonlocal_count=origins.size();
@@ -1102,6 +1102,26 @@ class Generator {
     llvm::Value* failure_field(llvm::Value* record,unsigned field) {
         return b_.CreateStructGEP(failure_record(),record,field);
     }
+    // Only on failure. With --trace the normal call chain already has the
+    // location. Otherwise retain just the first caller as frames unwind.
+    void work_caller(llvm::Value* record,unsigned location) {
+        if (!failure_details_ || process_limits_.trace_calls || process_limits_.list_work_bytes==SIZE_MAX) return;
+        using Info=detail::ProcessFailure;
+        auto* flags=b_.CreateLoad(i32(),failure_field(record,1));
+        auto target=Info::ListWork | (static_cast<uint32_t>(detail::CostKind::DetachNonlocal)<<Info::ModeShift);
+        auto* fn=b_.GetInsertBlock()->getParent();
+        auto* save=llvm::BasicBlock::Create(context_,"work.caller",fn);
+        auto* done=llvm::BasicBlock::Create(context_,"work.resume",fn);
+        b_.CreateCondBr(b_.CreateICmpEQ(flags,b_.getInt32(target)),save,done);
+        b_.SetInsertPoint(save);
+        auto* field=failure_field(record,3);
+        auto* word=b_.CreateLoad(i64(),field);
+        auto* first=b_.CreateIsNull(b_.CreateLShr(word,Info::CallerShift));
+        auto* caller=b_.CreateShl(b_.CreateZExt(site_number(location),i64()),Info::CallerShift);
+        b_.CreateStore(b_.CreateSelect(first,b_.CreateOr(word,caller),word),field);
+        b_.CreateBr(done);
+        b_.SetInsertPoint(done);
+    }
     void guard_code_dynamic(llvm::Value* condition, llvm::Value* steps_site_ptr, llvm::Value* location,
                     llvm::Value* failure, Type return_type,llvm::Value* child_trace=nullptr,unsigned join_site=0,
                     llvm::Value* exhausted_steps=nullptr,llvm::Value* child_failure=nullptr,
@@ -1134,6 +1154,7 @@ class Generator {
             // speculative workers never write the parent's record.
             auto bytes=module_.getDataLayout().getTypeAllocSize(failure_record()).getFixedValue();
             b_.CreateMemCpy(steps_site_ptr,llvm::Align(1),child_failure,llvm::Align(1),bytes);
+            work_caller(steps_site_ptr,join_site);
         } else b_.CreateAlignedStore(location,steps_site_ptr,llvm::Align(1));
         if (child_trace)
             runtime("syntrel_trace_join",b_.getVoidTy(),{ptr(),ptr(),i32()},
@@ -3623,7 +3644,11 @@ class Generator {
         } else record(result);
     }
     void trace_caller(const Function& f,llvm::Value* error_site,unsigned location,llvm::Value* synthetic) {
-        if (!process_limits_.trace_calls || detail::iteration_core(f)) return;
+        if (detail::iteration_core(f)) return;
+        if (!process_limits_.trace_calls) {
+            work_caller(error_site,location);
+            return;
+        }
         auto* primary=b_.CreateSelect(synthetic,error_site,null());
         runtime("syntrel_trace_frame",b_.getVoidTy(),{ptr(),i32()},{primary,site_number(location)});
     }
@@ -4831,9 +4856,11 @@ class Generator {
                 notes=std::string(list_origin_tag)+std::to_string(notes.size())+"\n"+notes;
             }
             if (!site.list_hints(false).empty()) {
-                notes+=site.diagnostic==list_owner_tag?list_owner_tag:list_uses_tag;
+                notes+=site.diagnostic==list_owner_tag || site.diagnostic==list_parameter_tag?
+                       list_owner_tag:list_uses_tag;
                 append_notes(false);
             }
+            if (site.diagnostic==list_parameter_tag) notes.insert(0,list_parameter_tag);
             sites.push_back(make_site(site.span,site.arithmetic?site.arithmetic->str():std::string{},
                                       notes.empty()?site.diagnostic:notes));
         }

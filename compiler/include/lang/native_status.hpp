@@ -33,9 +33,11 @@ inline constexpr std::string_view list_owner_tag="list-owner-v1\n";
 inline constexpr std::string_view list_uses_tag="list-uses-v1\n";
 // One source operation may detach for either reason on successive calls.
 // Length-frame the optional origin so no source path is a delimiter.
+inline constexpr std::string_view list_parameter_tag="list-parameter-v1\n";
 inline constexpr std::string_view list_origin_tag="list-origin-v1\n";
 inline std::string_view list_hints(std::string_view raw,detail::CostKind mode) {
     using K=detail::CostKind;
+    if (raw.starts_with(list_parameter_tag)) raw.remove_prefix(list_parameter_tag.size());
     if (raw.starts_with(list_origin_tag)) {
         raw.remove_prefix(list_origin_tag.size());
         std::size_t length{};

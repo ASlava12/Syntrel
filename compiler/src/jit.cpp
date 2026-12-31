@@ -1,5 +1,6 @@
 #include "inferred_errors.hpp"
 #include "lang/call_trace.hpp"
+#include "lang/native_status.hpp"
 #include "lang/jit.hpp"
 #include "lang/bigint_runtime.h"
 #include "lang/float_runtime.h"
@@ -180,7 +181,8 @@ struct CostScope {
             const auto& span=sites.at(site-1).span;
             auto* origin=scope->caller?&sites.at(scope->caller-1).span:nullptr;
             if (bytes || category==K::Text || category==K::Bytes) {
-                auto& row=scope->costs->record(span,operation,detail::cost_mode(category),bytes,origin);
+                bool parameter=category==K::DetachNonlocal && sites.at(site-1).diagnostic==list_parameter_tag;
+                auto& row=scope->costs->record(span,operation,detail::cost_mode(category),bytes,origin,parameter);
                 row.buffers.add(category,bytes,capacity,copied);
                 if (category==K::DetachShared || category==K::DetachNonlocal || category==K::Materialize)
                     row.explain(sites.at(site-1).list_hints(category==K::DetachNonlocal));

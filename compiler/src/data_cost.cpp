@@ -426,8 +426,14 @@ static void nonlocal_sources(const VerifiedModule& module,const Function& fn,Lis
         const auto* span=it->second.span;
         const auto* inst=it->second.inst;
         auto& notes=result[update->result.id].nonlocal;
-        if (!inst) notes.push_back({"list received as a parameter of this function",*span});
-        else if (is_call(inst->op)) {
+        if (!inst) {
+            const auto index=static_cast<std::size_t>(it->second.binding-fn.parameters.data());
+            if (index<fn.visible_parameter_count()) {
+                result[update->result.id].parameter=index+1;
+                notes.push_back({"list received as a parameter of this function (argument "+
+                                 std::to_string(index+1)+")",*span});
+            } else notes.push_back({"list captured by this function",*span});
+        } else if (is_call(inst->op)) {
             notes.push_back({"list received from this call",*span});
             if (inst->op==Op::Call) {
                 const auto& callee=module.function(inst->callee);

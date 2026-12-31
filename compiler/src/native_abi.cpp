@@ -258,6 +258,9 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
             mode==detail::CostKind::Materialize) {
             auto notes=detail->list_hints(mode==detail::CostKind::DetachNonlocal);
             related.assign(notes.begin(),notes.end());
+            auto caller=detail::ProcessFailure::work_caller();
+            if (detail->diagnostic==list_parameter_tag && caller && caller<=entry.sites.size())
+                related.push_back({"argument passed here",entry.sites[caller-1].span});
         }
     }
     lang::detail::CallTrace::visit([&](uint32_t id,const char* label) {

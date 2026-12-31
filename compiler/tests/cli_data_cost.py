@@ -243,6 +243,49 @@ change({flag})
                       "val b = [a]\na.append(3)\nassert b.length() == 1\n")
     for report in check_credit(430, "append (detach nonlocal) needs 152 logical bytes, 142 remaining"):
         assert owner not in report, report
+    # Distinguish the caller of the second, more expensive update. Direct
+    # candidates belong in the plan, while runtime errors need the actual call.
+    parameters = lesson.with_name("data_cost_parameter.lsyn").read_text()
+    indirect = parameters.replace("var small", "val apply: (Int, inout List[Int]) -> Unit effects [mutate] = add\nvar small")
+    indirect = indirect.replace("\nadd(", "\napply(")
+    denied_parameter = "append (detach nonlocal) needs 232 logical bytes, 24 remaining"
+    for program, line in [(parameters, 7), (indirect, 8)]:
+        source.write_text(program)
+        plan = run("check", "--data-cost", source)[1]
+        assert "argument 2" in plan, plan
+        if program == parameters:
+            assert plan.count("possible caller (argument 2)") == 2, plan
+        for flags in ([], ["--trace"]):
+            for report in check_credit(400, denied_parameter, flags):
+                assert "argument 2" in report and "main.lsyn:2:5" in report, report
+                assert report.count(f"main.lsyn:{line}:1") == 1 and f"main.lsyn:{line-1}:1" not in report, report
+                assert ("argument passed here" in report) == (not flags), report
+                assert ("called from:" in report) == bool(flags), report
+
+    # A worker's inner call must survive both the task join and the unwind
+    # of the surrounding function.
+    source.write_text("""function change(inout items: List[Int]):
+    items.append(3)
+
+function sum(n: Int) -> UInt[64]:
+    var a = [n]
+    change(inout a)
+    return a.length()
+
+function fork() -> UInt[64]:
+    effects [suspend]
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => sum(2))
+        val last = group.spawn(() => sum(3))
+        (group.join(first), group.join(last))
+    return a + b
+
+assert fork() == 4
+""")
+    for report in check_credit(180, "append (detach nonlocal) needs 112 logical bytes, 18 remaining"):
+        assert report.count("argument passed here") == 1 and "main.lsyn:6:5" in report, report
+        assert "main.lsyn:17:" not in report, report
+
     received = "list received from this call"
     returned = "value returned here"
     modes = lesson.with_name("data_cost_modes.lsyn").read_text()
@@ -741,6 +784,15 @@ with tempfile.TemporaryDirectory() as work:
                                       if not line.startswith("   |")], built
         return interpreted, native, built
 
+    for program, line in [(parameters, 7), (indirect, 8)]:
+        source.write_text(program)
+        for report in profiles():
+            assert "list work: 608" in report and report.count("inside:") == 2, report
+            assert report.count("main.lsyn:2:5") == 2 and report.count("argument 2") == 2, report
+            for cost, number in [(232, line), (112, line - 1)]:
+                row = report.split(f"append (detach nonlocal) | {cost} bytes | calls 1", 1)[1]
+                assert f"main.lsyn:{number}:1" in row.split("inside:", 1)[0], report
+
     # Profiled executables carry the same explanations without a work limit
     # or access to the original source. Both modes can occur at one site.
     for example, labels in [
@@ -839,10 +891,14 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_branch.lsyn", None, ("9:16", "7:5"), "parameter used here", "    return ", "2:12"),
         ("data_cost_modes.lsyn", None, ("7:17", "14:5"), returned, "    return ", "2:5"),
         ("data_cost_modes.lsyn", "584", ("7:17", "14:5"), returned, "    return ", "2:5"),
+        ("data_cost_parameter.lsyn", "400", ("2:5", "1:1"), "argument passed here", "add(5,", "7:1"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "data_cost_condition.lsyn":
             branch = branch.replace("if remember:\n", "if remember:\n\n")
+        if example == "data_cost_parameter.lsyn":
+            branch = branch.replace("\n\n", "\n", 1).replace("assert small", "\nassert small")
+            line = "6:1"
         row, column = line.split(":")
         source.write_text(branch)
         options = ["--list-work-bytes", limit] if limit else ["--data-cost"]

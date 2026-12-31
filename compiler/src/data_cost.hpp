@@ -14,6 +14,7 @@ bool collection_update(const Instruction& inst);
 struct ListOwner {
     std::vector<RelatedSpan> notes;
     bool conditional{};
+    std::size_t parameter{}; // one-based visible argument, zero for other origins
     std::vector<RelatedSpan> nonlocal;
     const auto& for_detach(bool from_outside) const {return from_outside?nonlocal:notes;}
 };

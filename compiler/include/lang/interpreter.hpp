@@ -40,7 +40,7 @@ struct DataCosts {
     };
     std::map<Site,Row> sites;
     Row& record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,
-                const Span* caller=nullptr);
+                const Span* caller=nullptr,bool parameter=false);
 };
 
 enum class FileAccess {Unavailable,Local,LocalWithStdin};

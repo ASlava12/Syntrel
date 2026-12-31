@@ -154,6 +154,16 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
     struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners;};
     std::map<Key,Site> sites;
+    // A plan has no execution history. Show a bounded set of direct callers
+    // and leave dynamic dispatch to the runtime profile.
+    std::unordered_map<std::string_view,std::vector<const Span*>> callers;
+    for (const auto& fn:module.get().functions)
+        for (const auto& block:fn.blocks)
+            for (const auto& inst:block.instructions)
+                if (inst.op==Op::Call && !inst.span.file.empty() && inst.span.file.front()!='<') {
+                    auto& calls=callers[inst.callee];
+                    if (calls.size()<3) calls.push_back(&inst.span);
+                }
     for (const auto& fn:module.get().functions) {
         auto copies=detail::growing_copies(fn);
         const auto owners=detail::list_owners(module,fn);
@@ -173,6 +183,9 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
                         notes=owner.notes;
                         for (const auto& note:owner.nonlocal)
                             notes.push_back({note.label+" (possible nonlocal input)",note.span});
+                        if (owner.parameter)
+                            for (auto* span:callers[fn.name])
+                                notes.push_back({"possible caller (argument "+std::to_string(owner.parameter)+")",*span});
                     }
                 };
                 if (detail::collection_update(inst)) {

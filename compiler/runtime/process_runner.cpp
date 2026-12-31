@@ -38,8 +38,13 @@ int critical(const syntrel_process_metadata& info,int32_t status,uint32_t site) 
     if (text.location==lang::NativeLocation::Entry || (text.location==lang::NativeLocation::SiteOrEntry && !detail))
         location(info.entry);
     else if (detail && text.location!=lang::NativeLocation::None) location(*detail);
-    if (status==SYNTREL_LIST_WORK && detail)
-        std::cerr<<lang::list_hints(view(detail->diagnostic),lang::detail::ProcessFailure::work_mode());
+    if (status==SYNTREL_LIST_WORK && detail) {
+        auto raw=view(detail->diagnostic);
+        std::cerr<<lang::list_hints(raw,lang::detail::ProcessFailure::work_mode());
+        auto caller=lang::detail::ProcessFailure::work_caller();
+        if (raw.starts_with(lang::list_parameter_tag) && caller && caller<=info.site_count)
+            location(info.sites[caller-1],"argument passed here");
+    }
     lang::detail::CallTrace::visit([&](uint32_t id,const char* label) {
         if (id && id<=info.site_count) location(info.sites[id-1],label);
         else process_error("E_INTERNAL","invalid native caller site");
