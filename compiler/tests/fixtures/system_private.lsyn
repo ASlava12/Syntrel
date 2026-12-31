@@ -1,0 +1,18 @@
+from std import system
+
+@entry
+function main() -> Result[ExitStatus]:
+    if not system.stdin_is_terminal():
+        assert system.read_hidden_line().is_err()
+        assert system.create_private_directory("private")?
+        assert not system.create_private_directory("private")?
+        assert system.create_private_directory("ordinary").is_err()
+        assert system.create_private_directory("absent/child").is_err()
+        return Ok(ExitStatus(0))
+    match system.read_hidden_line():
+        case Ok(value):
+            assert value == "abc🌱"
+            stdout.write_line("ok")?
+        case Err(_):
+            stdout.write_line("cancel")?
+    return Ok(ExitStatus(0))

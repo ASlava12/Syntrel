@@ -30,6 +30,7 @@
 #if defined(__unix__) || defined(__APPLE__)
 #include <fcntl.h>
 #include <dirent.h>
+#include <termios.h>
 #include <time.h>
 #ifdef __APPLE__
 #include <libproc.h>
@@ -912,6 +913,101 @@ static int take_local_listener() {
 #endif
 
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+// Do not change permissions of existing directories. Reject a link at the leaf.
+static Reply create_private_directory(std::string_view path) {
+    if (path.empty() || path.find('\0')!=path.npos) return {2};
+#ifdef _WIN32
+    auto full=files::win::local_path(path,true);
+    files::win::PrivateFile security;
+    if (full.empty() || !security.prepare()) return {2};
+    if (CreateDirectoryW(full.c_str(),&security.attributes)) return {0,1};
+    if (GetLastError()!=ERROR_ALREADY_EXISTS) return {2};
+    DWORD flags=GetFileAttributesW(full.c_str());
+    if (flags==INVALID_FILE_ATTRIBUTES || !(flags&FILE_ATTRIBUTE_DIRECTORY) ||
+        (flags&FILE_ATTRIBUTE_REPARSE_POINT)) return {2};
+#else
+    std::string name(path);
+    while (name.size()>1 && name.back()=='/') name.pop_back();
+    if (::mkdir(name.c_str(),0700)==0) return {0,1};
+    struct stat st{};
+    if (errno!=EEXIST || ::lstat(name.c_str(),&st)!=0 || !S_ISDIR(st.st_mode)) return {2};
+#endif
+    return {0,0};
+}
+
+// One bounded line directly from a terminal. No fallback to redirected input.
+// Allocate before changing console state, and restore on every return path.
+static Reply hidden_line() {
+    constexpr size_t limit=65536;
+    std::string result;
+    result.reserve(limit);
+#ifdef _WIN32
+    HANDLE input=GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode=0;
+    std::wstring line;
+    line.reserve(limit);
+    if (!GetConsoleMode(input,&mode) ||
+        !SetConsoleMode(input,mode&~(ENABLE_ECHO_INPUT|ENABLE_LINE_INPUT|ENABLE_PROCESSED_INPUT)))
+        return {2};
+    bool complete=false;
+    for (;;) {
+        INPUT_RECORD event{};
+        DWORD count=0;
+        if (!ReadConsoleInputW(input,&event,1,&count) || !count) break;
+        if (event.EventType!=KEY_EVENT || !event.Event.KeyEvent.bKeyDown) continue;
+        const auto& key=event.Event.KeyEvent;
+        wchar_t ch=key.uChar.UnicodeChar;
+        if (ch==3 || ch==4 || key.wVirtualKeyCode==VK_ESCAPE) break;
+        if (ch==L'\r' || ch==L'\n') {complete=true;break;}
+        if (ch==L'\b') {
+            for (unsigned i=0;i<key.wRepeatCount && !line.empty();++i) {
+                bool low=line.back()>=0xdc00 && line.back()<=0xdfff;
+                line.pop_back();
+                if (low && !line.empty() && line.back()>=0xd800 && line.back()<=0xdbff)
+                    line.pop_back();
+            }
+        } else if (ch>=32) {
+            if (key.wRepeatCount>limit-line.size()) break;
+            line.append(key.wRepeatCount,ch);
+        }
+    }
+    if (!SetConsoleMode(input,mode) || !complete) return {2};
+    if (!line.empty()) {
+        result.resize(limit);
+        int n=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,line.data(),
+            static_cast<int>(line.size()),result.data(),static_cast<int>(limit),nullptr,nullptr);
+        if (!n) return {2};
+        result.resize(n);
+    }
+#else
+    termios previous{};
+    if (::tcgetattr(STDIN_FILENO,&previous)) return {2};
+    auto raw=previous;
+    raw.c_lflag&=~(ECHO|ECHONL|ICANON|ISIG|IEXTEN);
+    raw.c_cc[VMIN]=1;
+    raw.c_cc[VTIME]=0;
+    if (::tcsetattr(STDIN_FILENO,TCSAFLUSH,&raw)) return {2};
+    bool complete=false;
+    for (;;) {
+        unsigned char ch=0;
+        if (::read(STDIN_FILENO,&ch,1)!=1) break;
+        if (ch==3 || ch==4 || ch==27) break;
+        if (ch=='\r' || ch=='\n') {complete=true;break;}
+        if (ch==8 || ch==127) {
+            while (!result.empty() && (result.back()&0xc0)==0x80) result.pop_back();
+            if (!result.empty()) result.pop_back();
+        } else if (ch>=32) {
+            if (result.size()==limit) break;
+            result.push_back(static_cast<char>(ch));
+        }
+    }
+    int restored;
+    do {restored=::tcsetattr(STDIN_FILENO,TCSAFLUSH,&previous);} while (restored && errno==EINTR);
+    if (restored || !complete) return {2};
+#endif
+    return {0,0,std::move(result)};
+}
+
 // Read one name without enumerating the process environment. A successful
 // lookup uses value=1 even when the variable contains an empty string.
 static Reply environment_value(std::string_view name) {
@@ -1076,6 +1172,8 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
     if (op==42) return directory_entries(bytes);
     if (op==43) return directory_path(bytes);
     if (op==44) return environment_value(bytes);
+    if (op==45) return create_private_directory(bytes);
+    if (op==46) return hidden_line();
     if (op==40) {
         auto now=std::chrono::system_clock::now().time_since_epoch();
         auto millis=std::chrono::duration_cast<std::chrono::milliseconds>(now).count();

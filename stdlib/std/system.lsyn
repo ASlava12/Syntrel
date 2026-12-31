@@ -7,6 +7,22 @@ function exchange(data: Bytes, operation: UInt[64], token: UInt[64]) -> (UInt[64
     effects [io]
     return tcp_exchange(data, operation, token)
 
+## Create one directory with owner-only access. False means it already
+## exists. Existing permissions are not changed. The parent must exist.
+public function create_private_directory(path: Text) -> Result[Bool, Error]:
+    val (status, created, _) = exchange(path.encode_utf8(), 45, 0)
+    if status != 0:
+        return Err(Error.Unavailable)
+    return Ok(created == 1)
+
+## Read up to 64 KiB of UTF-8 without echo. Requires a terminal on stdin.
+## Ctrl-C, Escape, invalid encoding and overlong input fail without a value.
+public function read_hidden_line() -> Result[Text, Error]:
+    val (status, _, data) = exchange(b"", 46, 0)
+    if status != 0:
+        return Err(Error.Unavailable)
+    return data.decode_utf8().map_error(reason => Error.Unavailable)
+
 ## Read one UTF-8 environment variable. Missing and present-but-empty
 ## values are distinct. Invalid names or encodings return Unavailable.
 public function environment(name: Text) -> Result[Option[Text], Error]:
