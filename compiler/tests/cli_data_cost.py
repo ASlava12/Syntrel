@@ -314,8 +314,30 @@ assert large.length() == 5
                 assert location[0].endswith(f"main.lsyn:{line}:{col}"), report
                 if len(location) > 2:
                     assert location[2].strip() == "|"+(" " * col)+"^^^^^", report
-        for report in check_credit(400, denied_parameter, ["--trace"]):
-            assert f"main.lsyn:{line}:1" in report and "argument passed here" not in report, report
+        for flags in (["--trace"], ["--data-cost"], ["--data-cost", "--trace", "--steps", "10000"]):
+            for report in check_credit(400, denied_parameter, flags):
+                assert report.count("argument passed here:") == 1, report
+                assert report.split("argument passed here: ")[1].splitlines()[0].endswith(f"main.lsyn:{line}:{large}"), report
+                calls = [row for row in report.splitlines() if "called from:" in row]
+                assert len(calls) == 2 and calls[0].endswith("main.lsyn:6:5"), report
+                assert calls[1].endswith(f"main.lsyn:{line}:1"), report
+                if "--data-cost" in flags:
+                    assert "Data cost (partial)" in report and "list work: 376 " in report, report
+                    assert f"main.lsyn:{line}:{small}" in report and "232 bytes | calls" not in report, report
+
+    # An inner two-list call must not leak its argument into a trace
+    # when the actual source is a single-list call further out.
+    source.write_text(named.split("var small")[0] + """function wrapper(inout x: List[Int]):
+    var local = [1]
+    both(inout local, inout x)
+
+var large = [1, 2, 3, 4]
+wrapper(inout large)
+assert large.length() == 5
+""")
+    for report in check_credit(400, denied_parameter, ["--data-cost"]):
+        assert "argument passed here" not in report and report.count("called from:") == 3, report
+        assert "main.lsyn:13:1" in report, report
 
     indirect_relay = forwarded.replace("    add(value, inout xs)",
         "    val apply: (Int, inout List[Int]) -> Unit effects [mutate] = add\n    apply(value, inout xs)")
@@ -990,6 +1012,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_forward.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "push(5,", "13:1"),
         ("data_cost_forward.lsyn", "400", ("2:5", "1:1"), "argument passed here", "push(5,", "13:1"),
         ("data_cost_arguments.lsyn", "400", ("2:5", "1:1"), "argument passed here", "b = inout", "10:16"),
+        ("data_cost_arguments.lsyn", "400", ("2:5", "6:5", "10:1"), "Data cost (partial)", "b = inout", "10:16"),
         ("data_cost_arguments.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "b = inout", "10:16"),
     ]:
         branch = lesson.with_name(example).read_text()
@@ -1001,6 +1024,8 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         row, column = line.split(":")
         source.write_text(branch)
         options = ["--list-work-bytes", limit] if limit else ["--data-cost"]
+        if label == "Data cost (partial)":
+            options.append("--data-cost")
         with subprocess.Popen([cli, "build", *options, "--session", source, app],
                               stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as session:
             try:

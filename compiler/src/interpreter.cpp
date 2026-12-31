@@ -151,7 +151,7 @@ struct Frame {
     const Span* cost_caller{};
     const Frame* parent{}; // active frames live in a deque
     const Instruction* incoming{};
-    const Span* origin(std::size_t arg,std::size_t depth=detail::cost_call_depth) const {
+    const Span* origin(std::size_t arg,std::size_t depth=detail::cost_call_depth,bool argument_only=false) const {
         auto* frame=this;
         for (std::size_t i=1;i<depth && frame->parent && frame->incoming;++i) {
             auto* outer=frame->parent;
@@ -160,6 +160,7 @@ struct Frame {
             arg=next;
             frame=outer;
         }
+        if (argument_only && (!frame->incoming || arg>frame->incoming->argument_sites.size())) return nullptr;
         if (frame->incoming) return &frame->incoming->argument_site(arg);
         return frame->cost_caller;
     }
@@ -216,8 +217,9 @@ struct Budget {
                     if (auto it=owners.find(inst.result.id);it!=owners.end()) {
                         const auto& hints=it->second.for_detach(mode=="detach nonlocal");
                         notes.insert(notes.end(),hints.begin(),hints.end());
-                        if (!trace_calls && mode=="detach nonlocal" && it->second.parameter && frame->cost_caller)
-                            notes.push_back({"argument passed here",*frame->origin(it->second.parameter,SIZE_MAX)});
+                        if (mode=="detach nonlocal" && it->second.parameter)
+                            if (auto* at=frame->origin(it->second.parameter,SIZE_MAX,trace_calls))
+                                notes.push_back({"argument passed here",*at});
                     }
                 }
                 throw Diagnostic("E_LIMIT","List work budget exhausted",inst.span,std::move(notes));

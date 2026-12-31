@@ -600,7 +600,7 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
 // Replay the site order of Generator::function with today's spans and
 // messages. Only extra callee locations depend on the lowering decisions.
 void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObject& unit,
-                  std::vector<NativeSite>& sites,bool profile,bool explain_work,bool argument_sites) {
+                  std::vector<NativeSite>& sites,bool profile,bool explain_work) {
     const auto& reached=code.blocks.at(fn.name);
     const auto start=sites.size();
     auto extra=unit.callee_sites.begin();
@@ -615,7 +615,7 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
         for (std::size_t pc=0;pc<block.instructions.size();++pc) {
             const auto& inst=block.instructions[pc];
             sites.push_back(instruction_site(code,fn,n,pc,profile,explain_work,owners,[&](Reg r){return text.contains(r);}));
-            if (argument_sites)
+            if (explain_work)
                 for (const auto& span:inst.argument_sites) sites.push_back({span,fn.name,{},{}});
             if (inst.result.type.is_text()) text.insert(inst.result.id);
             if (extra!=unit.callee_sites.end() && *extra==sites.size()-start) {
@@ -1126,7 +1126,7 @@ class Generator {
     // a boundary, not a call with matching parameters.
     void work_caller(llvm::Value* record,unsigned location,const Function* outer=nullptr,
                      const Instruction* call=nullptr) {
-        if (!failure_details_ || process_limits_.trace_calls || process_limits_.list_work_bytes==SIZE_MAX) return;
+        if (!failure_details_ || process_limits_.list_work_bytes==SIZE_MAX) return;
         using Info=detail::ProcessFailure;
         auto* flags=b_.CreateLoad(i32(),failure_field(record,1));
         auto target=Info::ListWork | (static_cast<uint32_t>(detail::CostKind::DetachNonlocal)<<Info::ModeShift);
@@ -1147,10 +1147,13 @@ class Generator {
                 if (auto param=detail::forwarded_parameter(*outer,*call,i))
                     next=b_.CreateSelect(b_.CreateICmpEQ(arg,b_.getInt32(i)),b_.getInt32(param),next);
         }
-        llvm::Value* selected=site_number(location);
+        // The trace already contains whole call sites. Publish an extra
+        // position only when it selects a specific argument of that call.
+        llvm::Value* selected=process_limits_.trace_calls?b_.getInt32(0):site_number(location);
         if (call && !call->argument_sites.empty()) {
-            auto* valid=b_.CreateICmpULE(arg,b_.getInt32(call->argument_sites.size()));
-            selected=b_.CreateSelect(valid,b_.CreateAdd(selected,arg),selected);
+            auto* valid=b_.CreateAnd(b_.CreateIsNotNull(arg),
+                                    b_.CreateICmpULE(arg,b_.getInt32(call->argument_sites.size())));
+            selected=b_.CreateSelect(valid,b_.CreateAdd(site_number(location),arg),selected);
         }
         auto* caller=b_.CreateShl(b_.CreateZExt(selected,i64()),Info::CallerShift);
         auto* op=b_.CreateAnd(word,b_.getInt64(UINT32_MAX));
@@ -1203,7 +1206,7 @@ class Generator {
     void guard_code(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,llvm::Value* failure,
                     Type return_type,std::optional<Op> work_op={}) {
         uint32_t parameter=0;
-        if (failure_details_ && work_op && location && !process_limits_.trace_calls) {
+        if (failure_details_ && work_op && location) {
             std::string_view raw=entry_.sites.at(location-1).diagnostic;
             if (raw.starts_with(list_parameter_tag)) {
                 raw.remove_prefix(list_parameter_tag.size());
@@ -3692,10 +3695,8 @@ class Generator {
     }
     void trace_caller(const Function& f,const Instruction& inst,llvm::Value* error_site,unsigned location,llvm::Value* synthetic) {
         if (detail::iteration_core(f)) return;
-        if (!process_limits_.trace_calls) {
-            work_caller(error_site,location,&f,&inst);
-            return;
-        }
+        work_caller(error_site,location,&f,&inst);
+        if (!process_limits_.trace_calls) return;
         auto* primary=b_.CreateSelect(synthetic,error_site,null());
         runtime("syntrel_trace_frame",b_.getVoidTy(),{ptr(),i32()},{primary,site_number(location)});
     }
@@ -3851,8 +3852,7 @@ class Generator {
                 entry_.sites.back().nonlocal_count=info.nonlocal_count;
                 // Keep parameter order adjacent to the call for work_caller
                 // and replay_sites. Calls end any prepaid run of steps.
-                if (!inst.argument_sites.empty() && (profile_costs_ ||
-                    (failure_details_ && process_limits_.list_work_bytes!=SIZE_MAX && !process_limits_.trace_calls))) {
+                if (explain_work && !inst.argument_sites.empty()) {
                     for (const auto& span:inst.argument_sites) site(span,f.name);
                     if (compact_sites()) argument_counts_[location]=inst.argument_sites.size();
                 }
@@ -6199,8 +6199,7 @@ static ProcessObjectBuild partitioned_process(const NativeGraph& code,
             for (const auto& type:unit.descriptors)
                 plan.descriptors.try_emplace(Partition::descriptor(type),type);
             bool limited=options.failure_details && options.process_limits.list_work_bytes!=SIZE_MAX;
-            replay_sites(code,*fn,unit,merged.sites,profile,profile || limited,
-                         profile || (limited && !options.process_limits.trace_calls));
+            replay_sites(code,*fn,unit,merged.sites,profile,profile || limited);
             units.push_back(found->second);
             ++reused;
         } else {
