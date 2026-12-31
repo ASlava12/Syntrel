@@ -8,6 +8,14 @@ function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     assert unicode.is_alphanumeric('九') and unicode.is_alphanumeric('½')
     assert unicode.is_alphanumeric('я') and unicode.is_alphanumeric('𐐀')
     assert not unicode.is_alphanumeric('_') and not unicode.is_alphanumeric('🙂')
+    assert unicode.find_folded(b"AbCAbC", "BC") == Some((1 as UInt[64], 3 as UInt[64]))
+    assert unicode.find_folded("🦀 Straße!".encode_utf8(), "STRASSE") == Some((5 as UInt[64], 12 as UInt[64]))
+    assert unicode.find_folded("ß".encode_utf8(), "s") == Some((0 as UInt[64], 2 as UInt[64]))
+    assert unicode.find_folded("K!".encode_utf8(), "k!") == Some((0 as UInt[64], 4 as UInt[64]))
+    assert unicode.find_folded(b"a\xffb", "ab").is_none()
+    assert unicode.find_folded(b"\xffaaAAAb", "aaab") == Some((3 as UInt[64], 7 as UInt[64]))
+    assert unicode.find_folded(b"\xf0\x9f", "�").is_none()
+    assert unicode.find_folded(b"", "") == Some((0 as UInt[64], 0 as UInt[64]))
     if args.length() == 1:
         if case Some(input) = files.read_text(args[0]).ok():
             stdout.write(unicode.case_fold(input))?
