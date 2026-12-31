@@ -1,0 +1,88 @@
+module std.timestamp
+
+type I = Int[64]
+type U = UInt[64]
+
+# UTC instant relative to 1970-01-01. The fractional part is always positive or zero.
+public struct Instant:
+    seconds: I
+    nanos: U = 0
+
+public function before(a: Instant, b: Instant) -> Bool:
+    return a.seconds < b.seconds or (a.seconds == b.seconds and a.nanos < b.nanos)
+
+function digits(borrow data: Bytes, start: U, count: U) -> Option[I]:
+    if start > data.byte_length() or count > data.byte_length() - start:
+        return None
+    var value: I = 0
+    for i in range(start, start + count):
+        if data[i] < 48 or data[i] > 57:
+            return None
+        value = value * 10 + ((data[i] - 48) as I)
+    return Some(value)
+
+# Gregorian date, rejecting invalid month lengths before doing calendar arithmetic.
+function days(year: I, month: I, day: I) -> Option[I]:
+    if month < 1 or month > 12 or day < 1:
+        return None
+    val leap = year % 4 == 0 and (year % 100 != 0 or year % 400 == 0)
+    var lengths: List[I] = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if leap:
+        lengths[1] = 29
+    val index = (month - 1).try_as::[U]().ok()?
+    if day > lengths[index]:
+        return None
+    # Count leap days since year zero, including the leap year 0000.
+    var result = year * 365 + (year + 3) // 4 - (year + 99) // 100 + (year + 399) // 400 - 719528
+    for i in range(0 as U, index):
+        result += lengths[i]
+    return Some(result + day - 1)
+
+# YYYY-MM-DD[Tt ]hh:mm:ss[.fraction](Z|+hh:mm|-hh:mm).
+# Also accept comma fractions and compact numeric offsets. No implicit zone,
+# leap seconds or rounding of fractions longer than nine digits.
+public function parse_zoned(label: Text) -> Option[Instant]:
+    val n = label.byte_length()
+    if n < 20 or n > 35:
+        return None
+    val d = label.encode_utf8()
+    if d[4] != 45 or d[7] != 45 or (d[10] != 84 and d[10] != 116 and d[10] != 32) or d[13] != 58 or d[16] != 58:
+        return None
+    val date = days(digits(d, 0, 4)?, digits(d, 5, 2)?, digits(d, 8, 2)?)?
+    val hour = digits(d, 11, 2)?
+    val minute = digits(d, 14, 2)?
+    val second = digits(d, 17, 2)?
+    if hour > 23 or minute > 59 or second > 59:
+        return None
+    var pos: U = 19
+    var nanos: U = 0
+    if d[pos] == 46 or d[pos] == 44:
+        pos += 1
+        while pos < n and d[pos] >= 48 and d[pos] <= 57:
+            if pos >= 29:
+                return None
+            nanos = nanos * 10 + ((d[pos] - 48) as U)
+            pos += 1
+        if pos == 20 or pos == n:
+            return None
+        for i in range(pos, 29 as U):
+            nanos *= 10
+    var seconds = date * 86400 + hour * 3600 + minute * 60 + second
+    if d[pos] == 90 or d[pos] == 122:
+        if n != pos + 1:
+            return None
+    else:
+        if d[pos] != 43 and d[pos] != 45:
+            return None
+        if n != pos + 5 and (n != pos + 6 or d[pos + 3] != 58):
+            return None
+        val h = digits(d, pos + 1, 2)?
+        val m = digits(d, n - 2, 2)?
+        if h > 23 or m > 59:
+            return None
+        val shift = h * 3600 + m * 60
+        if d[pos] == 43:
+            seconds -= shift
+        else:
+            seconds += shift
+    return Some(Instant(seconds, nanos))

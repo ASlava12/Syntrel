@@ -1,0 +1,14 @@
+from std.timestamp import parse_zoned, before, Instant
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    val zero = parse_zoned("1970-01-01T00:00:00Z").value_or(Instant(1))
+    assert zero.seconds == 0 and zero.nanos == 0
+    val early = parse_zoned("1969-12-31T23:59:59.999999999z").value_or(zero)
+    assert early.seconds == -1 and early.nanos == 999999999 and before(early, zero)
+    val later = parse_zoned("1970-01-01 03:00:00,015+0300").value_or(zero)
+    assert later.seconds == 0 and later.nanos == 15000000 and before(zero, later)
+    assert parse_zoned("2000-02-29T19:00:00-05:00").value_or(zero).seconds == 951868800
+    for bad in ["1900-02-29T00:00:00Z", "2024-04-31T00:00:00Z", "2024-01-01T00:00:00", "2000-01-01T00:00:00.Z", "2000-01-01T00:00:00.1234567890Z", "2000-01-01T00:00:00+24:00", "2000-01-01T00:00:00+00:60", "2000-01-01T00:00:00+"]:
+        assert parse_zoned(bad).is_none()
+    return Ok(ExitStatus(0))

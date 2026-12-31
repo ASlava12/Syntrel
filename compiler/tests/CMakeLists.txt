@@ -886,6 +886,8 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_digest.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_system COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_system.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_timestamp COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_timestamp.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_unicode COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_unicode.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_blake3 COMMAND "${Python3_EXECUTABLE}"
