@@ -925,11 +925,30 @@ void explain_length(BlobNotes& notes,Reg id,const LengthPath& path) {
     }
 }
 
+// Field totals describe output bytes, not the cost of constructing operands.
+struct Contribution {
+    enum Kind { Field, Items, Separators, Rest };
+    PayloadBounds bytes;
+    const Instruction* source;
+    Kind kind;
+    bool operator==(const Contribution&) const=default;
+};
+
 // A straight range may depend on one loop-carried value, once.
 struct BlobSize {
     PayloadBounds bytes{},parts{1};
     std::optional<Reg> root{};
     LengthPath path{};
+    const Instruction* source{};
+    std::vector<Contribution> fields{};
+
+    void include(const BlobSize& other) {
+        if (path!=other.path) path.clear();
+        if (source!=other.source) source=nullptr;
+        if (fields!=other.fields) fields.clear();
+        bytes.include(other.bytes);
+        parts.include(other.parts);
+    }
 };
 using BlobFacts=std::unordered_map<Reg,BlobSize>;
 
@@ -1269,6 +1288,58 @@ std::optional<BlobSize> blob_result(const Instruction& inst,const BlobFacts& fac
     return result;
 }
 
+// Retain the first five components and an aggregate tail. A final list
+// separator total always has its own slot, even for long lists.
+void trace_fields(BlobSize& result,const Instruction& inst,const BlobFacts& facts) {
+    result.source=&inst;
+    if (result.root || inst.op==Op::Constant) return;
+    auto append=[&](Contribution item) {
+        if (result.fields.size()<5)
+            result.fields.push_back(item);
+        else {
+            if (result.fields.size()==5) result.fields.push_back({0,&inst,Contribution::Rest});
+            // Nonnegative sub-sums fit because blob_result checked the total.
+            result.fields.back().bytes.add(item.bytes);
+        }
+    };
+    auto add_part=[&](const BlobSize& part,bool list) {
+        if (list && !part.parts.hi) return;
+        // A list element is one field, even when built by concatenation.
+        if (!part.fields.empty() && (list || inst.result.type.is_blob())) {
+            for (const auto& field:part.fields) append(field);
+        } else append({part.bytes,part.source?part.source:&inst,list?Contribution::Items:Contribution::Field});
+    };
+    if (inst.op==Op::JoinList) {
+        const auto& list=facts.at(inst.operands[1]);
+        add_part(list,true);
+        if (list.parts.hi>1) {
+            const auto& sep=facts.at(inst.operands[0]);
+            PayloadBounds total{result.bytes.lo-list.bytes.lo,result.bytes.hi-list.bytes.hi};
+            result.fields.push_back({total,sep.source?sep.source:&inst,Contribution::Separators});
+        }
+    } else if (inst.op==Op::Add || inst.op==Op::TextJoin || inst.op==Op::List ||
+               inst.op==Op::ListAppend || inst.op==Op::ListAppendCow) {
+        for (auto arg:inst.operands) {
+            const bool list=inst.result.type.is_list() &&
+                (inst.op==Op::Add || (inst.op!=Op::List && arg==inst.operands.front()));
+            add_part(facts.at(arg),list);
+        }
+    }
+}
+
+void explain_fields(BlobNotes& notes,Reg id,const BlobSize& size) {
+    unsigned index=0;
+    for (const auto& part:size.fields) {
+        std::string label=part.kind==Contribution::Separators?"separators":
+                          part.kind==Contribution::Items?"list items":
+                          part.kind==Contribution::Rest?"remaining components":"field "+std::to_string(++index);
+        label+=": "+std::to_string(part.bytes.lo);
+        if (!part.bytes.exact()) label+=" to "+std::to_string(part.bytes.hi);
+        label+=part.bytes==PayloadBounds{1}?" byte":" bytes";
+        notes[id].push_back({std::move(label),part.source->span});
+    }
+}
+
 std::string blob_report(PayloadBounds first,PayloadBounds step,std::uint64_t trips,
                         bool loop,std::optional<std::size_t> limit) {
     if (!trips) return "range payload copied: 0 bytes | 0 iterations";
@@ -1382,11 +1453,7 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                 auto dest=facts.find(target);
                 if (dest==facts.end()) continue;
                 if (source==facts.end() || dest->second.root!=source->second.root) facts.erase(dest);
-                else {
-                    if (dest->second.path!=source->second.path) dest->second.path.clear();
-                    dest->second.bytes.include(source->second.bytes);
-                    dest->second.parts.include(source->second.parts);
-                }
+                else dest->second.include(source->second);
             } else if (source!=facts.end()) facts.emplace(target,source->second);
         }
     };
@@ -1409,7 +1476,10 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                         if (limit && size.hi>*limit) {
                             text+=size.lo>*limit?" | result above ":" | upper bound above ";
                             text+="--blob-bytes limit "+std::to_string(*limit);
-                            if (notes) explain_length(*notes,inst.result.id,output->path);
+                            if (notes) {
+                                explain_length(*notes,inst.result.id,output->path);
+                                explain_fields(*notes,inst.result.id,*output);
+                            }
                         }
                         reports.emplace(inst.result.id,std::move(text));
                     }
@@ -1423,13 +1493,19 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                 size=BlobSize{{conversion.range.lo,std::min(conversion.range.hi,conversion.capacity)}};
                 if (notes && inst.operands.size()==2)
                     size->path=length_step(inst,conversion.range.path);
+                if (notes) size->source=&inst;
                 if (!conversion.exact()) {
                     // Forward the interval while preserving the prefix diagnostic below.
                     facts.emplace(inst.result.id,*size);
                     continue;
                 }
-            } else size=blob_result(inst,facts);
-            if (!size) continue;
+            } else {
+                size=blob_result(inst,facts);
+                if (!size) continue;
+                if (notes) trace_fields(*size,inst,facts);
+            }
+            if (notes && limit && size->bytes.hi>*limit && inst.result.type.is_blob())
+                explain_fields(*notes,inst.result.id,*size);
             facts.emplace(inst.result.id,*size);
             if (returned || !inst.result.type.is_blob() || inst.op==Op::Constant) continue;
             if (sites) sites->push_back(inst.result.id);
@@ -1554,11 +1630,7 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
             auto it=facts.find(*block.exit.value);
             if (it==facts.end() || it->second.root) {returned->reset();break;}
             if (!*returned) *returned=it->second;
-            else {
-                if ((*returned)->path!=it->second.path) (*returned)->path.clear();
-                (*returned)->bytes.include(it->second.bytes);
-                (*returned)->parts.include(it->second.parts);
-            }
+            else (*returned)->include(it->second);
         }
         return {};
     }

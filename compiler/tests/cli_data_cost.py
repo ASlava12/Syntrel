@@ -1776,6 +1776,9 @@ assert pack(a, 6).byte_length() == 19
     report = plan_for(packet_bounds, "--blob-bytes", "16")
     assert "output size: 2 to 14 bytes" in report and report.count("may exceed") == 1, report
     assert "output size: 7 to 19 bytes | may exceed --blob-bytes limit 16" in report, report
+    assert "field 2: 2 to 14 bytes: " in report and "main.lsyn:4:22" in report, report
+    assert report.count("field 1: 2 bytes: ") == report.count("separators: 2 bytes: ") == 2, report
+    assert "field 2: 14 bytes: " in report.split("return size: 19 bytes")[-1], report
     for mode in ("start", "start-jit"):
         error = run(mode, "--blob-bytes", "16", source, error="E_LIMIT")[1]
         assert "main.lsyn:5:12" in error, error
@@ -2041,6 +2044,37 @@ ignore a.to_bytes(count({n}))
 
     check_length_calls()
 
+    def check_fields():
+        text = """val part = "я"
+var fields = [part, "abc"] + ["😊", part]
+fields.append("x")
+assert "—".join(fields).byte_length() == 24
+"""
+        report = plan_for(text, "--blob-bytes", "23")
+        for i, size in enumerate((2, 3, 4, 2, 1), 1):
+            assert f"field {i}: {size} byte" in report, report
+        assert "separators: 12 bytes:" in report and report.count("main.lsyn:1:12") == 2, report
+        for profile in profiles():
+            assert "Text join (output) | 24 bytes" in profile, profile
+        for flags in ((), ("--blob-bytes", "24")):
+            quiet = plan_for(text, *flags)
+            assert "field 1:" not in quiet and "separators: 12" not in quiet, quiet
+
+        report = plan_for("""val parts = [b"a", b"b", b"c", b"d", b"e", b"fg", b"hij", b"klmn"]
+assert b"|".join(parts).byte_length() == 21
+""", "--blob-bytes", "20")
+        assert "field 5: 1 byte:" in report and "field 6:" not in report, report
+        assert "remaining components: 9 bytes:" in report and "separators: 7 bytes:" in report, report
+
+        report = plan_for("""val a = array.fill(65 as UInt[8], 32)
+val packet = b"x" + a.to_bytes(6) + b"END"
+assert packet.byte_length() == 10
+""", "--blob-bytes", "9")
+        assert report.count("field 1: 1 byte:") == 1 and "field 2: 6 bytes:" in report, report
+        assert "field 3: 3 bytes:" in report and "main.lsyn:2:21" in report, report
+
+    check_fields()
+
     variable_join = """function frame(borrow a: Array[UInt[8], 32], flag: Bool, n: UInt[64]) -> Bytes:
     requires n <= 3
     val parts = if flag:
@@ -2056,6 +2090,8 @@ assert frame(a, false, 3).byte_length() == 9
 """
     report = plan_for(variable_join, "--blob-bytes", "8")
     assert "output size: 1 to 9 bytes | may exceed" in report, report
+    assert "list items: 1 to 3 bytes:" in report and "separators: 0 to 6 bytes:" in report, report
+    assert "field 1:" not in report, report
     for report in profiles():
         assert "Bytes join (output) | 10 bytes | calls 2 | max 9" in report, report
     report = plan_for("""function edges(borrow sep: Bytes) -> Bytes:
