@@ -1,0 +1,16 @@
+from std import unicode
+
+@entry
+function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
+    assert unicode.case_fold("Straße Σςσ ЁЖ İ Ａ 𐐀") == "strasse σσσ ёж i̇ ａ 𐐨"
+    assert unicode.case_fold("ﬀßABC") == "ffssabc"
+    assert unicode.case_fold("aBc123") == "abc123"
+    assert unicode.is_alphanumeric('九') and unicode.is_alphanumeric('½')
+    assert unicode.is_alphanumeric('я') and unicode.is_alphanumeric('𐐀')
+    assert not unicode.is_alphanumeric('_') and not unicode.is_alphanumeric('🙂')
+    if args.length() == 1:
+        if case Some(input) = files.read_text(args[0]).ok():
+            stdout.write(unicode.case_fold(input))?
+        else:
+            return Ok(ExitStatus(1))
+    return Ok(ExitStatus(0))
