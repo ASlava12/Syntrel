@@ -71,6 +71,42 @@ for example, limit, work, position in ((lesson, 392, 352, ":6:5"),
 
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "main.lsyn"
+    bounds = "E_INDEX if reached"
+    def check_index_plan(program, failure):
+        source.write_text(program)
+        assert not run("check", source)[1]
+        plan = run("check", "--data-cost", source)[1]
+        assert plan.count(bounds) == int(failure), (program, plan)
+        assert plan.count("length computed here") == int(failure), plan
+        run("start", source, error="E_INDEX" if failure else None)
+        return plan
+
+    last = lesson.with_name("index_length.lsyn").read_text()
+    check_index_plan(last, False)
+    plan = check_index_plan(last.replace("count - 1", "count"), True)
+    assert "main.lsyn:5:17" in plan and "main.lsyn:2:17" in plan, plan
+    for expr in ("[1, 2]", "array.fill(1, 2)", '"я🌱"', 'b"abc"'):
+        method = "scalar_length" if expr.startswith('"') else "byte_length" if expr.startswith('b') else "length"
+        check_index_plan(f"val a = {expr}\nignore a[a.{method}()]\n", True)
+    assert "byte length" in check_index_plan('val a = "🌱"\nignore a[a.byte_length()]\n', True)
+    prefix = "var a = [1, 2]\nval n = a.length()\n"
+    for operation in ("a[n] = 4", "ignore a.remove_at(n)", "val x = a.remove_at(n)\nignore x"):
+        check_index_plan(prefix + operation + "\n", True)
+    for operation in ("a.insert(n, 4)", "ignore a.get(n)", "ignore a[0:n]",
+                      "a.append(3)\nignore a[n]", "val b = [1, 2, 3]\nignore b[n]"):
+        check_index_plan(prefix + operation + "\n", False)
+    loop = prefix + """var i = 0
+while i < 2:
+    if i > 0:
+        ignore a[n]
+    a.append(4)
+    i = i + 1
+"""
+    check_index_plan(loop, False)
+    check_index_plan(loop.replace("    a.append(4)\n", ""), True)
+    crowded = "var b = [0]\n" + "b.append(1)\n" * 24 + prefix + "ignore a[n]\n"
+    assert "showing 20 of 25" in check_index_plan(crowded, True)
+
     # Match the entire first error, including the denied operation and
     # exact remaining credit. No profiling flag is needed.
     def check_credit(limit, expected, flags=()):

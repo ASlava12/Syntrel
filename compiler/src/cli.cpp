@@ -152,7 +152,7 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
-    struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0;};
+    struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0; const Instruction* length=nullptr;};
     std::map<Key,Site> sites;
     // A plan has no execution history. Show a bounded set of direct callers
     // and leave dynamic dispatch to the runtime profile.
@@ -168,15 +168,24 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     for (const auto& fn:module.get().functions) {
         auto copies=detail::growing_copies(fn);
         const auto owners=detail::list_owners(module,fn);
+        const detail::LengthIndices indices(fn);
         for (BlockId id=0;id<fn.blocks.size();++id) {
             const auto& block=fn.blocks[id];
             for (std::size_t pc=0;pc<block.instructions.size();++pc) {
                 const auto& inst=block.instructions[pc];
                 const auto& at=inst.span;
                 const bool growing=copies.contains(inst.result.id);
+                if (auto length=indices.failure(inst);length && !at.file.empty() && at.file.front()!='<') {
+                    // UTF-8 byte length is at least the number of scalar values.
+                    auto label=length->op==Op::ByteLength?
+                        "E_INDEX if reached: byte length is outside the valid index range":
+                        "E_INDEX if reached: index equals the sequence length";
+                    sites.try_emplace({0,at.file,at.begin,at.end,label},Site{&fn,id,pc,false,{},0,length});
+                    continue;
+                }
                 auto report=[&](unsigned priority,std::string_view label) {
                     if (at.file.empty() || at.file.front()=='<') return;
-                    auto [it,added]=sites.try_emplace({growing?0:priority+1,at.file,at.begin,at.end,label},
+                    auto [it,added]=sites.try_emplace({growing?1:priority+2,at.file,at.begin,at.end,label},
                                                       Site{&fn,id,pc,growing,{}});
                     if (added && owners.contains(inst.result.id)) {
                         const auto& owner=owners.at(inst.result.id);
@@ -213,7 +222,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
             }
         }
     }
-    std::cerr<<"Data plan | collection updates, slices and joins | no execution\n";
+    std::cerr<<"Data plan | collection updates, slices and joins | bounds | no execution\n";
     unsigned count=0;
     for (const auto& [key,site]:sites) {
         if (count++==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
@@ -224,6 +233,10 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
             else location(span,src->first,src->second,note);
         };
         show({file,begin,end},label);
+        if (site.length) {
+            show(site.length->span,"length computed here");
+            continue;
+        }
         if (site.growing) {
             const auto& inst=site.fn->blocks[site.block].instructions[site.pc];
             std::cerr<<"    possible quadratic work: ";

@@ -55,6 +55,56 @@ IndexOrigins index_origins(const Function& fn) {
     return definitions;
 }
 
+LengthIndices::LengthIndices(const Function& fn) {
+    for (const auto& block:fn.blocks)
+        for (const auto& inst:block.instructions)
+            if (inst.op==Op::ListLength || inst.op==Op::ArrayLength ||
+                inst.op==Op::ScalarLength || inst.op==Op::ByteLength)
+                lengths.emplace(inst.result.id,&inst);
+    if (lengths.empty()) return;
+    for (BlockId id=0;id<fn.blocks.size();++id) {
+        const auto& block=fn.blocks[id];
+        for (std::size_t i=0;i<block.parameters.size();++i)
+            slots.emplace(block.parameters[i].id,std::pair{id,i});
+        for (const auto& edge:block.exit.edges) incoming[edge.target].push_back(&edge);
+    }
+}
+
+const Instruction* LengthIndices::failure(const Instruction& inst) const {
+    auto index=index_operand(inst);
+    if (!index || inst.op==Op::ListInsert || lengths.empty()) return nullptr;
+    // Substitute the sequence and index together on each edge. A backedge
+    // carrying an old length with a newly updated list breaks the proof.
+    constexpr std::size_t limit=64;
+    using Pair=std::pair<Reg,Reg>;
+    std::vector<Pair> pending{{inst.operands.front(),*index}};
+    const Instruction* result=nullptr;
+    for (std::size_t i=0;i<pending.size();++i) {
+        const auto [seq,pos]=pending[i];
+        if (auto it=lengths.find(pos);it!=lengths.end()) {
+            auto length=it->second;
+            if (length->operands.front()!=seq || (result && result!=length)) return nullptr;
+            result=length;
+            continue;
+        }
+        auto param=slots.find(pos);
+        if (param==slots.end()) return nullptr;
+        auto edges=incoming.find(param->second.first);
+        if (edges==incoming.end() || edges->second.size()>limit) return nullptr;
+        for (auto edge:edges->second) {
+            auto input=[&](Reg r) {
+                auto slot=slots.find(r);
+                return slot==slots.end()?r:edge->arguments[slot->second.second];
+            };
+            Pair next{input(seq),input(pos)};
+            if (std::find(pending.begin(),pending.end(),next)!=pending.end()) continue;
+            if (pending.size()>=limit) return nullptr;
+            pending.push_back(next);
+        }
+    }
+    return result;
+}
+
 WorkOperation work_operation(Op op) {
     switch (op) {
     case Op::List: return WorkOperation::Literal;

@@ -51,6 +51,15 @@ struct IndexOrigin {
 };
 using IndexOrigins=std::unordered_map<Reg,IndexOrigin>;
 IndexOrigins index_origins(const Function& fn);
+// Static analysis only. A successful lookup proves a bounds failure if reached.
+class LengthIndices {
+    std::unordered_map<Reg,const Instruction*> lengths;
+    std::unordered_map<Reg,std::pair<BlockId,std::size_t>> slots;
+    std::unordered_map<BlockId,std::vector<const Edge*>> incoming;
+public:
+    explicit LengthIndices(const Function& fn);
+    const Instruction* failure(const Instruction& inst) const;
+};
 inline IndexOrigin index_source(const IndexOrigins& origins,Reg input) {
     auto it=origins.find(input);
     return it==origins.end()?IndexOrigin{}:it->second;
