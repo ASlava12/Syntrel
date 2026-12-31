@@ -30,10 +30,12 @@ static std::unordered_map<Reg,SlotProof> slot_proofs(const Function& fn) {
     if (!updates) return proven;
 
     struct Storage {std::uint64_t size,capacity;};
-    for (const auto& block:fn.blocks) {
-        // Never carry exclusive ownership over an unexamined edge or backedge.
+    struct Facts {
         std::unordered_map<Reg,Storage> owned;
         std::unordered_map<Reg,std::uint64_t> numbers;
+    };
+    auto evaluate=[&](const Block& block,Facts facts,bool publish) {
+        auto& [owned,numbers]=facts;
         for (const auto& i:block.instructions) {
             const auto id=i.result.id;
             const auto& args=i.operands;
@@ -53,12 +55,12 @@ static std::unordered_map<Reg,SlotProof> slot_proofs(const Function& fn) {
                 const auto source=args.front();
                 const bool insert=i.op==Op::ListInsert,remove=i.op==Op::ListRemove;
                 const bool grow=!remove && i.op!=Op::ReplaceIndex;
-                if (grow && empty.contains(source)) proven[id].no_copy=true;
+                if (publish && grow && empty.contains(source)) proven[id].no_copy=true;
                 if (owned.contains(source) && !i.transferred.empty() && i.transferred.front()==0) {
                     auto state=owned.at(source);
                     if (grow && !state.size) {
                         // This includes growth after a removal freed the final slot.
-                        proven[id].no_copy=true;
+                        if (publish) proven[id].no_copy=true;
                         owned.emplace(id,Storage{1,1});
                     } else if (!grow || state.size<state.capacity) {
                         bool end=true;
@@ -66,7 +68,7 @@ static std::unordered_map<Reg,SlotProof> slot_proofs(const Function& fn) {
                             end=state.size && numbers.contains(args[1]) &&
                                 numbers.at(args[1])==state.size-(remove?1:0);
                         // An interior insertion/removal shifts slots even on reuse.
-                        proven[id]={end,true};
+                        if (publish) proven[id]={end,true};
                         if (grow) ++state.size;
                         if (remove && state.size) {
                             --state.size;
@@ -83,6 +85,77 @@ static std::unordered_map<Reg,SlotProof> slot_proofs(const Function& fn) {
             if (i.op!=Op::ListLength && i.op!=Op::Index && i.op!=Op::GetIndex && i.op!=Op::CheckIndex)
                 for (auto operand:args) owned.erase(operand);
         }
+        return facts;
+    };
+
+    // The first incoming edge seeds each parameter. Later edges can only
+    // remove facts or reduce guaranteed capacity. Never publish a provisional
+    // result: a loop backedge can invalidate even the very first iteration.
+    std::unordered_map<BlockId,Facts> inputs;
+    if (fn.blocks.size()>1) {
+        inputs.try_emplace(0);
+        std::deque<BlockId> pending{0};
+        std::unordered_set<BlockId> queued{0};
+        std::size_t fuel=1000000;
+        auto spend=[&](std::size_t cost) {
+            if (cost>fuel) return false;
+            fuel-=cost;
+            return true;
+        };
+        bool complete=true;
+        while (!pending.empty() && complete) {
+            auto id=pending.front();
+            pending.pop_front();
+            queued.erase(id);
+            const auto& block=fn.blocks[id];
+            if (!spend(1+block.parameters.size()+block.instructions.size())) {complete=false;break;}
+            const auto out=evaluate(block,inputs.at(id),false);
+            for (const auto& edge:block.exit.edges) {
+                if (!spend(1+edge.arguments.size())) {complete=false;break;}
+                auto [it,first]=inputs.try_emplace(edge.target);
+                auto& target=it->second;
+                bool changed=first;
+                const auto& params=fn.blocks[edge.target].parameters;
+                // Two parameters receiving the same handle on ONE edge
+                // acquire two pins. Alternative edges do not share pins.
+                std::unordered_map<Reg,unsigned> uses;
+                for (auto r:edge.arguments) if (out.owned.contains(r)) ++uses[r];
+                for (std::size_t j=0;j<params.size();++j) {
+                    auto from=edge.arguments[j],to=params[j].id;
+                    if (params[j].type.is_list()) {
+                        auto incoming=out.owned.find(from);
+                        bool unique=incoming!=out.owned.end() && uses.at(from)==1;
+                        if (first) {
+                            if (unique) target.owned.emplace(to,incoming->second);
+                        } else if (auto old=target.owned.find(to);old!=target.owned.end()) {
+                            if (!unique || old->second.size!=incoming->second.size) {
+                                target.owned.erase(old);
+                                changed=true;
+                            } else if (incoming->second.capacity<old->second.capacity) {
+                                old->second.capacity=incoming->second.capacity;
+                                changed=true;
+                            }
+                        }
+                    } else if (params[j].type.is_integer()) {
+                        auto incoming=out.numbers.find(from);
+                        if (first) {
+                            if (incoming!=out.numbers.end()) target.numbers.emplace(to,incoming->second);
+                        } else if (auto old=target.numbers.find(to);old!=target.numbers.end() &&
+                                   (incoming==out.numbers.end() || old->second!=incoming->second)) {
+                            target.numbers.erase(old);
+                            changed=true;
+                        }
+                    }
+                }
+                if (changed && queued.insert(edge.target).second) pending.push_back(edge.target);
+            }
+        }
+        // On budget exhaustion keep only the original block-local guarantees.
+        if (!complete) inputs.clear();
+    }
+    for (BlockId id=0;id<fn.blocks.size();++id) {
+        auto it=inputs.find(id);
+        evaluate(fn.blocks[id],it==inputs.end()?Facts{}:std::move(it->second),true);
     }
     return proven;
 }

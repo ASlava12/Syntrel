@@ -201,3 +201,112 @@ assert revise(7).length() == 3
                     failure = reject(copy, "revise", path)
                     line = 3 if start != size - 1 else 4
                     assert f"main.lsyn:{line}:" in failure, (size, start, end, failure)
+
+    # Both arms leave a free slot, and the loop restores its incoming shape.
+    stable = """function revise(x: UInt[8], flag: Bool) -> List[UInt[8]]:
+    var items: List[UInt[8]] = [x, 2, 3]
+    if flag:
+        ignore items.remove_at(2)
+    else:
+        items[1] = x
+        ignore items.remove_at(2)
+    items.append(x)
+    return items
+
+function cycle(x: UInt[8]) -> List[UInt[8]]:
+    var items: List[UInt[8]] = [x, 2, 3]
+    for i in range(5):
+        ignore items.remove_at(items.length() - 1)
+        items.append(x)
+    return items
+
+assert revise(7, true).length() == 3
+assert revise(7, false).length() == 3
+assert cycle(7).length() == 3
+"""
+    path.write_text(stable)
+    for name in ("revise", "cycle"):
+        check(copy, name, path)
+    plan = check("--data-cost", path)
+    assert plan.count("proven in place | no old slots moved") == 6, plan
+
+    def profiles():
+        subprocess.run([cli, "build", "--data-cost", path, exe], check=True)
+        for command in ([cli, "start-jit", "--data-cost", path], [exe]):
+            yield subprocess.run(command, capture_output=True, text=True, check=True).stderr
+
+    for report in profiles():
+        assert "slot buffers 3 | reserved 9 bytes | old slots copied 0 bytes" in report, report
+        assert "calls 5" in report
+
+    # Later arrivals invalidate speculative facts: full buffer, duplicate
+    # pins on a backedge, and a branch with equal length but no spare slot.
+    unstable = """function repeated(x: UInt[8]) -> List[UInt[8]]:
+    var items: List[UInt[8]] = [x, 2, 3]
+    ignore items.remove_at(2)
+    for i in range(2):
+        items.append(x)
+    return items
+
+function loop_owner(x: UInt[8]) -> List[UInt[8]]:
+    var items: List[UInt[8]] = [x, 2, 3]
+    var snapshot: List[UInt[8]] = []
+    for i in range(2):
+        items[1] = x
+        ignore snapshot.length()
+        snapshot = items
+    return items
+
+function choice(x: UInt[8], flag: Bool) -> List[UInt[8]]:
+    var items: List[UInt[8]] = [x, 2, 3]
+    ignore items.remove_at(2)
+    if flag:
+        items = [x, x]
+    items.append(x)
+    return items
+
+assert repeated(7).length() == 4
+assert loop_owner(7).length() == 3
+assert choice(7, true).length() == 3
+"""
+    path.write_text(unstable)
+    for name, line in (("repeated", 5), ("loop_owner", 12), ("choice", 22)):
+        assert f"main.lsyn:{line}:" in reject(copy, name, path)
+    plan = check("--data-cost", path)
+    assert plan.count("proven in place") == 2, plan
+    for report in profiles():
+        assert "old slots copied 7 bytes" in report and "index update (detach shared)" in report, report
+
+    # The index must be the last position on all incoming edges.
+    position = """function remove(x: UInt[8], flag: Bool) -> List[UInt[8]]:
+    var items: List[UInt[8]] = [x, 2, 3]
+    var pos: UInt[64] = 2
+    if flag:
+        pos = items.length() - 1
+    ignore items.remove_at(pos)
+    return items
+
+assert remove(1, true).length() == 2
+"""
+    path.write_text(position)
+    check(copy, "remove", path)
+    path.write_text(position.replace("UInt[64] = 2", "UInt[64] = 1"))
+    assert "main.lsyn:6:" in reject(copy, "remove", path)
+    assert "suffix may shift" in check("--data-cost", path)
+
+    # Same size and sole owner on the backedge, but now capacity is two.
+    # An analysis that only compares lengths would certify the second append.
+    path.write_text("""function reset_list(x: UInt[8]) -> List[UInt[8]]:
+    var items: List[UInt[8]] = [x, 2, 3]
+    ignore items.remove_at(2)
+    for i in range(2):
+        items.append(x)
+        assert items[2] == x
+        items = [x, x]
+    return items
+
+assert reset_list(7).length() == 2
+""")
+    assert "main.lsyn:5:" in reject(copy, "reset_list", path)
+    for report in profiles():
+        assert "new slot buffers: 1 | reserved 4 bytes | old slots copied 2 bytes" in report
