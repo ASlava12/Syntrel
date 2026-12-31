@@ -196,10 +196,12 @@ struct Budget {
                 total+=std::min(amount.blob,SIZE_MAX-total);
                 auto explanation=detail::work_error(detail::work_operation(inst.op),mode,total,list_work,total==SIZE_MAX);
                 std::vector<RelatedSpan> notes{{std::move(explanation),inst.span,RelatedSpan::Kind::RuntimeDetail}};
-                if (frame && mode=="detach shared") {
+                if (frame && (mode=="detach shared" || mode=="detach nonlocal")) {
                     auto owners=detail::list_owners(code->resolve(frame->slot),*frame->function);
-                    if (auto it=owners.find(inst.result.id);it!=owners.end())
-                        notes.insert(notes.end(),it->second.notes.begin(),it->second.notes.end());
+                    if (auto it=owners.find(inst.result.id);it!=owners.end()) {
+                        const auto& hints=it->second.for_detach(mode=="detach nonlocal");
+                        notes.insert(notes.end(),hints.begin(),hints.end());
+                    }
                 }
                 throw Diagnostic("E_LIMIT","List work budget exhausted",inst.span,std::move(notes));
             }
@@ -207,11 +209,11 @@ struct Budget {
         }
         if (costs) {
             auto& row=costs->record(inst.span,detail::list_operation(inst.op),mode,list_work-remaining,cost_caller);
-            if (frame && mode=="detach shared") {
+            if (frame && (mode=="detach shared" || mode=="detach nonlocal")) {
                 auto [it,fresh]=profile_owners.try_emplace(frame->function);
                 if (fresh) it->second=detail::list_owners(code->resolve(frame->slot),*frame->function);
                 auto owner=it->second.find(inst.result.id);
-                if (owner!=it->second.end()) row.explain(owner->second.notes);
+                if (owner!=it->second.end()) row.explain(owner->second.for_detach(mode=="detach nonlocal"));
                 else row.notes.clear();
             } else if (frame && inst.transferred.empty() && detail::collection_update(inst)) {
                 auto [it,fresh]=profile_reads.try_emplace(&inst);

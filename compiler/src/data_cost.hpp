@@ -14,6 +14,8 @@ bool collection_update(const Instruction& inst);
 struct ListOwner {
     std::vector<RelatedSpan> notes;
     bool conditional{};
+    std::vector<RelatedSpan> nonlocal;
+    const auto& for_detach(bool from_outside) const {return from_outside?nonlocal:notes;}
 };
 using ListOwners=std::unordered_map<Reg,ListOwner>;
 ListOwners list_owners(const VerifiedModule& module,const Function& fn);

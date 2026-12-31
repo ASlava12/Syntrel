@@ -252,9 +252,14 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
     if (text.location==NativeLocation::Entry || (text.location==NativeLocation::SiteOrEntry && !detail)) span=entry.span;
     if (text.location==NativeLocation::None) span={};
     std::vector<RelatedSpan> related;
-    if (status==SYNTREL_LIST_WORK && detail &&
-        (detail->diagnostic!=list_owner_tag || detail::ProcessFailure::detached_shared()))
-        related=detail->list_notes;
+    if (status==SYNTREL_LIST_WORK && detail) {
+        auto mode=detail::ProcessFailure::work_mode();
+        if (mode==detail::CostKind::DetachShared || mode==detail::CostKind::DetachNonlocal ||
+            mode==detail::CostKind::Materialize) {
+            auto notes=detail->list_hints(mode==detail::CostKind::DetachNonlocal);
+            related.assign(notes.begin(),notes.end());
+        }
+    }
     lang::detail::CallTrace::visit([&](uint32_t id,const char* label) {
         if (!id || id>entry.sites.size()) throw Diagnostic("E_INTERNAL","invalid native caller site");
         related.push_back({label,entry.sites[id-1].span});

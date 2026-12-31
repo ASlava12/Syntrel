@@ -243,6 +243,49 @@ change({flag})
                       "val b = [a]\na.append(3)\nassert b.length() == 1\n")
     for report in check_credit(430, "append (detach nonlocal) needs 152 logical bytes, 142 remaining"):
         assert owner not in report, report
+    received = "list received from this call"
+    returned = "value returned here"
+    modes = lesson.with_name("data_cost_modes.lsyn").read_text()
+    source.write_text(modes)
+    plan = run("check", "--data-cost", source)[1]
+    assert received in plan and "possible nonlocal input" in plan and possible in plan, plan
+    for report in check_credit(584, "append (detach nonlocal) needs 152 logical bytes, 40 remaining"):
+        assert possible not in report and yes not in report, report
+        for marker in (received, returned, ":7:17", ":2:5", ":14:5"):
+            assert report.count(marker) == 1, report
+    source.write_text(modes.replace("change(true, true)", "change(false, true)"))
+    for report in check_credit(472, "append (detach shared) needs 152 logical bytes, 40 remaining"):
+        assert possible in report and yes in report and received not in report and returned not in report, report
+
+    outside = "append (detach nonlocal) needs 152 logical bytes, 38 remaining"
+    for body, label, position in [
+        ("function change(inout items: List[Int]):\n    items.append(3)\nvar a = [1, 2]\nchange(inout a)",
+         "list received as a parameter", ":1:1"),
+        ("val pair = ([1, 2], 9)\nval (items, n) = pair\nvar a = items\na.append(3)\nignore n",
+         "list obtained here", ":2:6"),
+        ("function make() -> List[Int]:\n    return [1, 2]\n\nvar a = make()\nfor i in range(0, 3):\n    a.append(3)",
+         received, ":4:9"),
+    ]:
+        source.write_text(body + "\n")
+        for report in [run("check", "--data-cost", source)[1], *check_credit(150, outside)]:
+            assert label in report and position in report, report
+
+    # Distinct calls must not inherit the first source encountered at a join.
+    source.write_text("""function make() -> List[Int]:
+    return [1, 2]
+
+function change(flag: Bool):
+    var a = make()
+    if flag:
+        a = make()
+    a.append(3)
+    assert a.length() == 3
+
+change(false)
+""")
+    for report in [run("check", "--data-cost", source)[1], *check_credit(150, outside)]:
+        assert received not in report and returned not in report, report
+
     source.write_text('ignore stdout.write_line("once")\nvar a = [1]\na.append(2)\nassert a.length() == 2\n')
     out, totals = run("start-jit", "--data-cost", source)
     assert out == "once\n" and totals.count("JIT totals") == 1, (out, totals)
@@ -704,7 +747,7 @@ with tempfile.TemporaryDirectory() as work:
         ("data_cost.lsyn", ("previous value used here", "save length()", ":7:12")),
         ("data_cost_branch.lsyn", ("previous value may be used here", "parameter used here")),
         ("data_cost_owner.lsyn", ("returned list retains the argument here", owner)),
-        ("data_cost_modes.lsyn", (possible, yes, "append (detach shared) | 304 bytes | calls 2",
+        ("data_cost_modes.lsyn", (possible, yes, received, returned, "append (detach shared) | 304 bytes | calls 2",
                                   "append (detach nonlocal) | 152 bytes | calls 1",
                                   "append (reuse) | 40 bytes | calls 1", "list work: 2336")),
     ]:
@@ -715,6 +758,8 @@ with tempfile.TemporaryDirectory() as work:
             if example == "data_cost_modes.lsyn":
                 assert report.index("append (detach shared)") < report.index(possible) < report.index(
                     "append (detach nonlocal)"), report
+                assert report.index("append (detach nonlocal)") < report.index(received) < report.index(
+                    returned) < report.index("append (reuse)"), report
                 assert report.count("main.lsyn:14:5") == 3, report
 
     modes = lesson.with_name("data_cost_modes.lsyn").read_text()
@@ -725,10 +770,30 @@ with tempfile.TemporaryDirectory() as work:
             assert report.count(yes) == 1, report
             assert operation + " (detach shared)" in report and operation + " (detach nonlocal)" in report, report
 
+    # A loop may reuse the detached result or receive a different nonlocal
+    # value over the backedge. Do not attribute both calls to the first one.
+    repeated = """function make() -> List[Int]:
+    return [1, 2]
+
+var a = make()
+for i in range(0, 3):
+    a.append(3)
+"""
+    source.write_text(repeated + "assert a.length() == 5\n")
+    for report in profiles():
+        assert report.count(received) == 1 and ":4:9" in report and ":2:5" in report, report
+        assert "append (reuse) | 80 bytes | calls 2" in report, report
+    source.write_text(repeated + "    a = make()\nassert a.length() == 2\n")
+    assert received not in run("check", "--data-cost", source)[1]
+    for report in profiles():
+        assert "append (detach nonlocal) | 456 bytes | calls 3" in report, report
+        assert received not in report and returned not in report, report
+
     # A returned list already written in this context is local for COW.
     source.write_text(modes.replace("    return [1, 2]", "    var xs = [1]\n    xs.append(2)\n    return xs"))
     for report in profiles():
         assert "append (detach shared) | 456 bytes | calls 3" in report and "detach nonlocal" not in report, report
+        assert received not in report and returned not in report, report
 
     source.write_text(calls.read_text())
     reference = run("start-jit", "--data-cost", source)[1]
@@ -772,6 +837,8 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_condition.lsyn", "472", ("7:19", "10:5"), possible, "    if remember:", "5:5"),
         ("data_cost_owner.lsyn", None, ("6:13", "9:5"), owner, "    return ", "2:12"),
         ("data_cost_branch.lsyn", None, ("9:16", "7:5"), "parameter used here", "    return ", "2:12"),
+        ("data_cost_modes.lsyn", None, ("7:17", "14:5"), returned, "    return ", "2:5"),
+        ("data_cost_modes.lsyn", "584", ("7:17", "14:5"), returned, "    return ", "2:5"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "data_cost_condition.lsyn":

@@ -365,18 +365,95 @@ void analyze_block(const VerifiedModule& module,const Function& fn,const Block& 
 }
 }
 
+// Track the source of the locality bit, not storage uniqueness. A local
+// alternative cannot cause a nonlocal detach. Two distinct nonlocal inputs
+// are ambiguous even when the update has executed only once.
+static void nonlocal_sources(const VerifiedModule& module,const Function& fn,ListOwners& result) {
+    struct Origin {
+        const Binding* binding;
+        const Span* span;
+        const Instruction* inst;
+    };
+    std::unordered_map<Reg,std::vector<Reg>> users;
+    std::unordered_map<Reg,Origin> sources;
+    std::deque<Reg> pending;
+    auto merge=[&](Reg value,Origin incoming) {
+        auto [it,fresh]=sources.try_emplace(value,incoming);
+        if (!fresh) {
+            if (!it->second.binding || it->second.binding==incoming.binding) return;
+            it->second={}; // conflicting sources
+        }
+        pending.push_back(value);
+    };
+    auto tracked=[](const Type& type){return type.is_list() || wraps_list(type);};
+    std::unordered_set<Reg> wrappers;
+    for (const auto& p:fn.parameters) {
+        if (wraps_list(p.type)) wrappers.insert(p.id);
+        if (tracked(p.type)) merge(p.id,{&p,&fn.span,nullptr});
+    }
+    std::vector<const Instruction*> updates;
+    for (const auto& block:fn.blocks) {
+        for (const auto& p:block.parameters) if (wraps_list(p.type)) wrappers.insert(p.id);
+        for (const auto& inst:block.instructions) {
+            const auto& type=inst.result.type;
+            if (!tracked(type)) continue;
+            if (wraps_list(type)) wrappers.insert(inst.result.id);
+            if (type.is_list() && creates_local_list(inst.op)) {
+                if (!inst.transferred.empty() && inst.op!=Op::ListAppend && collection_update(inst))
+                    updates.push_back(&inst);
+            } else if (forwards_local_list(inst.op,type) &&
+                       (inst.op!=Op::Project || wrappers.contains(inst.operands.front()))) {
+                users[inst.operands.front()].push_back(inst.result.id);
+            } else merge(inst.result.id,{&inst.result,&inst.span,&inst});
+        }
+        for (const auto& edge:block.exit.edges) {
+            const auto& params=fn.blocks[edge.target].parameters;
+            for (std::size_t i=0;i<params.size();++i)
+                if (tracked(params[i].type)) users[edge.arguments[i]].push_back(params[i].id);
+        }
+    }
+    // Each register is enqueued at most twice, including on loop backedges.
+    while (!pending.empty()) {
+        auto reg=pending.front();
+        pending.pop_front();
+        auto origin=sources.at(reg);
+        if (auto it=users.find(reg);it!=users.end())
+            for (auto dest:it->second) merge(dest,origin);
+    }
+    for (auto* update:updates) {
+        auto it=sources.find(update->operands.front());
+        if (it==sources.end() || !it->second.span) continue;
+        const auto* span=it->second.span;
+        const auto* inst=it->second.inst;
+        auto& notes=result[update->result.id].nonlocal;
+        if (!inst) notes.push_back({"list received as a parameter of this function",*span});
+        else if (is_call(inst->op)) {
+            notes.push_back({"list received from this call",*span});
+            if (inst->op==Op::Call) {
+                const auto& callee=module.function(inst->callee);
+                if (callee.blocks.size()==1 && callee.blocks.front().exit.kind==ExitKind::Return)
+                    notes.push_back({"value returned here",callee.blocks.front().exit.span});
+            }
+        } else notes.push_back({"list obtained here",*span});
+    }
+}
+
 ListOwners list_owners(const VerifiedModule& module,const Function& fn) {
     ListOwners result;
-    bool nested=false;
+    bool nested=false,consuming=false;
     for (const auto& block:fn.blocks) {
-        for (const auto& inst:block.instructions)
-            if (inst.result.type.is_list() && inst.result.type.elements.front().is_list()) {
-                nested=true;
-                break;
-            }
-        if (nested) break;
+        for (const auto& inst:block.instructions) {
+            if (!inst.result.type.is_list()) continue;
+            nested|=inst.result.type.elements.front().is_list();
+            consuming|=!inst.transferred.empty() && inst.op!=Op::ListAppend && collection_update(inst);
+        }
+        if (nested && consuming) break;
     }
-    if (!nested) return result;
+    if (!consuming) return result;
+    if (!nested) {
+        nonlocal_sources(module,fn,result);
+        return result;
+    }
     Summaries summaries;
     std::vector<std::optional<Flow>> inputs(fn.blocks.size());
     // Iterative reverse postorder. A backedge supplies no proof, so even
@@ -406,6 +483,7 @@ ListOwners list_owners(const VerifiedModule& module,const Function& fn) {
         analyze_block(module,fn,fn.blocks[*it],*inputs[*it],summaries,result,inputs);
         inputs[*it].emplace(); // ignore any later backedge
     }
+    nonlocal_sources(module,fn,result);
     return result;
 }
 

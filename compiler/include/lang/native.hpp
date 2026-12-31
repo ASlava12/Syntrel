@@ -31,6 +31,11 @@ struct NativeSite {
     std::string diagnostic{};
     // Source hints for profiled updates and finite list work limits.
     std::vector<RelatedSpan> list_notes{};
+    std::size_t nonlocal_count{};
+    std::span<const RelatedSpan> list_hints(bool nonlocal) const {
+        std::span<const RelatedSpan> all=list_notes;
+        return nonlocal?all.last(nonlocal_count):all.first(all.size()-nonlocal_count);
+    }
     friend bool operator==(const NativeSite&, const NativeSite&) = default;
 };
 struct NativeEntry {

@@ -1,6 +1,8 @@
 #pragma once
 #include "lang/mir.hpp"
 #include <map>
+#include <algorithm>
+#include <span>
 #include "lang/data_profile.hpp"
 #include <tuple>
 #include "lang/native_abi.h"
@@ -30,10 +32,10 @@ struct DataCosts {
         std::size_t calls{},bytes{},largest{};
         detail::BufferCosts buffers;
         std::vector<RelatedSpan> notes;
-        void explain(const std::vector<RelatedSpan>& source) {
+        void explain(std::span<const RelatedSpan> source) {
             // Different specializations may aggregate at one source range.
-            if (calls==1) notes=source;
-            else if (!notes.empty() && notes!=source) notes.clear();
+            if (calls==1) notes.assign(source.begin(),source.end());
+            else if (!notes.empty() && !std::ranges::equal(notes,source)) notes.clear();
         }
     };
     std::map<Site,Row> sites;

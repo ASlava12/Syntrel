@@ -167,13 +167,21 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
                     if (at.file.empty() || at.file.front()=='<') return;
                     auto [it,added]=sites.try_emplace({growing?0:priority+1,at.file,at.begin,at.end,label},
                                                       Site{&fn,id,pc,growing,{}});
-                    if (added && owners.contains(inst.result.id)) it->second.owners=owners.at(inst.result.id).notes;
+                    if (added && owners.contains(inst.result.id)) {
+                        const auto& owner=owners.at(inst.result.id);
+                        auto& notes=it->second.owners;
+                        notes=owner.notes;
+                        for (const auto& note:owner.nonlocal)
+                            notes.push_back({note.label+" (possible nonlocal input)",note.span});
+                    }
                 };
                 if (detail::collection_update(inst)) {
                     if (inst.transferred.empty()) {
                         report(0,"materialize: work scales with the whole result");
                     } else if (auto owner=owners.find(inst.result.id);owner!=owners.end()) {
-                        report(0,owner->second.conditional?
+                        if (owner->second.notes.empty())
+                            report(1,"possible nonlocal detach: check the source of the list");
+                        else report(0,owner->second.conditional?
                             "possible detach: sharing depends on the branch, copying scales with the result":
                             "detach: another list retains the input, work scales with the result");
                     } else if (inst.op==Op::ListAppend) {

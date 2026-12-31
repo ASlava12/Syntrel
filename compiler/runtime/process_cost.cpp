@@ -92,11 +92,10 @@ extern "C" void syntrel_profile_cost(uint32_t id,const char* operation,uint32_t 
         auto& row=active->rows[Key{{file(*at),at->begin},operation,lang::detail::cost_mode(category),
                                   internal?Position{name,site->begin}:Position{}}];
         row.buffers.add(category,bytes,capacity,copied);
-        if (category==Kind::DetachShared || category==Kind::Materialize) {
-            auto tag=category==Kind::DetachShared?lang::list_owner_tag:lang::list_uses_tag;
+        if (category==Kind::DetachShared || category==Kind::DetachNonlocal || category==Kind::Materialize) {
             const auto& text=site->diagnostic;
             View raw=text.size?View(text.data,static_cast<size_t>(text.size)):View{};
-            auto notes=raw.starts_with(tag)?raw.substr(tag.size()):View{};
+            auto notes=lang::list_hints(raw,category);
             if (!row.calls) row.notes=notes;
             else if (row.notes.data()!=notes.data() && row.notes!=notes) row.notes={};
         }

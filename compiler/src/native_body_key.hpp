@@ -89,7 +89,7 @@ public:
         position(entry.span);
         for (const auto& site:entry.sites) {
             position(site.span);
-            fields(site.function,site.arithmetic,site.diagnostic,site.list_notes.size());
+            fields(site.function,site.arithmetic,site.diagnostic,site.list_notes.size(),site.nonlocal_count);
             for (const auto& use:site.list_notes) {
                 fields(use.label);
                 position(use.span);

@@ -560,6 +560,9 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
     else if (auto it=owners.find(inst.result.id);it!=owners.end()) {
         result.diagnostic=list_owner_tag;
         result.list_notes=it->second.notes;
+        const auto& origins=it->second.nonlocal;
+        result.nonlocal_count=origins.size();
+        result.list_notes.insert(result.list_notes.end(),origins.begin(),origins.end());
     }
     if ((inst.op==Op::Index || inst.op==Op::Slice) && is_text(inst.operands.front()))
         result.diagnostic=text_bounds_site;
@@ -3773,6 +3776,7 @@ class Generator {
                                            [&](Reg r){return types.at(r).is_text();});
                 auto location=site(inst.span,f.name,std::move(info.arithmetic),std::move(info.diagnostic));
                 entry_.sites.back().list_notes=std::move(info.list_notes);
+                entry_.sites.back().nonlocal_count=info.nonlocal_count;
                 if (release_it!=block.releases.end() && release_it->first==pos) {
                     Handles dropped;
                     do {
@@ -4813,13 +4817,22 @@ class Generator {
             // List updates have no assertion text. Their diagnostic field
             // can hold ready-to-print notes without changing the process ABI.
             std::string notes;
-            for (const auto& use:site.list_notes) {
-                if (use.span.file.empty()) continue;
-                auto [line,column]=locations.at(use.span.file,use.span.begin);
-                if (notes.empty()) notes=site.diagnostic==list_owner_tag?list_owner_tag:list_uses_tag;
-                notes+="  "+use.label+": "+use.span.file+":";
-                notes+=line?std::to_string(line)+":"+std::to_string(column):std::to_string(use.span.begin);
-                notes+='\n';
+            auto append_notes=[&](bool nonlocal) {
+                for (const auto& use:site.list_hints(nonlocal)) {
+                    if (use.span.file.empty()) continue;
+                    auto [line,column]=locations.at(use.span.file,use.span.begin);
+                    notes+="  "+use.label+": "+use.span.file+":";
+                    notes+=line?std::to_string(line)+":"+std::to_string(column):std::to_string(use.span.begin);
+                    notes+='\n';
+                }
+            };
+            if (site.nonlocal_count) {
+                append_notes(true);
+                notes=std::string(list_origin_tag)+std::to_string(notes.size())+"\n"+notes;
+            }
+            if (!site.list_hints(false).empty()) {
+                notes+=site.diagnostic==list_owner_tag?list_owner_tag:list_uses_tag;
+                append_notes(false);
             }
             sites.push_back(make_site(site.span,site.arithmetic?site.arithmetic->str():std::string{},
                                       notes.empty()?site.diagnostic:notes));

@@ -1,5 +1,7 @@
 #pragma once
 #include "lang/native_abi.h"
+#include "lang/data_profile.hpp"
+#include <charconv>
 #include <string>
 #include <string_view>
 
@@ -29,6 +31,26 @@ inline std::string assertion_description(std::string_view message) {
 // the generic bounds message. Only a failing bounds check uses this hint.
 inline constexpr std::string_view list_owner_tag="list-owner-v1\n";
 inline constexpr std::string_view list_uses_tag="list-uses-v1\n";
+// One source operation may detach for either reason on successive calls.
+// Length-frame the optional origin so no source path is a delimiter.
+inline constexpr std::string_view list_origin_tag="list-origin-v1\n";
+inline std::string_view list_hints(std::string_view raw,detail::CostKind mode) {
+    using K=detail::CostKind;
+    if (raw.starts_with(list_origin_tag)) {
+        raw.remove_prefix(list_origin_tag.size());
+        std::size_t length{};
+        auto end=raw.data()+raw.size();
+        auto [p,ec]=std::from_chars(raw.data(),end,length);
+        if (ec!=std::errc{} || p==end || *p!='\n') return {};
+        raw.remove_prefix(p-raw.data()+1);
+        if (length>raw.size()) return {};
+        if (mode==K::DetachNonlocal) return raw.substr(0,length);
+        raw.remove_prefix(length);
+    }
+    if (mode==K::DetachShared && raw.starts_with(list_owner_tag)) return raw.substr(list_owner_tag.size());
+    if (mode==K::Materialize && raw.starts_with(list_uses_tag)) return raw.substr(list_uses_tag.size());
+    return {};
+}
 inline constexpr std::string_view text_bounds_site="Text";
 inline std::string sequence_bounds_message(bool slice,bool text) {
     std::string message=slice?"slice bound is out of bounds":"sequence index is out of bounds";

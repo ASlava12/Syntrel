@@ -182,8 +182,8 @@ struct CostScope {
             if (bytes || category==K::Text || category==K::Bytes) {
                 auto& row=scope->costs->record(span,operation,detail::cost_mode(category),bytes,origin);
                 row.buffers.add(category,bytes,capacity,copied);
-                if (category==K::DetachShared || category==K::Materialize)
-                    row.explain(sites.at(site-1).list_notes);
+                if (category==K::DetachShared || category==K::DetachNonlocal || category==K::Materialize)
+                    row.explain(sites.at(site-1).list_hints(category==K::DetachNonlocal));
             }
         } catch (...) {scope->failed=true;}
     }
