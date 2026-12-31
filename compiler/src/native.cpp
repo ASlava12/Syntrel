@@ -1107,14 +1107,16 @@ class Generator {
     // The site stays at offset zero for calls and trace collection. Only
     // hosted processes use the extended record, never the public ABI slot.
     llvm::StructType* failure_record() {
-        return llvm::StructType::get(context_,{i32(),i32(),i64(),i64(),i64()});
+        return llvm::StructType::get(context_,{i32(),i32(),i64(),i64(),i64(),i32()});
     }
     llvm::Value* failure_field(llvm::Value* record,unsigned field) {
         return b_.CreateStructGEP(failure_record(),record,field);
     }
-    // Only on failure. With --trace the normal call chain already has the
-    // location. Otherwise retain just the first caller as frames unwind.
-    void work_caller(llvm::Value* record,unsigned location) {
+    // Field 5 is the one-based input still being followed during unwinding.
+    // Once a call supplies a local value, freeze its site. A task join is
+    // a boundary, not a call with matching parameters.
+    void work_caller(llvm::Value* record,unsigned location,const Function* outer=nullptr,
+                     const Instruction* call=nullptr) {
         if (!failure_details_ || process_limits_.trace_calls || process_limits_.list_work_bytes==SIZE_MAX) return;
         using Info=detail::ProcessFailure;
         auto* flags=b_.CreateLoad(i32(),failure_field(record,1));
@@ -1126,16 +1128,27 @@ class Generator {
         b_.SetInsertPoint(save);
         auto* field=failure_field(record,3);
         auto* word=b_.CreateLoad(i64(),field);
-        auto* first=b_.CreateIsNull(b_.CreateLShr(word,Info::CallerShift));
+        auto* input=failure_field(record,5);
+        auto* arg=b_.CreateLoad(i32(),input);
+        llvm::Value* advance=b_.CreateIsNull(b_.CreateLShr(word,Info::CallerShift));
+        llvm::Value* next=b_.getInt32(0);
+        if (call && outer && !call->span.file.starts_with("<std.") && call->span.file!=detail::iteration_file) {
+            advance=b_.CreateIsNotNull(arg);
+            for (std::size_t i=1;i+call_argument_offset(call->op)<=call->operands.size();++i)
+                if (auto param=detail::forwarded_parameter(*outer,*call,i))
+                    next=b_.CreateSelect(b_.CreateICmpEQ(arg,b_.getInt32(i)),b_.getInt32(param),next);
+        }
         auto* caller=b_.CreateShl(b_.CreateZExt(site_number(location),i64()),Info::CallerShift);
-        b_.CreateStore(b_.CreateSelect(first,b_.CreateOr(word,caller),word),field);
+        auto* op=b_.CreateAnd(word,b_.getInt64(UINT32_MAX));
+        b_.CreateStore(b_.CreateSelect(advance,b_.CreateOr(op,caller),word),field);
+        b_.CreateStore(next,input);
         b_.CreateBr(done);
         b_.SetInsertPoint(done);
     }
     void guard_code_dynamic(llvm::Value* condition, llvm::Value* steps_site_ptr, llvm::Value* location,
                     llvm::Value* failure, Type return_type,llvm::Value* child_trace=nullptr,unsigned join_site=0,
                     llvm::Value* exhausted_steps=nullptr,llvm::Value* child_failure=nullptr,
-                    std::optional<Op> work_op={}) {
+                    std::optional<Op> work_op={},uint32_t parameter=0) {
         auto* f=b_.GetInsertBlock()->getParent();
         auto* ok=llvm::BasicBlock::Create(context_,"checked",f);
         auto* bad=llvm::BasicBlock::Create(context_,"failure",f);
@@ -1155,6 +1168,7 @@ class Generator {
             b_.CreateStore(flags,failure_field(steps_site_ptr,1));
             b_.CreateStore(b_.getInt64(static_cast<uint64_t>(detail::work_operation(*work_op))),
                            failure_field(steps_site_ptr,3));
+            b_.CreateStore(b_.getInt32(parameter),failure_field(steps_site_ptr,5));
             b_.CreateBr(done);
             b_.SetInsertPoint(done);
         }
@@ -1174,7 +1188,16 @@ class Generator {
     }
     void guard_code(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,llvm::Value* failure,
                     Type return_type,std::optional<Op> work_op={}) {
-        guard_code_dynamic(condition,error_site,failure_site(location),failure,return_type,nullptr,0,nullptr,nullptr,work_op);
+        uint32_t parameter=0;
+        if (failure_details_ && work_op && location && !process_limits_.trace_calls) {
+            std::string_view raw=entry_.sites.at(location-1).diagnostic;
+            if (raw.starts_with(list_parameter_tag)) {
+                raw.remove_prefix(list_parameter_tag.size());
+                parameter=static_cast<uint32_t>(cost_number(raw));
+            }
+        }
+        guard_code_dynamic(condition,error_site,failure_site(location),failure,return_type,nullptr,0,nullptr,nullptr,
+                           work_op,parameter);
     }
     void guard(llvm::Value* condition,llvm::Value* error_site,std::uint32_t location,
                std::int32_t failure,Type return_type) {
@@ -3653,10 +3676,10 @@ class Generator {
             b_.SetInsertPoint(done);
         } else record(result);
     }
-    void trace_caller(const Function& f,llvm::Value* error_site,unsigned location,llvm::Value* synthetic) {
+    void trace_caller(const Function& f,const Instruction& inst,llvm::Value* error_site,unsigned location,llvm::Value* synthetic) {
         if (detail::iteration_core(f)) return;
         if (!process_limits_.trace_calls) {
-            work_caller(error_site,location);
+            work_caller(error_site,location,&f,&inst);
             return;
         }
         auto* primary=b_.CreateSelect(synthetic,error_site,null());
@@ -4408,7 +4431,7 @@ class Generator {
                     auto* failed=llvm::BasicBlock::Create(context_,"indirect.failed",native);
                     b_.CreateCondBr(b_.CreateICmpEQ(code,status(SYNTREL_OK)),ok,failed);
                     b_.SetInsertPoint(failed);
-                    trace_caller(f,error_site,location,b_.CreateIsNull(callee_site));
+                    trace_caller(f,inst,error_site,location,b_.CreateIsNull(callee_site));
                     b_.CreateRet(outcome(f.result,code,zero(f.result)));
                     b_.SetInsertPoint(ok);value=b_.CreateExtractValue(returned,{1});
                     break;
@@ -4443,7 +4466,7 @@ class Generator {
                     auto* failed=llvm::BasicBlock::Create(context_,"call.failed",native);
                     b_.CreateCondBr(b_.CreateICmpEQ(code,status(SYNTREL_OK)),ok,failed);
                     b_.SetInsertPoint(failed);
-                    trace_caller(f,error_site,location,b_.getInt1(detail::iteration_core(*code_.definitions.at(inst.callee))));
+                    trace_caller(f,inst,error_site,location,b_.getInt1(detail::iteration_core(*code_.definitions.at(inst.callee))));
                     b_.CreateRet(outcome(f.result,code,zero(f.result)));
                     b_.SetInsertPoint(ok);
                     value=b_.CreateExtractValue(returned,{1});

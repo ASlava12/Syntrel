@@ -269,7 +269,36 @@ change({flag})
     plan = run("check", "--data-cost", source)[1]
     assert plan.count("possible caller") == 1 and "forwarded from" not in plan, plan
 
-    for program, line in [(parameters, 7), (indirect, 8)]:
+    for report in check_credit(400, "append (detach nonlocal) needs 112 logical bytes, 64 remaining"):
+        assert report.count("argument passed here") == 1 and "main.lsyn:6:5" in report, report
+        assert "main.lsyn:14:1" not in report, report
+
+    # A deep first call displaces every saved site. When it returns the
+    # second argument must still resolve to the outermost call.
+    chain = parameters.split("var small")[0]
+    for i in range(8):
+        callee = f"step{i-1}" if i else "add"
+        chain += f"function step{i}(n: Int, inout xs: List[Int]):\n    {callee}(n, inout xs)\n\n"
+    chain += """function both(inout a: List[Int], inout b: List[Int]):
+    step7(2, inout a)
+    add(5, inout b)
+
+var small = [1]
+var large = [1, 2, 3, 4]
+both(inout small, inout large)
+assert small.length() == 2
+assert large.length() == 5
+"""
+    source.write_text(chain)
+    outer = chain.splitlines().index("both(inout small, inout large)") + 1
+    for limit, error in [(300, "append (detach nonlocal) needs 112 logical bytes, 36 remaining"),
+                         (400, denied_parameter)]:
+        for report in check_credit(limit, error):
+            assert report.count("argument passed here") == 1 and f"main.lsyn:{outer}:1" in report, report
+
+    indirect_relay = forwarded.replace("    add(value, inout xs)",
+        "    val apply: (Int, inout List[Int]) -> Unit effects [mutate] = add\n    apply(value, inout xs)")
+    for program, line in [(parameters, 7), (indirect, 8), (forwarded, 13), (indirect_relay, 14)]:
         source.write_text(program)
         plan = run("check", "--data-cost", source)[1]
         assert "argument 2" in plan, plan
@@ -804,8 +833,6 @@ with tempfile.TemporaryDirectory() as work:
                                       if not line.startswith("   |")], built
         return interpreted, native, built
 
-    indirect_relay = forwarded.replace("    add(value, inout xs)",
-        "    val apply: (Int, inout List[Int]) -> Unit effects [mutate] = add\n    apply(value, inout xs)")
     for program, line in [(parameters, 7), (indirect, 8), (forwarded, 13), (indirect_relay, 14)]:
         source.write_text(program)
         for report in profiles():
@@ -820,22 +847,6 @@ with tempfile.TemporaryDirectory() as work:
         assert "append (detach nonlocal) | 224 bytes | calls 2" in report, report
         assert "main.lsyn:6:5" in report and report.count("inside:") == 1, report
 
-    # A deep first call displaces every saved site. When it returns the
-    # second argument must still resolve to the outermost call.
-    chain = parameters.split("var small")[0]
-    for i in range(8):
-        callee = f"step{i-1}" if i else "add"
-        chain += f"function step{i}(n: Int, inout xs: List[Int]):\n    {callee}(n, inout xs)\n\n"
-    chain += """function both(inout a: List[Int], inout b: List[Int]):
-    step7(2, inout a)
-    add(5, inout b)
-
-var small = [1]
-var large = [1, 2, 3, 4]
-both(inout small, inout large)
-assert small.length() == 2
-assert large.length() == 5
-"""
     source.write_text(chain)
     for report in profiles():
         for cost, call in [(112, "    step4("), (232, "both(")]:
@@ -943,6 +954,7 @@ function selected(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
         ("data_cost_modes.lsyn", "584", ("7:17", "14:5"), returned, "    return ", "2:5"),
         ("data_cost_parameter.lsyn", "400", ("2:5", "1:1"), "argument passed here", "add(5,", "7:1"),
         ("data_cost_forward.lsyn", None, ("2:5", "1:1"), "232 bytes | calls 1", "push(5,", "13:1"),
+        ("data_cost_forward.lsyn", "400", ("2:5", "1:1"), "argument passed here", "push(5,", "13:1"),
     ]:
         branch = lesson.with_name(example).read_text()
         if example == "data_cost_condition.lsyn":

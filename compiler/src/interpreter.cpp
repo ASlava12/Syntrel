@@ -151,9 +151,9 @@ struct Frame {
     const Span* cost_caller{};
     const Frame* parent{}; // active frames live in a deque
     const Instruction* incoming{};
-    const Span* origin(std::size_t arg) const {
+    const Span* origin(std::size_t arg,std::size_t depth=detail::cost_call_depth) const {
         auto* frame=this;
-        for (std::size_t i=1;i<detail::cost_call_depth && frame->parent && frame->incoming;++i) {
+        for (std::size_t i=1;i<depth && frame->parent && frame->incoming;++i) {
             auto* outer=frame->parent;
             if (!outer->incoming || !(arg=detail::forwarded_parameter(*outer->function,*frame->incoming,arg))) break;
             frame=outer;
@@ -214,7 +214,7 @@ struct Budget {
                         const auto& hints=it->second.for_detach(mode=="detach nonlocal");
                         notes.insert(notes.end(),hints.begin(),hints.end());
                         if (!trace_calls && mode=="detach nonlocal" && it->second.parameter && frame->cost_caller)
-                            notes.push_back({"argument passed here",*frame->cost_caller});
+                            notes.push_back({"argument passed here",*frame->origin(it->second.parameter,SIZE_MAX)});
                     }
                 }
                 throw Diagnostic("E_LIMIT","List work budget exhausted",inst.span,std::move(notes));
@@ -312,7 +312,7 @@ Frame make_frame(const Function& f,std::span<const Value* const> args,std::optio
     if (caller) frame.slot=caller->slot;
     if (caller && call && (budget.costs || budget.list_work!=SIZE_MAX)) {
         frame.cost_caller=budget.costs && library_site(call->span)?caller->cost_caller:&call->span;
-        if (budget.costs && !library_site(call->span)) {
+        if (!library_site(call->span)) {
             frame.parent=caller;
             frame.incoming=call;
         }
