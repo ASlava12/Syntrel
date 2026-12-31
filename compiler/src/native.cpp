@@ -3444,9 +3444,18 @@ class Generator {
                     op==Op::Slice || op==Op::TrySlice?(text?"Text slice":"Bytes slice"):
                     (text?"Text join":"Bytes join");
             }
-            llvm::Value* allocation=b_.getInt64(detail::SlotCosts::unmeasured);
+            llvm::Value* allocation=b_.getInt64(detail::BufferCosts::unmeasured);
             llvm::Value* copied=b_.getInt64(0);
-            if (before) switch (op) {
+            if (kind==K::Text || kind==K::Bytes) {
+                allocation=runtime("syntrel_blob_capacity",i64(),{ptr()},{payload});
+                // Concat and join write the whole output. A slice can
+                // retain the input or publish a range on the same owner.
+                copied=bytes;
+                if (op==Op::Slice || op==Op::TrySlice) {
+                    auto* shared=runtime("syntrel_blob_shares_storage",i32(),{ptr(),ptr()},{original,payload});
+                    copied=b_.CreateSelect(b_.CreateIsNull(shared),bytes,b_.getInt64(0));
+                }
+            } else if (before) switch (op) {
             case Op::List: case Op::Array: case Op::ArrayFill: case Op::BytesToArray:
                 // Initialization writes new values, not old collection slots.
                 allocation=slot_bytes(payload);

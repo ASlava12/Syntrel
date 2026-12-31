@@ -28,7 +28,7 @@ struct DataCosts {
                           std::string,std::uint64_t,std::uint64_t>;
     struct Row {
         std::size_t calls{},bytes{},largest{};
-        detail::SlotCosts slots;
+        detail::BufferCosts buffers;
     };
     std::map<Site,Row> sites;
     Row& record(const Span& span,std::string_view operation,std::string_view mode,std::size_t bytes,

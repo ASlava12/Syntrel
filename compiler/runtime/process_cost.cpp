@@ -16,7 +16,7 @@ using Key=std::tuple<Position,View,View,Position>;
 struct Row {
     const Site *at{},*inside{};
     uint64_t bytes{},calls{},largest{};
-    lang::detail::SlotCosts slots;
+    lang::detail::BufferCosts buffers;
 };
 struct Profile {
     std::map<Key,Row> rows;
@@ -39,7 +39,7 @@ void location(const char* label,const Site& site) {
     std::cerr<<'\n';
 }
 void report(const Profile& profile,int32_t status,uint64_t big,uint64_t blob,uint64_t list,uint64_t work) {
-    std::cerr<<"Data cost"<<(status?" (partial)":"")<<" | AOT totals | logical bytes, slot buffers shown separately\n"
+    std::cerr<<"Data cost"<<(status?" (partial)":"")<<" | AOT totals | logical bytes, buffers shown separately\n"
              <<"  list work: "<<work<<" | peak live: List "<<list<<", Text/Bytes "<<blob<<", Int "<<big<<"\n";
     if (profile.failed) std::cerr<<"  incomplete data cost report\n";
     // Insertion into a fixed-size top ten preserves source order for ties.
@@ -60,7 +60,7 @@ void report(const Profile& profile,int32_t status,uint64_t big,uint64_t blob,uin
         const auto& row=entry->second;
         std::cerr<<"  "<<std::get<1>(entry->first)<<" ("<<std::get<2>(entry->first)<<") | "
                  <<row.bytes<<" bytes | calls "<<row.calls<<" | max "<<row.largest<<"\n";
-        row.slots.print(std::cerr);
+        row.buffers.print(std::cerr);
         location("at",*row.at);
         if (row.inside) location("inside",*row.inside);
     }
@@ -76,7 +76,7 @@ extern "C" uint32_t syntrel_profile_caller(uint32_t id) noexcept {
     return old?static_cast<uint32_t>(old-syntrel_process_info.sites)+1:0;
 }
 extern "C" void syntrel_profile_cost(uint32_t id,const char* operation,uint32_t kind,uint64_t bytes,
-                                     uint64_t allocation,uint64_t copied) noexcept {
+                                     uint64_t capacity,uint64_t copied) noexcept {
     if (!active || active->failed) return;
     auto category=static_cast<Kind>(kind);
     if (!bytes && category!=Kind::Text && category!=Kind::Bytes) return;
@@ -88,7 +88,7 @@ extern "C" void syntrel_profile_cost(uint32_t id,const char* operation,uint32_t 
     try {
         auto& row=active->rows[Key{{file(*at),at->begin},operation,lang::detail::cost_mode(category),
                                   internal?Position{name,site->begin}:Position{}}];
-        row.slots.add(allocation,copied);
+        row.buffers.add(category,bytes,capacity,copied);
         row.at=at;
         row.inside=internal?site:nullptr;
         row.bytes+=std::min(bytes,UINT64_MAX-row.bytes);

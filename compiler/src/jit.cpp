@@ -169,7 +169,7 @@ struct CostScope {
         return old;
     }
     static void record(uint32_t site,const char* operation,uint32_t kind,uint64_t bytes,
-                       uint64_t allocation,uint64_t copied) noexcept {
+                       uint64_t capacity,uint64_t copied) noexcept {
         auto* scope=current;
         if (!scope || scope->failed) return;
         // Never unwind through generated machine code.
@@ -180,7 +180,7 @@ struct CostScope {
             const auto& span=sites.at(site-1).span;
             auto* origin=scope->caller?&sites.at(scope->caller-1).span:nullptr;
             if (bytes || category==K::Text || category==K::Bytes)
-                scope->costs->record(span,operation,detail::cost_mode(category),bytes,origin).slots.add(allocation,copied);
+                scope->costs->record(span,operation,detail::cost_mode(category),bytes,origin).buffers.add(category,bytes,capacity,copied);
         } catch (...) {scope->failed=true;}
     }
 };
@@ -272,6 +272,8 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
         REGISTER(syntrel_blob_json_read);
         REGISTER(syntrel_blob_count_byte);
         REGISTER(syntrel_blob_data);
+        REGISTER(syntrel_blob_capacity);
+        REGISTER(syntrel_blob_shares_storage);
         REGISTER(syntrel_blob_scalar_length);
         REGISTER(syntrel_blob_text_next);
         REGISTER(syntrel_blob_parse_int);

@@ -45,7 +45,7 @@ assert run("start-jit", lesson) == ("", "")
 run("start-jit", "--data-cost", "--data-cost", lesson, error="duplicate --data-cost")
 
 def logical_rows(report):
-    return [line for line in report.splitlines()[1:] if not line.startswith("    new slot buffers:")]
+    return [line for line in report.splitlines()[1:] if not line.startswith(("    new slot buffers:", "    payload copied:"))]
 
 
 for example in (lesson, lesson.with_name("data_cost_branch.lsyn"), lesson.with_name("data_cost_calls.lsyn"),
@@ -137,6 +137,45 @@ build()
                 "Bytes concat (output) | 36 bytes", "Text join (output) | 7 bytes",
                 "Text slice (output) | 4 bytes", "Bytes slice (output) | 4 bytes"):
         assert row in costs, costs
+    for copied in (72, 36, 7, 4):
+        assert f"payload copied: {copied} bytes | shared 0 bytes" in jit_costs, jit_costs
+
+    source.write_text("""function probe():
+    var text = "я"
+    var data = b"ab"
+    for i in range(16):
+        text = text + text
+        data = data + data
+    val part = text[4096:]
+    ignore part[4096:]
+    ignore data.try_slice(8192, 131072)
+    ignore data[::2]
+    ignore data[0:65535]
+    ignore "я"[:]
+    ignore data.try_slice(0, 131073)
+probe()
+""")
+    shared = run("start-jit", "--data-cost", source)[1]
+    assert shared.count("payload copied: 0 bytes | shared 122880 bytes") == 2, shared
+    assert "payload copied: 114688 bytes | shared 0 bytes" in shared, shared
+    assert "payload copied: 65536 bytes | shared 0 bytes" in shared, shared
+    assert "payload copied: 65535 bytes | shared 0 bytes" in shared, shared
+    assert "payload copied: 0 bytes | shared 2 bytes" in shared, shared
+    assert "131073" not in shared, shared
+    assert logical_rows(shared) == run("start", "--data-cost", source)[1].splitlines()[1:], shared
+    app = Path(work) / "shared"
+    run("build", "--data-cost", source, app)
+    standalone = subprocess.run([app], capture_output=True, text=True, check=True, timeout=15)
+    assert standalone.stderr.splitlines() == [line.replace("JIT totals", "AOT totals")
+        for line in shared.splitlines() if not line.startswith("   |")], standalone.stderr
+
+    source.write_text("""function probe(data: Bytes, start: Int):
+    ignore data[start:]
+probe(b"abc", 0)
+probe(b"abcd", 1)
+""")
+    mixed = run("start-jit", "--data-cost", source)[1]
+    assert "payload copied: 3 bytes | shared 3 bytes | max capacity " in mixed, mixed
     for value, pos, size in [('"я🌱"', "3", "2 Unicode scalars"), ('b"abc"', "5", "3"),
                              ("[1, 2]", "-1", "2"), ("[1]", "18446744073709551616", "1")]:
         source.write_text(f"function at(pos: Int):\n    val data = {value}\n    ignore data[pos]\nat({pos})\n")

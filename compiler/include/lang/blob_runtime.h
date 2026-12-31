@@ -39,6 +39,9 @@ uint32_t syntrel_blob_index(const syntrel_blob*,int64_t index,int32_t text); /* 
 syntrel_blob* syntrel_blob_slice(syntrel_blob_context*,syntrel_blob*,uint32_t mask,
                                    int64_t start,int64_t stop,int64_t step,int32_t text);
 syntrel_blob* syntrel_blob_from_scalar(syntrel_blob_context*,uint32_t value);
+/* Native profile queries on live values. Capacity includes inline storage. */
+uint64_t syntrel_blob_capacity(const syntrel_blob*);
+uint32_t syntrel_blob_shares_storage(const syntrel_blob*,const syntrel_blob*);
 const uint8_t* syntrel_blob_data(const syntrel_blob*); /* loan, never retains */
 /* UINT64_MAX denotes absence. Valid offsets are bounded by the blob limit. */
 uint64_t syntrel_blob_find(const syntrel_blob*,const syntrel_blob* pattern,uint64_t start);

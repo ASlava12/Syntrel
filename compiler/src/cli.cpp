@@ -215,7 +215,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
     }
 }
 void show_data_summary(const ExecutionMetrics& metrics,bool partial,bool jit) {
-    std::cerr<<"Data cost"<<(partial?" (partial)":"")<<(jit?" | JIT totals":"")<<(jit?" | logical bytes, slot buffers shown separately\n":" | logical bytes, not heap allocations\n")
+    std::cerr<<"Data cost"<<(partial?" (partial)":"")<<(jit?" | JIT totals":"")<<(jit?" | logical bytes, buffers shown separately\n":" | logical bytes, not heap allocations\n")
              <<"  list work: "<<metrics.list_work_bytes
              <<" | peak live: List "<<metrics.peak_list_bytes<<", Text/Bytes "<<metrics.peak_blob_bytes
              <<", Int "<<metrics.peak_bigint_bytes<<"\n";
@@ -240,7 +240,7 @@ void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,cons
         const auto& row=rows[i]->second;
         std::cerr<<"  "<<operation<<" ("<<mode<<") | "<<row.bytes<<" bytes | calls "<<row.calls
                  <<" | max "<<row.largest<<"\n";
-        row.slots.print(std::cerr);
+        row.buffers.print(std::cerr);
         auto show=[&](const Span& span,std::string_view label) {
             auto source=project.sources().find(span.file);
             if (source==project.sources().end()) location(span,{},{},label);
@@ -2690,7 +2690,7 @@ bool command_help(std::ostream& out,std::string_view command) {
         out<<entry_help;
     if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
-    if (command=="start-jit") out<<"  --data-cost reports native logical work and output sizes by source site on stderr.\n";
+    if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
     if (command=="start" || command=="start-jit")
         out<<"  Use 'syntrel "<<command<<" . ARG' to pass arguments from the project root.\n";

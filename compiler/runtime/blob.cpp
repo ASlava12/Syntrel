@@ -296,6 +296,16 @@ syntrel_blob* syntrel_blob_from_scalar(syntrel_blob_context* c,uint32_t value) {
     auto size=value<0x80?1u:value<0x800?2u:value<0x10000?3u:4u;
     return create(c,size,[&](std::string& text){lang::utf8::append_scalar(text,value);});
 }
+uint64_t syntrel_blob_capacity(const syntrel_blob* v) {
+    auto* owner=v->shared();
+    return owner?(*owner)->capacity():v->bytes.capacity();
+}
+uint32_t syntrel_blob_shares_storage(const syntrel_blob* a,const syntrel_blob* b) {
+    if (a==b) return 1; // Full slices also reuse short, inline strings.
+    auto* left=a->shared();
+    auto* right=b->shared();
+    return left && right && *left==*right;
+}
 const uint8_t* syntrel_blob_data(const syntrel_blob* v) {return reinterpret_cast<const uint8_t*>(v->view().data());}
 uint64_t syntrel_blob_find_text_offset(const syntrel_blob* v,const syntrel_blob* pattern,uint64_t bound,int32_t reverse) {
     return lang::sequence::find_text_offset(v->view(),pattern->view(),bound,reverse!=0).value_or(UINT64_MAX);

@@ -310,6 +310,8 @@ void storage_boundary() {
         auto* v=make(c,std::string(size,'a'));
         check(v && v->view().size()==size && bool(v->shared())==(size>=limit),
               "published size selects storage at the exact boundary");
+        check(syntrel_blob_capacity(v)>=size && syntrel_blob_shares_storage(v,v),
+              "profile capacity and identity across storage boundary");
         check(!syntrel_blob_release_one(c,v) && !syntrel_blob_live(c),"release both storage kinds");
     }
     syntrel_blob node;
@@ -350,6 +352,10 @@ void large_ranges() {
           second->view()==std::string_view(body).substr(n/8),"nested slices bound retention against original capacity");
     auto* small=syntrel_blob_slice(c,first,3,0,8,0,0);
     check(small && small->view()=="xxxxxxxx" && !small->shared(),"short field has private storage");
+    check(syntrel_blob_shares_storage(token,first) &&
+          syntrel_blob_capacity(first)==syntrel_blob_capacity(token) &&
+          !syntrel_blob_shares_storage(first,second) && !syntrel_blob_shares_storage(first,small),
+          "profile distinguishes a shared range from a fresh large owner and a short copy");
     check(!syntrel_blob_release_one(c,token) && !backing.expired() && first->view().ends_with("é"),
           "last view keeps original bytes alive");
     check(!syntrel_blob_release_one(c,first) && backing.expired(),
