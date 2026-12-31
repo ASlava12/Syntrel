@@ -3865,6 +3865,28 @@ syntrel start-jit --data-cost packet.lsyn
 пик Text/Bytes составит десять байтов. Пока создаётся пакет, оба входа
 ещё нужны. Для ограничения одновременно живых Text/Bytes используйте `--blob-live-bytes`.
 
+Когда число полей известно только при вызове, проверка аргумента
+помогает [оценить размер префикса](../implementation.md#границы-длины-префикса-по-условиям-и-арифметике-adr-1293).
+Сохраните пример в `prefix.lsyn`.
+
+```lsyn
+function packet(borrow block: Array[UInt[8], 32], fields: UInt[64]) -> Bytes:
+    requires fields <= 6
+    return block.to_bytes(1 + fields * 2)
+
+val block = array.fill(0 as UInt[8], 32)
+assert packet(block, 3).byte_length() == 7
+```
+
+```sh
+syntrel check --data-cost --blob-bytes 12 prefix.lsyn
+syntrel start-jit --data-cost prefix.lsyn
+```
+
+Один байт заголовка и до шести двухбайтовых полей дают от 1 до 13 байт.
+План предупредит, что при шести полях пакет может превысить лимит.
+В примере переданы три поля, поэтому профиль покажет 7 байт.
+
 Замените `array.fill(0)` на `array.fill(255)` и повторите проверку.
 Для пустого входа `b""` цикл ничего не копирует. Весь результат
 заполнен байтом 255, и `prove` покажет нарушение третьего постусловия.

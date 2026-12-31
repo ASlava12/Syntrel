@@ -1758,6 +1758,88 @@ assert make(a, 2, 1).byte_length() == 4
     assert "dynamic prefix: at most 7 bytes on success | may exceed --blob-bytes limit 4" in bounded, bounded
     assert bounded.count("payload copied:") == 1 and "payload copied: 2 bytes" in bounded, bounded
     assert "may exceed" not in plan_for(dynamic, "--blob-bytes", "7")
+    # Path-specific prefix bounds are per execution. Joining branches must
+    # preserve both outcomes, even if the first edge carries a constant.
+    branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    if n > 6:
+        return b""
+    return a.to_bytes(n * 2 + 1)
+
+function other(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    if n < 4:
+        return a.to_bytes(4 - n)
+    if n == 4:
+        return a.to_bytes(n)
+    return a.to_bytes(n)
+
+function choose(borrow a: Array[UInt[8], 32], flag: Bool) -> Bytes:
+    val n: UInt[64] = if flag:
+        2
+    else:
+        5
+    return a.to_bytes(n + 1)
+
+val a = array.fill(0 as UInt[8], 32)
+assert write(a, 6).byte_length() == 13
+assert other(a, 3).byte_length() == 1
+assert other(a, 4).byte_length() == 4
+assert other(a, 5).byte_length() == 5
+assert choose(a, false).byte_length() == 6
+assert choose(a, true).byte_length() == 3
+"""
+    report = plan_for(branches, "--blob-bytes", "4")
+    for row in ("1 to 13 bytes on success", "1 to 4 bytes on success", "payload copied: 4 bytes",
+                "5 to 32 bytes on success", "needs at least 5 bytes, limit 4", "3 to 6 bytes on success"):
+        assert row in report, report
+    assert report.count("may exceed --blob-bytes") == 2, report
+    for report in profiles():
+        assert "9 bytes | calls 2 | max 6" in report and "13 bytes | calls 1" in report, report
+
+    bounded_loop = """function probe(borrow a: Array[UInt[8], 32], n: UInt[64]) -> UInt[64]:
+    requires n <= 8
+    var i: UInt[64] = 0
+    var total: UInt[64] = 0
+    while i < n:
+        total += a.to_bytes(i + 1).byte_length()
+        i += 1
+    return total + a.to_bytes(n).byte_length()
+
+val a = array.fill(0 as UInt[8], 32)
+assert probe(a, 8) == 44
+"""
+    report = plan_for(bounded_loop, "--blob-bytes", "8")
+    assert "1 to 8 bytes on success" in report and "at most 8 bytes on success" in report, report
+    assert "exceed" not in report and "payload copied:" not in report, report
+    for report in profiles():
+        assert "36 bytes | calls 8 | max 8" in report, report
+
+    report = plan_for("""val block = array.fill(0 as UInt[8], 32)
+val count = (block.length() - 2) // 3
+val x = block.to_bytes(count)
+assert x.byte_length() == 10
+""")
+    assert "payload copied: 10 bytes" in report and "List 0, Text/Bytes 10" in report, report
+    for report in profiles():
+        assert "peak live: List 0, Text/Bytes 10" in report, report
+
+    for test, expr, expected in [
+            ("n <= 32", "n", "E_INDEX if reached: prefix length at least 33 exceeds array length 32"),
+            ("5 <= n", "n & 3", "at most 3 bytes on success"),
+            ("n >= 100", "(n % 10) // 2", "at most 4 bytes on success"),
+            ("n != 5", "n", "payload copied: 5 bytes"),
+            ("n == 0", "n - 1", "at most 32 bytes on success"),
+            ("n > 18446744073709551614", "n + 1", "1 to 32 bytes on success"),
+            ("n < 18446744073709551615", "n", "prefix length 18446744073709551615 exceeds")]:
+        report = plan_for(f"""function prefix(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    if {test}:
+        return b""
+    return a.to_bytes({expr})
+
+val a = array.fill(0 as UInt[8], 32)
+ignore prefix(a, 3)
+""")
+        assert expected in report, (test, report)
+
     joined = plan_for("""val a = array.fill(65 as UInt[8], 7)
 val n: Float[32] = 3.5
 val packet = b"".join([a.to_bytes(a.length()), n.to_le_bytes(), a.to_bytes()])

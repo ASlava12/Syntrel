@@ -894,12 +894,150 @@ struct BlobSize {
 };
 using BlobFacts=std::unordered_map<Reg,BlobSize>;
 
-// A conversion's output depends on the operand type, even when its value
-// comes from a parameter. Only a proven length can feed later size facts.
+// Closed intervals for checked UInt[64] prefix counts. Facts describe values
+// reaching a conversion, never a proof that preceding instructions succeed.
+struct PrefixRange {
+    using U=std::uint64_t;
+    U lo{},hi{UINT64_MAX};
+    bool operator==(const PrefixRange&) const=default;
+    bool single() const { return lo==hi; }
+
+    PrefixRange arithmetic(Op op,PrefixRange b) const {
+        switch (op) {
+        case Op::Add:
+            if (lo>UINT64_MAX-b.lo) return {};
+            return {lo+b.lo,hi>UINT64_MAX-b.hi?UINT64_MAX:hi+b.hi};
+        case Op::Sub:
+            if (hi<b.lo) return {};
+            return {lo<b.hi?0:lo-b.hi,hi-b.lo};
+        case Op::Mul:
+            if (b.lo && lo>UINT64_MAX/b.lo) return {};
+            return {lo*b.lo,b.hi && hi>UINT64_MAX/b.hi?UINT64_MAX:hi*b.hi};
+        case Op::FloorDiv:
+            if (b.hi) return {lo/b.hi,hi/std::max<U>(1,b.lo)};
+            return {};
+        case Op::Mod:
+            if (!b.hi) return {};
+            if (single() && b.single()) return {lo%b.lo,lo%b.lo};
+            return {0,std::min(hi,b.hi-1)};
+        case Op::BitAnd:
+            if (single() && b.single()) return {lo&b.lo,lo&b.lo};
+            return {0,std::min(hi,b.hi)};
+        default:return {};
+        }
+    }
+};
+using PrefixFacts=std::unordered_map<Reg,PrefixRange>;
+using RegisterTypes=std::unordered_map<Reg,const Type*>;
+
+PrefixFacts prefix_sizes(const Function& fn,const RegisterTypes& types) {
+    const auto u64=Type::natural(64);
+    struct Incoming {
+        PrefixFacts values;
+        unsigned visits{};
+        bool queued{};
+    };
+    std::vector<Incoming> inputs(fn.blocks.size());
+    std::deque<BlockId> pending{0};
+    PrefixFacts results;
+    while (!pending.empty()) {
+        auto id=pending.front();
+        pending.pop_front();
+        const auto& block=fn.blocks[id];
+        auto& in=inputs[id];
+        in.queued=false;
+        ++in.visits;
+        auto facts=in.values;
+        std::unordered_map<Reg,const Instruction*> defs;
+        auto get=[&](Reg r) {
+            auto it=facts.find(r);
+            return it==facts.end()?PrefixRange{}:it->second;
+        };
+        // Apply both sides of a comparison to a single outgoing edge.
+        auto refine=[&](Reg condition,bool truth,PrefixFacts& out) {
+            auto it=defs.find(condition);
+            while (it!=defs.end() && it->second->op==Op::Not) {
+                truth=!truth;
+                it=defs.find(it->second->operands.front());
+            }
+            if (it==defs.end()) return;
+            const auto& test=*it->second;
+            if (test.operands.size()!=2 || *types.at(test.operands[0])!=u64) return;
+            auto x=test.operands[0],y=test.operands[1];
+            auto op=test.op;
+            if (op==Op::Equal || op==Op::NotEqual) {
+                if (truth!=(op==Op::Equal)) {
+                    // A hole inside an interval cannot be represented, but a
+                    // disequality can exclude one of its endpoints.
+                    auto exclude=[&](Reg r,PrefixRange other) {
+                        auto v=get(r);
+                        if (!other.single() || v.single()) return;
+                        if (other.lo==v.lo) ++v.lo;
+                        else if (other.lo==v.hi) --v.hi;
+                        out[r]=v;
+                    };
+                    exclude(x,get(y));
+                    exclude(y,get(x));
+                    return;
+                }
+                PrefixRange both{std::max(get(x).lo,get(y).lo),std::min(get(x).hi,get(y).hi)};
+                if (both.lo<=both.hi) out[x]=out[y]=both;
+                return;
+            }
+            if (!is_ordering(op)) return;
+            if ((op==Op::Greater || op==Op::GreaterEqual)==truth) std::swap(x,y);
+            const unsigned delta=(op==Op::Less || op==Op::Greater)==truth;
+            auto a=get(x),b=get(y);
+            if (a.lo>b.hi || b.hi-a.lo<delta) return;
+            a.hi=std::min(a.hi,b.hi-delta);
+            b.lo=std::max(b.lo,a.lo+delta);
+            out[x]=a;
+            out[y]=b;
+        };
+        for (const auto& inst:block.instructions) {
+            auto r=inst.result.id;
+            const auto& args=inst.operands;
+            defs.emplace(r,&inst);
+            if (inst.op==Op::ArrayToBytes && args.size()==2) results[r]=get(args[1]);
+            if (inst.op==Op::Require || inst.op==Op::Assert) refine(args[0],true,facts);
+            if (inst.result.type!=u64) continue;
+            if (inst.op==Op::Constant || inst.op==Op::ArrayLength) {
+                const auto n=inst.op==Op::Constant?inst.literal->bits.getZExtValue():types.at(args[0])->extent;
+                facts[r]={n,n};
+            } else if (args.size()==2) facts[r]=get(args[0]).arithmetic(inst.op,get(args[1]));
+        }
+        for (std::size_t k=0;k<block.exit.edges.size();++k) {
+            const auto& edge=block.exit.edges[k];
+            auto& target=inputs[edge.target];
+            PrefixFacts adjusted;
+            if (block.exit.kind==ExitKind::Branch) refine(*block.exit.value,k==0,adjusted);
+            bool changed=!target.visits;
+            const auto& params=fn.blocks[edge.target].parameters;
+            for (std::size_t i=0;i<params.size();++i) {
+                if (params[i].type!=u64) continue;
+                auto arg=edge.arguments[i];
+                auto next=adjusted.contains(arg)?adjusted.at(arg):get(arg);
+                auto [it,first]=target.values.emplace(params[i].id,next);
+                if (first) {changed=true;continue;}
+                auto& prev=it->second;
+                // Widen growing loop inputs, retaining invariant bounds.
+                const bool widen=(edge.target<=id && target.visits) || target.visits>=8;
+                if (next.lo<prev.lo) {prev.lo=widen?0:next.lo;changed=true;}
+                if (next.hi>prev.hi) {prev.hi=widen?UINT64_MAX:next.hi;changed=true;}
+            }
+            if (changed && !target.queued) {
+                pending.push_back(edge.target);
+                target.queued=true;
+            }
+        }
+    }
+    return results;
+}
+
 struct Conversion {
     std::uint64_t capacity;
-    std::optional<std::uint64_t> count;
-    bool exact() const { return count && *count<=capacity; }
+    PrefixRange range;
+    bool exact() const { return range.single() && range.hi<=capacity; }
 };
 using Conversions=std::unordered_map<Reg,Conversion>;
 Conversions conversion_sizes(const Function& fn) {
@@ -909,31 +1047,22 @@ Conversions conversion_sizes(const Function& fn) {
             sites.push_back(&inst);
     if (sites.empty()) return {};
 
-    std::unordered_map<Reg,const Type*> types;
-    std::unordered_map<Reg,const Instruction*> lengths;
+    RegisterTypes types;
     for (const auto& p:fn.parameters) types.emplace(p.id,&p.type);
     for (const auto& block:fn.blocks) {
         for (const auto& p:block.parameters) types.emplace(p.id,&p.type);
-        for (const auto& inst:block.instructions) {
-            types.emplace(inst.result.id,&inst.result.type);
-            if (inst.op==Op::ArrayLength || (inst.op==Op::Constant && inst.result.type==Type::natural(64)))
-                lengths.emplace(inst.result.id,&inst);
-        }
+        for (const auto& inst:block.instructions) types.emplace(inst.result.id,&inst.result.type);
     }
+    PrefixFacts prefixes;
+    if (std::any_of(sites.begin(),sites.end(),[](auto inst){return inst->operands.size()==2;}))
+        prefixes=prefix_sizes(fn,types);
     Conversions result;
     for (const auto* inst:sites) {
         const auto& args=inst->operands;
         const auto& type=*types.at(args.front());
         const auto capacity=inst->op==Op::ArrayToBytes?type.extent:(std::uint64_t(type.bits)+7)/8;
-        Conversion size{capacity,capacity};
-        if (args.size()==2) {
-            size.count.reset();
-            if (auto it=lengths.find(args[1]);it!=lengths.end()) {
-                const auto& length=*it->second;
-                size.count=length.op==Op::Constant?length.literal->bits.getZExtValue():
-                    types.at(length.operands.front())->extent;
-            }
-        }
+        Conversion size{capacity,{capacity,capacity}};
+        if (args.size()==2) size.range=prefixes[inst->result.id];
         result.emplace(inst->result.id,size);
     }
     return result;
@@ -1031,20 +1160,8 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
             std::optional<BlobSize> size;
             if (auto it=conversions.find(inst.result.id);it!=conversions.end()) {
                 const auto& conversion=it->second;
-                if (!conversion.exact()) {
-                    auto capacity=std::to_string(conversion.capacity);
-                    if (conversion.count)
-                        reports.emplace(inst.result.id,"E_INDEX if reached: prefix length "+
-                            std::to_string(*conversion.count)+" exceeds array length "+capacity);
-                    else {
-                        auto note="dynamic prefix: at most "+capacity+" bytes on success";
-                        if (limit && conversion.capacity>*limit)
-                            note+=" | may exceed --blob-bytes limit "+std::to_string(*limit);
-                        reports.emplace(inst.result.id,std::move(note));
-                    }
-                    continue;
-                }
-                size=BlobSize{*conversion.count};
+                if (!conversion.exact()) continue;
+                size=BlobSize{conversion.range.lo};
             } else size=blob_result(inst,facts);
             if (!size) continue;
             facts.emplace(inst.result.id,*size);
@@ -1158,6 +1275,28 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
             }
         }
         publish(exit);
+    }
+    // A while loop may have no provable trip count. A conversion inside
+    // it still has a per-execution bound, never a whole-loop estimate.
+    for (const auto& [r,conversion]:conversions) {
+        if (reports.contains(r)) continue;
+        auto [lo,hi]=conversion.range;
+        if (conversion.exact()) {
+            reports.emplace(r,"per execution if reached: "+blob_report(lo,0,1,false,limit));
+        } else if (lo>conversion.capacity) {
+            auto length=std::string("E_INDEX if reached: prefix length ")+(lo==hi?"":"at least ");
+            reports.emplace(r,length+std::to_string(lo)+" exceeds array length "+std::to_string(conversion.capacity));
+        } else {
+            hi=std::min(hi,conversion.capacity);
+            auto note=std::string("dynamic prefix: ")+(lo?std::to_string(lo)+" to ":"at most ")+
+                      std::to_string(hi)+" bytes on success";
+            if (limit && lo>*limit)
+                note+=" | exceeds --blob-bytes on success: needs at least "+std::to_string(lo)+
+                      " bytes, limit "+std::to_string(*limit);
+            else if (limit && hi>*limit)
+                note+=" | may exceed --blob-bytes limit "+std::to_string(*limit);
+            reports.emplace(r,std::move(note));
+        }
     }
     return reports;
 }
@@ -1395,11 +1534,13 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
         return value;
     }
     if (auto it=conversions.find(inst.result.id);it!=conversions.end()) {
-        if (!it->second.exact() || *it->second.count>=SIZE_MAX) return {};
-        value.length=*it->second.count;
+        if (!it->second.exact() || it->second.range.lo>=SIZE_MAX) return {};
+        value.length=it->second.range.lo;
         value.bytes[1]=std::max<std::size_t>(1,*value.length);
         return value;
     }
+    if (type==Type::natural(64) && (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul ||
+        inst.op==Op::FloorDiv || inst.op==Op::Mod || inst.op==Op::BitAnd)) return value;
     if (inst.op==Op::List && inst.index) return {}; // mixed runs
     if (inst.op==Op::List || append) {
         auto first=append?1u:0u;
