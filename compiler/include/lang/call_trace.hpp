@@ -5,8 +5,8 @@
 #include <string>
 
 namespace lang::detail {
-// Only hosted process invocations bind an error slot. Worker failures
-// have distinct slots, even when the scheduler runs them on this thread.
+// The hosted wrapper publishes only the selected failure after all joins.
+// Nested host invocations restore the enclosing diagnostic on exit.
 struct IndexFailure {
 #if defined(__GNUC__)
     __attribute__((visibility("hidden")))
@@ -15,7 +15,7 @@ struct IndexFailure {
     IndexFailure* previous;
     const std::uint32_t* slot;
     std::uint64_t low{},high{},length{};
-    enum : std::uint32_t { Negative=1, Wide=2, Text=4 };
+    enum : std::uint32_t { Negative=1, Wide=2, Text=4, Insert=8, Present=16 };
     std::uint32_t flags{};
     bool present{};
     explicit IndexFailure(const std::uint32_t* site):previous(std::exchange(current,this)),slot(site) {}
@@ -52,8 +52,11 @@ struct IndexFailure {
     }
     static std::string describe() {
         if (!current || !current->present) return {};
-        return " (index "+current->position()+", length "+std::to_string(current->length)+
-               (current->flags&Text?" Unicode scalars)":")");
+        auto size=std::to_string(current->length);
+        auto result=" (index "+current->position()+", length "+size;
+        if (current->flags&Text) result+=" Unicode scalars";
+        if (current->flags&Insert) result+=", insertion allows 0 through "+size;
+        return result+")";
     }
 };
 

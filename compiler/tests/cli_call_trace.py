@@ -67,6 +67,40 @@ def modes(program, expected, code="E_DIVIDE_ZERO", *, trace=True, truncated=Fals
     verify([app], expected, code, truncated)
 
 
+bounds_tasks = """function change(pos: Int) -> Int:
+    var a = [1, 2]
+    a.insert(pos, 5)
+    return a[0]
+
+function remove(pos: Int) -> Int:
+    var b = [3]
+    return b.remove_at(pos)
+
+function test() -> Int:
+    effects [suspend]
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => change(8))
+        val second = group.spawn(() => remove(9))
+        (group.join(first), group.join(second))
+    return a + b
+
+ignore test()
+"""
+
+
+def check_bounds(program, sites, detail, flags=()):
+    source.write_text(program)
+    expected = sites if "--trace" in flags or "--data-cost" in flags else sites[:1]
+    reference = verify([cli, "start", *flags, source], expected, "E_INDEX")
+    def message(report):
+        return next(line for line in report.splitlines() if line.startswith("error[E_INDEX]"))
+    assert detail in message(reference), reference
+    subprocess.run([cli, "build", *flags, source, app], check=True, timeout=30)
+    for command in [[cli, "start-jit", *flags, source], *([[app]] * 4)]:
+        report = verify(command, expected, "E_INDEX")
+        assert message(report) == message(reference) and report.count(detail) == 1, report
+
+
 def trace_session(level):
     source.write_text(direct)
     clean = root / "clean"
@@ -123,6 +157,42 @@ with tempfile.TemporaryDirectory() as work:
     source, app = root / "example.lsyn", root / "app"
     for level in ("-O0", "-O2"):
         trace_session(level)
+    # Both jobs fail. Keep the first observed job's value, source and trace.
+    for flags in ([], ["--trace"], ["--data-cost"]):
+        check_bounds(bounds_tasks, ["3:5", "12:5", "18:8"],
+                     "(index 8, length 2, insertion allows 0 through 2)", flags)
+    # Insertion at length is legal. The second job now determines the error.
+    second = bounds_tasks.replace("change(8)", "change(2)")
+    check_bounds(second, ["8:12", "12:5", "18:8"], "(index 9, length 1)", ["--trace"])
+    check_bounds(second.replace("return b.remove_at(pos)", 'ignore "я🌱"[pos]\n    return 0'),
+                 ["8:20", "13:5", "19:8"], "(index 9, length 2 Unicode scalars)", ["--trace"])
+    check_bounds("var a = [1]\na.insert(-1, 2)\n", ["2:1"], "(index -1, length 1, insertion allows 0 through 1)")
+    check_bounds("var a: List[Int] = []\nignore a.remove_at(18446744073709551616)\n",
+                 ["2:8"], "(index 18446744073709551616, length 0)")
+    source.write_text("var a = [1, 2]\na.insert(2, 5)\nignore a\n")
+    budget = ["--list-work-bytes", "112"]
+    subprocess.run([cli, "build", *budget, source, app], check=True, timeout=30)
+    for command in ([cli, "start-jit", *budget, source], [app]):
+        assert "index " not in verify(command, ["2:1"], "E_LIMIT")
+    # Propagating the first Err must suppress a later worker's index failure.
+    source.write_text("""function probe(i: Int) -> Result[Int, Int]:
+    if i == 0:
+        return Err(42)
+    return Ok([1][i])
+
+function compute() -> Result[Int, Int]:
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => probe(0))
+        val second = group.spawn(() => probe(15))
+        (group.join(first)?, group.join(second)?)
+    return Ok(a + b)
+
+assert compute() == Err(42)
+""")
+    subprocess.run([cli, "build", "--trace", source, app], check=True, timeout=30)
+    for command in ([cli, "start", source], [cli, "start-jit", source], [app]):
+        skipped = subprocess.run(command, capture_output=True, timeout=15, check=True)
+        assert not skipped.stdout and not skipped.stderr, skipped
     modes(direct, ["2:15"], trace=False)
     modes(direct, ["2:15", "5:12", "9:12"])
     for mode in ("run", "jit"):
