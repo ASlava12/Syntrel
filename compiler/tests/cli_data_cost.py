@@ -1917,11 +1917,56 @@ assert large.byte_length() == 13
         assert "dynamic prefix: 1 to 13 bytes on success" in plan, plan
         assert "return size: 7 bytes" in plan, plan
         assert "return size: 13 bytes | result above --blob-bytes limit 12" in plan, plan
+        small, large = plan.split("return size: 7 bytes", 1)[1].split("return size: 13 bytes", 1)
+        assert "prefix copied here" not in small and "length computed here" not in small, plan
+        assert "prefix copied here:" in large and "main.lsyn:7:12" in large, plan
+        assert "size depends on this call:" in large and "main.lsyn:6:16" in large, plan
+        assert "length computed here:" in large and "main.lsyn:2:14" in large, plan
+        assert plan.count("length computed here:") == 2, plan
         for mode in ("start", "start-jit"):
             error = run(mode, "--blob-bytes", "12", source, error="E_LIMIT")[1]
             assert "needs 13 bytes" in error and "main.lsyn:7:12" in error, error
         for report in profiles():
             assert "Bytes from array (output) | 20 bytes | calls 2 | max 13" in report, report
+
+        for flags in ((), ("--blob-bytes", "13")):
+            quiet = plan_for(packet, *flags)
+            assert "prefix copied here" not in quiet and "length computed here" not in quiet, quiet
+
+        helper, body = packet.split("\n\n", 1)
+        source.with_name("wire.lsyn").write_text("module wire\npublic " + helper + "\n")
+        imported = "import wire\n\n" + body.replace("encoded_length(", "wire.encoded_length(")
+        plan = plan_for(imported, "--blob-bytes", "12")
+        assert "wire.lsyn:3:14" in plan and "return 1 + n * 2" in plan, plan
+
+        nested = """function fields(n: UInt[64]) -> UInt[64]:
+    return n * 2
+
+function size(n: UInt[64]) -> UInt[64]:
+    return fields(n) + 1
+
+function pack(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    return a.to_bytes(size(n))
+
+function wrap(borrow a: Array[UInt[8], 32]) -> Bytes:
+    return pack(a, 6)
+
+val a = array.fill(0 as UInt[8], 32)
+ignore wrap(a)
+"""
+        plan = plan_for(nested, "--blob-bytes", "12")
+        chain = plan.split("ignore wrap(a)")[-1]
+        assert "result above --blob-bytes limit 12" in chain, plan
+        for line in (11, 8, 8, 5, 5, 2):
+            assert f"main.lsyn:{line}:" in chain, plan
+            chain = chain.split(f"main.lsyn:{line}:", 1)[1]
+        deeper = nested.replace("return n * 2", "return scale(n)") + """
+function scale(n: UInt[64]) -> UInt[64]:
+    return n * 2
+"""
+        plan = plan_for(deeper, "--blob-bytes", "12")
+        chain = plan.split("ignore wrap(a)")[-1]
+        assert "return scale(n)" in chain and "return n * 2" not in chain, plan
 
         # Byte lengths and element counts have different units. Also check
         # two invocations of a wrapper reaching different numeric returns.
@@ -1972,6 +2017,7 @@ val a = array.fill(0 as UInt[8], 32)
 assert pack(a, 3) == 16
 """, "--blob-bytes", "5")
         assert "2 to 7 bytes on success | may exceed --blob-bytes limit 5" in plan, plan
+        assert "return 2" not in plan and "return 7" not in plan, plan
         for report in profiles():
             assert "Bytes from array (output) | 16 bytes | calls 3 | max 7" in report, report
 

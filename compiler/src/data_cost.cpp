@@ -905,10 +905,31 @@ struct PayloadBounds {
     }
 };
 
+// Only retain a short, unambiguous chain of source expressions. Diagnostic
+// metadata must never influence the numeric fixed point or the call budget.
+using LengthPath=std::vector<const Instruction*>;
+LengthPath length_step(const Instruction& inst,const LengthPath& tail={}) {
+    LengthPath path{&inst};
+    for (auto step:tail) {
+        if (path.size()==6) break;
+        path.push_back(step);
+    }
+    return path;
+}
+
+void explain_length(BlobNotes& notes,Reg id,const LengthPath& path) {
+    for (auto step:path) {
+        auto label=step->op==Op::ArrayToBytes?"prefix copied here":
+                   step->op==Op::Call?"size depends on this call":"length computed here";
+        notes[id].push_back({label,step->span});
+    }
+}
+
 // A straight range may depend on one loop-carried value, once.
 struct BlobSize {
     PayloadBounds bytes{},parts{1};
     std::optional<Reg> root{};
+    LengthPath path{};
 };
 using BlobFacts=std::unordered_map<Reg,BlobSize>;
 
@@ -917,7 +938,8 @@ using BlobFacts=std::unordered_map<Reg,BlobSize>;
 struct PrefixRange {
     using U=std::uint64_t;
     U lo{},hi{UINT64_MAX};
-    bool operator==(const PrefixRange&) const=default;
+    LengthPath path{};
+    bool operator==(const PrefixRange& other) const {return lo==other.lo && hi==other.hi;}
     bool single() const { return lo==hi; }
 
     PrefixRange arithmetic(Op op,PrefixRange b) const {
@@ -973,6 +995,7 @@ struct BlobAnalysis {
     std::unordered_map<std::string_view,const Function*> functions;
     std::unordered_map<const Function*,ListWorkPlan> loops;
     std::vector<const Function*> active;
+    BlobNotes* notes{};
     std::size_t remaining=65536;
 
     explicit BlobAnalysis(const VerifiedModule& m):module(m) {}
@@ -1002,6 +1025,13 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
         bool queued{};
     };
     std::vector<Incoming> inputs(fn.blocks.size());
+    std::vector<unsigned> predecessors;
+    const bool trace=analysis && analysis->notes;
+    if (trace) {
+        predecessors.resize(fn.blocks.size());
+        for (const auto& block:fn.blocks)
+            for (const auto& edge:block.exit.edges) ++predecessors[edge.target];
+    }
     inputs[0].values=numbers;
     inputs[0].payloads=blobs;
     // Resolve only blob calls feeding a length query. The normal payload
@@ -1057,7 +1087,10 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                     return true;
                 }
                 PrefixRange both{std::max(get(x).lo,get(y).lo),std::min(get(x).hi,get(y).hi)};
-                if (both.lo<=both.hi) out[x]=out[y]=both;
+                if (both.lo<=both.hi) {
+                    out[x]={both.lo,both.hi,get(x).path};
+                    out[y]={both.lo,both.hi,get(y).path};
+                }
                 return both.lo<=both.hi;
             }
             if (!is_ordering(op)) return true;
@@ -1100,6 +1133,19 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 auto size=inst.op==Op::ByteLength?input.bytes:input.parts;
                 facts[r]={size.lo,size.hi};
             } else if (args.size()==2) facts[r]=get(args[0]).arithmetic(inst.op,get(args[1]));
+            if (!trace || !facts.contains(r)) continue;
+            auto& value=facts.at(r);
+            if (inst.op==Op::Call) {
+                if (!value.path.empty()) value.path=length_step(inst,value.path);
+            } else if (args.size()==2) {
+                auto left=get(args[0]),right=get(args[1]);
+                // Follow a single nested call through arithmetic such as f(n)+1.
+                auto nested=[](const LengthPath& path) {
+                    return std::any_of(path.begin(),path.end(),[](auto i){return i->op==Op::Call;});
+                };
+                bool a=nested(left.path),b=nested(right.path);
+                value.path=a==b?length_step(inst):length_step(inst,a?left.path:right.path);
+            } else value.path=length_step(inst);
         }
         // Replace provisional exit facts if a later predecessor widens them.
         if (fn.result==u64 && block.exit.kind==ExitKind::Return)
@@ -1131,6 +1177,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 }
                 if (params[i].type!=u64) continue;
                 auto next=adjusted.contains(arg)?adjusted.at(arg):get(arg);
+                if (trace && predecessors[edge.target]>1) next.path.clear();
                 auto [it,first]=target.values.emplace(params[i].id,next);
                 if (first) {changed=true;continue;}
                 auto& prev=it->second;
@@ -1152,6 +1199,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
             result.lo=std::min(result.lo,range.lo);
             result.hi=std::max(result.hi,range.hi);
         }
+        if (exits.size()>1) result.path.clear();
         summary.returned=result;
     }
     return summary;
@@ -1335,6 +1383,7 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                 if (dest==facts.end()) continue;
                 if (source==facts.end() || dest->second.root!=source->second.root) facts.erase(dest);
                 else {
+                    if (dest->second.path!=source->second.path) dest->second.path.clear();
                     dest->second.bytes.include(source->second.bytes);
                     dest->second.parts.include(source->second.parts);
                 }
@@ -1350,6 +1399,7 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
             if (!byte_parts(inst.result.type)) continue;
             if (inst.op==Op::Call) {
                 if (auto output=call(inst,facts,lengths[inst.result.id]).blob) {
+                    if (returned && !output->path.empty()) output->path=length_step(inst,output->path);
                     facts.emplace(inst.result.id,*output);
                     if (!returned && inst.result.type.is_blob()) {
                         auto size=output->bytes;
@@ -1359,6 +1409,7 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                         if (limit && size.hi>*limit) {
                             text+=size.lo>*limit?" | result above ":" | upper bound above ";
                             text+="--blob-bytes limit "+std::to_string(*limit);
+                            if (notes) explain_length(*notes,inst.result.id,output->path);
                         }
                         reports.emplace(inst.result.id,std::move(text));
                     }
@@ -1370,6 +1421,8 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                 const auto& conversion=it->second;
                 if (conversion.range.lo>conversion.capacity) continue;
                 size=BlobSize{{conversion.range.lo,std::min(conversion.range.hi,conversion.capacity)}};
+                if (notes && inst.operands.size()==2)
+                    size->path=length_step(inst,conversion.range.path);
                 if (!conversion.exact()) {
                     // Forward the interval while preserving the prefix diagnostic below.
                     facts.emplace(inst.result.id,*size);
@@ -1502,6 +1555,7 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
             if (it==facts.end() || it->second.root) {returned->reset();break;}
             if (!*returned) *returned=it->second;
             else {
+                if ((*returned)->path!=it->second.path) (*returned)->path.clear();
                 (*returned)->bytes.include(it->second.bytes);
                 (*returned)->parts.include(it->second.parts);
             }
@@ -1511,8 +1565,10 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
     // A while loop may have no provable trip count. A conversion inside
     // it still has a per-execution bound, never a whole-loop estimate.
     for (const auto& [r,conversion]:conversions) {
+        auto lo=conversion.range.lo,hi=conversion.range.hi;
+        if (notes && limit && lo<=conversion.capacity && std::min(hi,conversion.capacity)>*limit)
+            explain_length(*notes,r,conversion.range.path);
         if (reports.contains(r)) continue;
-        auto [lo,hi]=conversion.range;
         if (conversion.exact()) {
             reports.emplace(r,"per execution if reached: "+blob_report(lo,0,1,false,limit));
         } else if (lo>conversion.capacity) {
@@ -1535,8 +1591,10 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
 }
 
 BlobPlan blob_work_plan(const VerifiedModule& module,const Function& fn,const ListWorkPlan& plan,
-                        std::optional<std::size_t> limit,BlobReservations* reservations,bool suggest) {
-    return BlobAnalysis(module).run(fn,plan,limit,reservations,suggest);
+                        std::optional<std::size_t> limit,BlobReservations* reservations,bool suggest,BlobNotes* notes) {
+    BlobAnalysis analysis(module);
+    analysis.notes=notes;
+    return analysis.run(fn,plan,limit,reservations,suggest);
 }
 
 namespace {

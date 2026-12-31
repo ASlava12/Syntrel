@@ -259,6 +259,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
     };
     struct BlobCosts {
         detail::BlobPlan reports;
+        detail::BlobNotes notes;
         detail::BlobReservations reservations;
     };
     std::unordered_map<const Function*,BlobCosts> blobs;
@@ -269,7 +270,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             auto [it,missing]=estimates.try_emplace(fn);
             if (missing) it->second=detail::list_work_plan(module,*fn,budget);
             costs.reports=detail::blob_work_plan(module,*fn,it->second,blob_limit,
-                                                 &costs.reservations,!reserve_blobs);
+                                                 &costs.reservations,!reserve_blobs,blob_limit?&costs.notes:nullptr);
         }
         return costs;
     };
@@ -277,6 +278,10 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         auto src=project.sources().find(span.file);
         if (src==project.sources().end()) location(span,{},{},note);
         else location(span,src->first,src->second,note);
+    };
+    auto show_blob_notes=[&](const BlobCosts& costs,Reg reg) {
+        if (auto it=costs.notes.find(reg);it!=costs.notes.end())
+            for (const auto& note:it->second) show(note.span,note.label);
     };
     auto live=detail::entry_live(module,live_limits);
     if (!live.text.empty()) std::cerr<<live.text<<"\n";
@@ -291,10 +296,12 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         const auto& block=site.fn->blocks[site.block];
         const auto& inst=block.instructions[site.pc];
         if (inst.op==Op::Call && site.lengths.empty()) {
-            const auto& reports=costs_for(site.fn).reports;
+            const auto& costs=costs_for(site.fn);
+            const auto& reports=costs.reports;
             if (auto note=reports.find(inst.result.id);note!=reports.end()) {
                 show({file,begin,end},label);
                 std::cerr<<"    "<<note->second<<"\n";
+                show_blob_notes(costs,inst.result.id);
                 ++count;
             }
             continue;
@@ -325,6 +332,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             reserved_concat=reserve_blobs && costs.reservations.contains(inst.result.id);
             if (auto note=costs.reports.find(inst.result.id);note!=costs.reports.end())
                 std::cerr<<"    "<<note->second<<"\n";
+            show_blob_notes(costs,inst.result.id);
         }
         const detail::ListEstimate* estimate=nullptr;
         if (inst.result.type.is_list() && detail::collection_update(inst)) {
