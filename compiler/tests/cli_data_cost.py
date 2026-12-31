@@ -141,6 +141,42 @@ ignore symbol(true)
     crowded = "var b = [0]\n" + "b.append(1)\n" * 24 + prefix + "ignore a[n]\n"
     assert "showing 20 of 25" in check_index_plan(crowded, True)
 
+    loop_program = lesson.with_name("list_work_range.lsyn").read_text()
+    source.write_text(loop_program)
+    assert "--list-work-bytes" in run("--help", "check")[0]
+    run("check", "--list-work-bytes", "319", source, error="requires --data-cost")
+    run("check", "--data-cost", "--list-work-bytes", "0", source, error="E_ARGUMENT")
+    for args in (["--data-cost", "--list-work-bytes", "319"], ["--list-work-bytes", "319", "--data-cost"]):
+        plan = run("check", *args, source)[1]
+        assert "8 iterations | direct list updates: 320 logical bytes | exceeds --list-work-bytes 319" in plan, plan
+    assert "exceeds" not in run("check", "--data-cost", "--list-work-bytes", "320", source)[1]
+    # The initial empty list costs another 32 bytes outside this loop.
+    for mode in ("start", "start-jit"):
+        run(mode, "--list-work-bytes", "351", source, error="E_LIMIT")
+        run(mode, "--list-work-bytes", "352", source)
+    for spec, count, size in (("9, 0, -2", 5, 40), ("0, 7, 2", 4, 40), ("3, 3", 0, 0),
+                              ("18446744073709551616, 18446744073709551620", 4, 48)):
+        source.write_text(loop_program.replace("range(8)", f"range({spec})").replace("== 8", f"== {count}"))
+        plan = run("check", "--data-cost", source)[1]
+        assert f"{count} iterations | direct list updates: {count*size} logical bytes" in plan, plan
+        observed = run("start", "--data-cost", source)[1]
+        assert f"list work: {32+count*size} |" in observed, observed
+    source.write_text(loop_program.replace("range(8)", "range(18446744073709551614)").replace("append(i)", "append(1)"))
+    assert "737869762948382064560 logical bytes" in run("check", "--data-cost", source)[1]
+    source.write_text(loop_program.replace("range(8)", "range(9223372036854775807, 9223372036854775809)"))
+    assert "completed range" not in run("check", "--data-cost", source)[1]
+    for body in ("if i == 2:\n        break\n    a.append(1)", "if i == 2:\n        a.append(1)",
+                 "for j in range(2):\n        a.append(1)"):
+        source.write_text(loop_program.replace("a.append(i)", body))
+        plan = run("check", "--data-cost", "--list-work-bytes", "1", source)[1]
+        assert "completed range" not in plan and "exceeds" not in plan, plan
+    source.write_text(loop_program.replace("a.append(i)", "a.append(1)\n    a.append(2)").replace("== 8", "== 16"))
+    plan = run("check", "--data-cost", "--list-work-bytes", "639", source)[1]
+    assert plan.count("completed range") == 1 and "640 logical bytes | exceeds" in plan, plan
+    source.write_text("var a = [1, 2]\nfor i in range(3):\n    a[0] = 4\nignore a\n")
+    plan = run("check", "--data-cost", "--list-work-bytes", "119", source)[1]
+    assert "at least 120 logical bytes | exceeds" in plan, plan
+
     def check_work(program, estimates, observed):
         source.write_text(program)
         assert not run("check", source)[1]

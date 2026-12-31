@@ -9,7 +9,17 @@ std::unordered_set<Reg> growing_copies(const Function& fn);
 WorkOperation work_operation(Op op);
 std::string_view list_operation(Op op);
 bool collection_update(const Instruction& inst);
-std::unordered_map<Reg,std::string> list_work_plan(const VerifiedModule& module,const Function& fn);
+struct ListEstimate {
+    std::string text;
+    std::optional<std::size_t> minimum;
+    bool exact;
+};
+struct ListWorkPlan {
+    std::unordered_map<Reg,ListEstimate> updates;
+    std::unordered_map<BlockId,std::size_t> range_ids;
+    std::unordered_map<std::size_t,std::string> summaries;
+};
+ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget);
 
 // Only an unchanged visible input can carry attribution across a call.
 inline std::size_t forwarded_parameter(const Function& fn,const Instruction& call,std::size_t arg) {

@@ -1,0 +1,4 @@
+var a: List[Int] = []
+for i in range(8):
+    a.append(i)
+assert a.length() == 8

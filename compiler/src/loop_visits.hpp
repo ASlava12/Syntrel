@@ -56,12 +56,19 @@ inline llvm::APInt range_bodies(llvm::APInt distance,llvm::APInt delta,
     }
 }
 
+// A complete traversal executes each of these blocks once per range item.
+struct StraightRange {
+    std::uint64_t trips;
+    std::vector<BlockId> body;
+    std::optional<std::pair<Reg,std::size_t>> integer_payload{};
+};
+
 // Upper bounds including the final guard test.
 // Analyze only single-entry cyclic components. An inner loop can restart
 // on every outer iteration, so a local trip count is not a visit bound.
 inline LoopVisits loop_visits(const Function& f,
         const std::unordered_map<std::string_view,const Function*>& functions,
-        const ArgumentCeilings& ceilings) {
+        const ArgumentCeilings& ceilings,std::vector<StraightRange>* ranges=nullptr) {
     using U=std::uint64_t;
     struct Input { BlockId from; Reg value; std::size_t edge; };
     std::unordered_map<Reg,std::vector<Input>> inputs;
@@ -1055,6 +1062,30 @@ inline LoopVisits loop_visits(const Function& f,
             defs.contains(*exit.value)) {
             const auto& test=*defs.at(*exit.value);
             loop=test.op==Op::IsVariant?range_loop(h,outer,test):infer(h,outer,test,{});
+        }
+        // A visit ceiling is not a trip count. Only a constant top-level
+        // range with an unconditional path back to the header is exact.
+        if (ranges && loop && !parent[h] && defs.at(*exit.value)->op==Op::IsVariant) {
+            StraightRange range{loop->trips,{}};
+            // Canonical Int payload uses whole 64-bit words. Equal endpoint
+            // widths suffice only when the progression cannot cross a
+            // smaller representation near zero.
+            if (loop->range && loop->trips) {
+                const auto& [first,step]=*loop->range;
+                auto width=std::max(first.getBitWidth(),step.getBitWidth())+65;
+                auto last=first.sext(width)+step.sext(width)*(loop->trips-1);
+                auto words=[](const llvm::APInt& x){return (x.getSignificantBits()+63)/64;};
+                if (words(first)==words(last) && (words(first)==1 || first.isNegative()==last.isNegative()))
+                    range.integer_payload=std::pair{loop->counter,std::size_t(words(first))*8};
+            }
+            auto body=exit.edges.front().target;
+            while (body!=h && range.body.size()<component.size()) {
+                const auto& jump=f.blocks[body].exit;
+                if (owner[body]!=h || jump.kind!=ExitKind::Jump) break;
+                range.body.push_back(body);
+                body=jump.edges.front().target;
+            }
+            if (body==h && !range.body.empty()) ranges->push_back(std::move(range));
         }
         if (!loop) loop=compound(h,outer,component);
         const bool tail=!loop;

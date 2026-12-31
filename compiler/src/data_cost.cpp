@@ -1,4 +1,6 @@
 #include "data_cost.hpp"
+#include "loop_visits.hpp"
+#include <llvm/ADT/SmallString.h>
 #include "register_order.hpp"
 #include <algorithm>
 #include <deque>
@@ -158,7 +160,8 @@ struct ListAnalysis {
     const ListAnalysis* parent=nullptr;
     std::unordered_map<Reg,Shape> lists{};
     std::unordered_map<Reg,const Value*> literals{};
-    std::unordered_map<Reg,std::string> costs{};
+    std::unordered_map<Reg,ListEstimate> costs{};
+    std::unordered_map<Reg,std::size_t> range_payloads{};
 
     Shape run(unsigned depth);
     void evaluate(const Block& block,unsigned depth);
@@ -263,6 +266,7 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
         auto one=[&](Reg r)->Shape {
             Size payload;
             if (flat) payload=0;
+            else if (element.is_big_integer() && range_payloads.contains(r)) payload=range_payloads.at(r);
             else if (element.is_list()) payload=charge(element.elements.front(),shape(r),true);
             else if (auto it=literals.find(r);it!=literals.end()) {
                 auto v=it->second->resources();
@@ -321,16 +325,55 @@ void ListAnalysis::evaluate(const Block& block,unsigned depth) {
             text=(insert || remove?"in place ":"reuse ")+show(local);
             if (can_detach) text+=" | detach "+show(full);
         }
-        costs.emplace(id,std::move(text));
+        // Detaching includes the complete result. Removal is special:
+        // shifting a wide slot can cost more than an empty result.
+        Size minimum=materialize?full:local;
+        if (can_detach && remove) minimum=local && full?std::min(local,full):Size{};
+        costs.emplace(id,ListEstimate{std::move(text),minimum,!can_detach || (full && full==local)});
     }
 }
 }
 
-std::unordered_map<Reg,std::string> list_work_plan(const VerifiedModule& module,const Function& fn) {
+ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget) {
     std::size_t call_budget=1000000;
     ListAnalysis analysis{module,call_budget,fn};
+    std::vector<StraightRange> ranges;
+    if (fn.blocks.size()>=3) {
+        std::unordered_map<std::string_view,const Function*> functions;
+        for (const auto& f:module.get().functions) functions.emplace(f.name,&f);
+        loop_visits(fn,functions,{},&ranges);
+        for (const auto& range:ranges)
+            if (range.integer_payload) analysis.range_payloads.insert(*range.integer_payload);
+    }
     analysis.run(0);
-    return std::move(analysis.costs);
+    ListWorkPlan plan{std::move(analysis.costs),{},{}};
+    for (const auto& range:ranges) {
+        // Up to 32 bits of instruction count and two 64-bit factors.
+        llvm::APInt total(160,0);
+        bool exact=true;
+        bool has_updates=false;
+        for (auto block:range.body) for (const auto& inst:fn.blocks[block].instructions) {
+            if (!inst.result.type.is_list() || !collection_update(inst)) continue;
+            has_updates=true;
+            auto it=plan.updates.find(inst.result.id);
+            if (it==plan.updates.end() || !it->second.minimum) {exact=false;continue;}
+            total+=*it->second.minimum;
+            exact&=it->second.exact;
+        }
+        if (!has_updates || (!exact && total.isZero() && range.trips)) continue;
+        total*=range.trips;
+        llvm::SmallString<64> digits;
+        total.toStringUnsigned(digits);
+        auto text="completed range: "+std::to_string(range.trips)+" iterations | direct list updates: ";
+        if (!exact && range.trips) text+="at least ";
+        text+=digits.str().str()+" logical bytes";
+        if (budget && total.ugt(*budget))
+            text+=" | exceeds --list-work-bytes "+std::to_string(*budget);
+        auto id=plan.summaries.size();
+        plan.summaries.emplace(id,std::move(text));
+        for (auto block:range.body) plan.range_ids.emplace(block,id);
+    }
+    return plan;
 }
 
 // A CFG loop alone says nothing about growth. Track only edges that preserve

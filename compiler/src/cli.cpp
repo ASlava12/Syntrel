@@ -150,7 +150,7 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
     show(error.span,"here");
     show_related(error,trace,show);
 }
-void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
+void show_data_plan(const VerifiedModule& module,const SourceProject& project,std::optional<std::size_t> budget) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
     struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0; std::vector<const Instruction*> lengths{};};
     std::map<Key,Site> sites;
@@ -225,7 +225,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
         }
     }
     std::cerr<<"Data plan | collection updates, slices and joins | bounds | no execution\n";
-    std::unordered_map<const Function*,std::unordered_map<Reg,std::string>> estimates;
+    std::unordered_map<const Function*,detail::ListWorkPlan> estimates;
     unsigned count=0;
     for (const auto& [key,site]:sites) {
         if (count++==20) {std::cerr<<"  showing 20 of "<<sites.size()<<" sites\n";break;}
@@ -257,9 +257,13 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project) {
         const auto& inst=block.instructions[site.pc];
         if (inst.result.type.is_list() && detail::collection_update(inst)) {
             auto [entry,fresh]=estimates.try_emplace(site.fn);
-            if (fresh) entry->second=detail::list_work_plan(module,*site.fn);
-            if (auto cost=entry->second.find(inst.result.id);cost!=entry->second.end())
-                std::cerr<<"    logical bytes per update: "<<cost->second<<"\n";
+            auto& plan=entry->second;
+            if (fresh) plan=detail::list_work_plan(module,*site.fn,budget);
+            if (auto cost=plan.updates.find(inst.result.id);cost!=plan.updates.end())
+                std::cerr<<"    logical bytes per update: "<<cost->second.text<<"\n";
+            if (auto range=plan.range_ids.find(site.block);range!=plan.range_ids.end())
+                if (auto summary=plan.summaries.extract(range->second);summary)
+                    std::cerr<<"    "<<summary.mapped()<<"\n";
         }
         if (site.growing) {
             std::cerr<<"    possible quadratic work: ";
@@ -2731,7 +2735,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
              <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
-             <<"  syntrel check [--data-cost] [--trace] [file|directory]\n"
+             <<"  syntrel check [--data-cost [--list-work-bytes N]] [--trace] [file|directory]\n"
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
@@ -2775,7 +2779,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     }
     if (command=="start" || command=="start-jit" || command=="check" || command=="build")
         out<<entry_help;
-    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n";
+    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares completed range updates with a budget.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice output and peak payloads on stderr.\n";
@@ -3049,7 +3053,7 @@ int main(int argc,char** argv) {
                 } else if (command=="test" && option=="--wall-ms") {
                     if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
                     execution.wall_ms=wall_limit(argv[++first]);
-                } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost") && read_budget(first)) continue;
+                } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost" || option=="--list-work-bytes") && read_budget(first)) continue;
                 else if (option=="--session" && (command=="build" || command=="check" || command=="prove") && !session) session=true;
                 else if (option=="--") {
                     if (optional_entry && first+1==argc) {usage(); return 2;}
@@ -3063,6 +3067,8 @@ int main(int argc,char** argv) {
             if (argc<3 && !optional_input) {usage(); return 2;}
         }
         NativeOptions process_options;
+        if (command=="check" && budgets.contains("list-work-bytes") && !data_cost)
+            throw Diagnostic("E_ARGUMENT","check --list-work-bytes requires --data-cost");
         if (session && !build_target.empty())
             throw Diagnostic("E_ARGUMENT","--target cannot be combined with --session");
         process_options.target=build_target;
@@ -3165,7 +3171,8 @@ int main(int argc,char** argv) {
         }
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
         if (command=="check") {
-            if (data_cost) show_data_plan(module,project);
+            if (data_cost) show_data_plan(module,project,budgets.contains("list-work-bytes")?
+                std::optional{execution.list_work_bytes}:std::nullopt);
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
             return 0;
         }
