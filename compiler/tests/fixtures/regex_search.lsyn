@@ -10,6 +10,9 @@ function matches(pattern: Text, value: Text) -> Bool:
 function main(args: List[Text]) -> Result[ExitStatus, ConsoleError]:
     assert matches("", "")
     assert matches("abc", "aaabc")
+    assert not matches("abc", "ab")
+    assert matches("строка", "первая строка")
+    assert not matches("строка", "СТРОКА")
     assert matches("foo|bar", "a bar!")
     assert not matches("^foo|bar$", "a bar!")
     assert matches("^(ab|c)+d?$", "abccabd")

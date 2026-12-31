@@ -315,6 +315,8 @@ function advance(borrow re: Pattern, inout m: Machine, c: Char, end: Bool) -> Bo
     return false
 
 public function is_match(borrow re: Pattern, value: Text) -> Bool:
+    if case Some(needle) = re.literal:
+        return needle.byte_length() == 0 or value.encode_utf8().find(needle, 0).is_some()
     var m = Machine()
     for i in range(0 as U, re.steps.length()):
         m.seen.append(0)
