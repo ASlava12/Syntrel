@@ -2116,6 +2116,8 @@ assert repeat(a, 2).byte_length() == 14
     assert "range output: 14 to 44 bytes | 4 iterations | last output size: 5 to 17 bytes" in report, report
     assert "may exceed --blob-bytes limit 4 from iteration 1" in report, report
     assert "iteration 4 | needs at least 5 bytes, limit 4" in report, report
+    assert "upper bound: iteration start 1 byte | this operation adds 4 bytes" in report, report
+    assert "lower bound: iteration start 4 bytes | this operation adds 1 byte" in report, report
     assert "output size: 6 to 18 bytes" in report, report
     assert "exclusive reserve" not in plan_for(variable_loop, "--optimize-data")
     for report in profiles():
@@ -2124,6 +2126,37 @@ assert repeat(a, 2).byte_length() == 14
     report = plan_for(variable_loop.replace("range(4)", f"range({many})"))
     assert f"range output: {many + many*(many+1)//2} to {many + 2*many*(many+1)} bytes" in report, report
     assert "output size: 6 to 18 bytes" not in report, report
+    ceiling = sys.maxsize - 1
+    wide = plan_for(variable_loop.replace("range(4)", f"range({many})"), "--blob-bytes", str(ceiling))
+    assert f"from iteration {ceiling//4+1} | upper bound: iteration start {ceiling-1} bytes" in wide, wide
+    assert f"iteration {ceiling} | needs at least {ceiling+1} bytes" in wide, wide
+    assert f"lower bound: iteration start {ceiling} bytes | this operation adds 1 byte" in wide, wide
+
+    def check_loop_growth():
+        packet = """var packet = b"H"
+for i in range(4):
+    packet = packet + b"ab"
+    packet = b"!" + packet
+assert packet.byte_length() == 13
+"""
+        # At the second operation, the input is exactly at the limit.
+        for flags in ((), ("--optimize-data",)):
+            report = plan_for(packet, "--blob-bytes", "6", *flags)
+            assert ("iteration 2 | needs 7 bytes, limit 6 | iteration start 4 bytes | "
+                    "added earlier this iteration 2 bytes | this operation adds 1 byte") in report, report
+            assert "iteration start 7 bytes | this operation adds 2 bytes | input already above limit" in report, report
+            for mode in ("start", "start-jit"):
+                error = run(mode, "--blob-bytes", "6", *flags, source, error="E_LIMIT")[1]
+                assert "needs 7 bytes" in error and "main.lsyn:4:19" in error, error
+        for flags in ((), ("--blob-bytes", "13")):
+            quiet = plan_for(packet, *flags)
+            assert "iteration start" not in quiet and "this operation adds" not in quiet, quiet
+        report = plan_for(packet.replace('b"H"', '"я"').replace('b"ab"', '"😊"')
+                          .replace('b"!"', '"!"').replace("== 13", "== 22"), "--blob-bytes", "5")
+        assert "iteration 1 | needs 6 bytes, limit 5 | iteration start 2 bytes | this operation adds 4 bytes" in report, report
+        assert "iteration start 2 bytes | added earlier this iteration 4 bytes | this operation adds 1 byte | input already above limit" in report, report
+
+    check_loop_growth()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
@@ -2230,7 +2263,8 @@ for i in range(4):
 assert output.byte_length() == 8
 """
     limited = plan_for(encoding, "--blob-bytes", "4")
-    assert "iteration 3 | needs 6 bytes, limit 4" in limited, limited
+    assert "iteration 3 | needs 6 bytes, limit 4 | iteration start 4 bytes | this operation adds 2 bytes" in limited, limited
+    assert limited.count("iteration start") == 1, limited
     assert "range payload copied: 8 bytes | 4 iterations | last output 2 bytes" in limited, limited
     reserved = plan_for(encoding, "--optimize-data")
     assert "range payload copied: 20 bytes" in reserved and "exclusive reserve: 8 bytes copied" in reserved, reserved
