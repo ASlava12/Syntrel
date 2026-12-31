@@ -21445,6 +21445,36 @@ python3 "$tool" diff before.json after.json --fail-on-copy
 и перед записью журнала KV. При прежнем результате затраты
 возрастают на 104 и 10 байт соответственно.
 
+## Запись профилей JIT (ADR 1277)
+
+Для проверки изменений без отдельной сборки исполняемого файла
+используйте `--engine jit`. Пример из корня репозитория с `syntrel` в PATH
+проверяет обработку строк с ошибками.
+
+```sh
+tool=compiler/compare-data-cost.py
+src=docs/tutorial/examples/error_lines.lsyn
+printf 'ok\nERROR x\n' > sample.log
+python3 "$tool" record "$src" jit-before.json --engine jit --workload errors --input sample.log
+# Измените реализацию, сохранив вывод.
+python3 "$tool" record "$src" jit-after.json --engine jit --workload errors --input sample.log
+python3 "$tool" diff jit-before.json jit-after.json --fail-on-copy
+```
+
+Команда `start-jit` поддерживает `-O0` и `-O2` (по умолчанию).
+Для `record` уровень задаёт `--level O0` или `--level O2`.
+Время процесса JIT включает компиляцию. У AOT сборка проходит
+до запуска таймера. Поэтому `diff` отклоняет смешанные пары.
+Прежние профили AOT остаются совместимыми.
+
+[Общий формат участков](../compiler/include/lang/data_profile.hpp)
+сохраняет все измерения. JIT вычисляет строку и байтовый столбец
+одним проходом по каждому исходнику в порядке смещений.
+[Тест](../compiler/tests/cli_cost_compare.py) сверяет счётчики
+и координаты JIT и AOT на модулях Edge и KV до и после добавления
+копирования. В отдельном сценарии два разных потока stdin дают
+одинаковый вывод. Инструмент отклоняет такую пару по входу.
+
 ## Бюджет циклов по диапазону (ADR 1135)
 
 Для `for i in range(6, -2, -3)` тело выполнится три раза со значениями

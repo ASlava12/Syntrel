@@ -387,6 +387,32 @@ void show_data_summary(const ExecutionMetrics& metrics,bool partial,bool jit) {
              <<", Int "<<metrics.peak_bigint_bytes<<"\n";
 }
 void show_data_costs(const DataCosts& costs,const ExecutionMetrics& metrics,const SourceProject& project,bool partial,bool jit=false) {
+    if (jit && detail::export_cost_sites()) {
+        detail::CostSiteWriter writer(std::cerr,metrics.list_work_bytes,metrics.peak_list_bytes,
+                                      metrics.peak_blob_bytes,metrics.peak_bigint_bytes);
+        // Sites are ordered by file and byte offset. Scan each source at most once.
+        const auto& sources=project.sources();
+        auto source=sources.end();
+        std::size_t cursor=0,line=1,first=0;
+        for (const auto& [key,row]:costs.sites) {
+            const auto& [file,begin,end,operation,mode,lib,inner,last]=key;
+            if (source==sources.end() || source->first!=file) {
+                source=sources.find(file);
+                cursor=first=0;
+                line=1;
+            }
+            if (source==sources.end() || begin>source->second.size()) {
+                writer.site(file,0,begin,operation,mode,row);
+                continue;
+            }
+            while (cursor<begin) {
+                if (source->second[cursor++]=='\n') {++line;first=cursor;}
+            }
+            writer.site(file,line,begin-first+1,operation,mode,row);
+        }
+        writer.finish(partial);
+        return;
+    }
     show_data_summary(metrics,partial,jit);
     // The map's source order breaks ties deterministically.
     std::vector<decltype(costs.sites)::const_iterator> rows;
@@ -2827,7 +2853,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel jit [--steps N] <file> <function> [typed arguments...]\n"
              <<"  syntrel start [--data-cost] [--steps N] [file|directory] [arguments...]\n"
-             <<"  syntrel start-jit [--data-cost] [--steps N] [file|directory] [arguments...]\n"
+             <<"  syntrel start-jit [--data-cost] [-O0|-O2] [--steps N] [file|directory] [arguments...]\n"
              <<"  syntrel build [--data-cost] [-O0|-O2] [--elide-proven] [--steps N] [--target <name>] <file|directory> <executable>\n"
              <<"  syntrel build [--data-cost] [-O0|-O2] [--elide-proven] [--steps N] --session [--cache-bytes N] <file|directory> <executable>\n"
              <<"    In build --session, :opt -O0 or :opt -O2 changes optimization and rebuilds.\n"
@@ -3137,7 +3163,7 @@ int main(int argc,char** argv) {
                 } else if ((emit_process || command=="build") && option=="--elide-proven") {
                     if (elide) throw Diagnostic("E_ARGUMENT","duplicate --elide-proven");
                     elide=true;
-                } else if ((emit_process || command=="build") && option.starts_with("-O")) {
+                } else if ((emit_process || command=="build" || command=="start-jit") && option.starts_with("-O")) {
                     if (optimization) throw Diagnostic("E_ARGUMENT","duplicate optimization level");
                     optimization=parse_optimization(option);
                 } else if (option=="--cache-bytes") {

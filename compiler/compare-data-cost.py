@@ -1,10 +1,11 @@
-"""Record and compare self-contained, deterministic Syntrel AOT workloads."""
+"""Record and compare self-contained, deterministic Syntrel AOT or JIT workloads."""
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,7 +23,7 @@ def require(condition, message="invalid or incomplete profile"):
         raise ValueError(message)
 
 
-def parse(report):
+def parse(report, engine):
     lines = report.decode("ascii").splitlines()
     require(len(lines) >= 2 and lines[-1] == f"complete {len(lines)-2}",
             "incomplete run or unsupported data-cost runtime")
@@ -35,13 +36,16 @@ def parse(report):
         path, op, mode = (bytes.fromhex(fields[i]).decode() for i in (0, 3, 4))
         sites.append(dict(path=path, line=int(fields[1]), column=int(fields[2]),
                           operation=op, mode=mode, **dict(zip(COUNTERS, map(int, fields[5:])))))
-    return dict(schema="syntrel-aot-1", sites=sites, count=len(sites),
+    return dict(schema=f"syntrel-{engine}-1", sites=sites, count=len(sites),
                 **dict(zip(LOGICAL, map(int, header[1:]))))
 
 
 def validate(profile):
-    require(isinstance(profile, dict) and profile.get("schema") == "syntrel-aot-1")
+    require(isinstance(profile, dict))
     require(all(isinstance(profile.get(k), str) and profile[k] for k in IDENTITY))
+    engine = profile["mode"].partition(" ")[0]
+    require(engine in ("aot", "jit") and profile.get("schema") == f"syntrel-{engine}-1",
+            "incompatible profiles: mode or schema")
     require(isinstance(profile.get("fixtures"), list) and
             all(isinstance(value, str) and len(value) == 64 for value in profile["fixtures"]))
     sites = profile.get("sites")
@@ -66,19 +70,30 @@ def record(args):
         flags.append("--optimize-data")
     with tempfile.TemporaryDirectory() as tmp:
         binary = Path(tmp) / ("run.exe" if os.name == "nt" else "run")
-        subprocess.run([args.compiler, "build", *flags, args.source, binary], check=True)
+        if args.engine == "aot":
+            subprocess.run([args.compiler, "build", *flags, args.source, binary], check=True)
+            command = [binary]
+        else:
+            command = [args.compiler, "start-jit", *flags, args.source]
         env = dict(os.environ, SYNTREL_DATA_COST_FORMAT="sites-v1")
         start = time.perf_counter_ns()
-        run = subprocess.run([binary], env=env, input=data, capture_output=True)
+        run = subprocess.run(command, env=env, input=data, capture_output=True)
         elapsed = time.perf_counter_ns() - start
         require(fixtures == [hashlib.sha256(path.read_bytes()).hexdigest() for path in args.fixture],
                 "input fixtures changed during run")
-        require(run.returncode == 0, f"failed run (exit {run.returncode}), profile discarded")
-        profile = parse(run.stderr)
+        if run.returncode:
+            # Both launchers print the partial frame before the diagnostic.
+            end = re.search(rb"^(?:partial|complete) [0-9]+\r?\n", run.stderr, re.MULTILINE)
+            if end and run.stderr.startswith(b"sites-v1 "):
+                sys.stderr.buffer.write(run.stderr[end.end():])
+            else:
+                sys.stderr.buffer.write(run.stderr)
+            raise ValueError(f"failed run (exit {run.returncode}), profile discarded")
+        profile = parse(run.stderr, args.engine)
     profile.update(workload=args.workload, stdin=hashlib.sha256(data).hexdigest(),
                    stdout=hashlib.sha256(run.stdout).hexdigest(), process_ns=elapsed,
                    target=f"{platform.system()}-{platform.machine()}-{sys.maxsize.bit_length()+1}",
-                   mode="aot " + " ".join(flags))
+                   mode=" ".join([args.engine, *flags]))
     profile["fixtures"] = fixtures
     encoded = json.dumps(validate(profile), ensure_ascii=False, indent=2)
     with args.output.open("x", encoding="utf-8") as out:
@@ -107,7 +122,8 @@ def compare(args):
     new, right = aggregate(after)
     for k in old:
         print(f"{k}: {old[k]} -> {new[k]} ({new[k]-old[k]:+d})")
-    print(f"process_ns (includes reporting): {before['process_ns']} -> {after['process_ns']}")
+    includes = "compilation and reporting" if before["mode"].startswith("jit ") else "reporting"
+    print(f"process_ns (includes {includes}): {before['process_ns']} -> {after['process_ns']}")
     for key in sorted(left.keys() | right.keys()):
         path, line, col, op, mode = key
         diff = {k: right.get(key, {}).get(k, 0) - left.get(key, {}).get(k, 0) for k in COUNTERS}
@@ -127,6 +143,8 @@ def main():
     save.add_argument("--fixture", type=Path, action="append", default=[],
                       help="hash an external input file, repeat in stable order")
     save.add_argument("--compiler", default="syntrel")
+    save.add_argument("--engine", choices=["aot", "jit"], default="aot",
+                      help="AOT by default. JIT time includes compilation. Compare only matching modes.")
     save.add_argument("--level", choices=["O0", "O2"], default="O2")
     save.add_argument("--optimize-data", action="store_true")
     save.set_defaults(action=record)

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <cstdlib>
 #include <string>
 #include <string_view>
 
@@ -59,6 +60,57 @@ struct BufferCosts {
                      <<" bytes | max capacity "<<max_capacity<<" bytes\n";
         else if (measured) out<<"    new slot buffers: "<<buffers<<" | reserved "<<reserved
                              <<" bytes | old slots copied "<<copied<<" bytes\n";
+    }
+};
+// Private wire format for compare-data-cost.py. Hex keeps arbitrary paths
+// out of record framing. The runtime never opens a destination from the environment.
+inline bool export_cost_sites() {
+    const auto* format=std::getenv("SYNTREL_DATA_COST_FORMAT");
+    return format && std::string_view(format)=="sites-v1";
+}
+template<class Stream> class CostSiteWriter {
+    Stream& out;
+    std::uint64_t remaining;
+    std::size_t count{};
+    bool invalid{};
+    void hex(std::string_view text) {
+        constexpr char digits[]="0123456789abcdef";
+        char chunk[512];
+        std::size_t used=0;
+        for (unsigned char c:text) {
+            chunk[used++]=digits[c>>4];
+            chunk[used++]=digits[c&15];
+            if (used==sizeof(chunk)) {
+                out.write(chunk,used);
+                used=0;
+            }
+        }
+        if (used) out.write(chunk,used);
+    }
+public:
+    CostSiteWriter(Stream& stream,std::uint64_t work,std::uint64_t list,std::uint64_t blob,std::uint64_t big)
+        :out(stream),remaining(work) {
+        out<<"sites-v1 "<<work<<' '<<list<<' '<<blob<<' '<<big<<'\n';
+    }
+    template<class Row>
+    void site(std::string_view file,std::uint64_t line,std::uint64_t column,
+              std::string_view operation,std::string_view mode,const Row& row) {
+        if (mode!="output") {
+            if (row.bytes>remaining) invalid=true;
+            else remaining-=row.bytes;
+        }
+        const auto& b=row.buffers;
+        hex(file);
+        out<<' '<<line<<' '<<column<<' ';
+        hex(operation);
+        out<<' ';
+        hex(mode);
+        out<<' '<<row.calls<<' '<<row.bytes<<' '<<b.buffers<<' '<<b.reserved
+           <<' '<<(b.blob?0:b.copied)<<' '<<(b.blob?b.copied:0)<<' '<<b.shared<<'\n';
+        ++count;
+    }
+    void finish(bool partial) {
+        out<<(partial || invalid || remaining?"partial ":"complete ")<<count<<'\n';
     }
 };
 // Aggregate every measured row before presentation truncates to ten sites.
