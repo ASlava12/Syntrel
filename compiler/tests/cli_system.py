@@ -32,6 +32,13 @@ with tempfile.TemporaryDirectory() as work:
             os.close(slave)
             os.close(master)
 
+    source = source.with_name("system_environment.lsyn").resolve()
+    env = dict(os.environ, SYNTREL_TEST_EMPTY="", SYNTREL_TEST_VALUE="имя=🌱")
+    env.pop("SYNTREL_TEST_MISSING", None)
+    subprocess.run([cli, "build", source, app], check=True, timeout=60)
+    for command in [[cli, "start", source], [cli, "start-jit", source], [app]]:
+        subprocess.run(command, env=env, check=True, timeout=30)
+
     source = source.with_name("system_directory.lsyn").resolve()
     root = Path(work) / "tree"
     root.mkdir()

@@ -1,0 +1,12 @@
+from std import system
+
+@entry
+function main() -> Result[ExitStatus]:
+    assert system.environment("").is_err()
+    assert system.environment("bad=name").is_err()
+    assert system.environment("bad\0name").is_err()
+    assert system.environment("SYNTREL_TEST_MISSING")? == None
+    assert system.environment("SYNTREL_TEST_EMPTY")? == Some("")
+    assert system.environment("SYNTREL_TEST_VALUE")? == Some("имя=🌱")
+    assert system.environment("SYNTREL_TEST_VALUE")? == Some("имя=🌱")
+    return Ok(ExitStatus(0))

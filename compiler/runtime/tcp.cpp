@@ -912,6 +912,41 @@ static int take_local_listener() {
 #endif
 
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
+// Read one name without enumerating the process environment. A successful
+// lookup uses value=1 even when the variable contains an empty string.
+static Reply environment_value(std::string_view name) {
+    if (name.empty() || name.size()>32767 || name.find('\0')!=name.npos ||
+        name.find('=')!=name.npos) return {2};
+#ifdef _WIN32
+    std::wstring key(name.size(),L'\0');
+    int units=MultiByteToWideChar(CP_UTF8,MB_ERR_INVALID_CHARS,name.data(),
+        static_cast<int>(name.size()),key.data(),static_cast<int>(key.size()));
+    if (!units) return {2};
+    key.resize(units);
+    std::wstring value(32768,L'\0');
+    SetLastError(ERROR_SUCCESS);
+    DWORD n=GetEnvironmentVariableW(key.c_str(),value.data(),static_cast<DWORD>(value.size()));
+    if (!n) {
+        DWORD error=GetLastError();
+        if (error==ERROR_ENVVAR_NOT_FOUND) return {0,0};
+        if (error==ERROR_SUCCESS) return {0,1};
+        return {2};
+    }
+    if (n>=value.size()) return {2};
+    std::string result(n*4,'\0');
+    int size=WideCharToMultiByte(CP_UTF8,WC_ERR_INVALID_CHARS,value.data(),
+        static_cast<int>(n),result.data(),static_cast<int>(result.size()),nullptr,nullptr);
+    if (!size) return {2};
+    result.resize(size);
+    return {0,1,std::move(result)};
+#else
+    const char* value=std::getenv(std::string(name).c_str());
+    if (!value) return {0,0};
+    if (std::strlen(value)>1048576) return {2};
+    return {0,1,value};
+#endif
+}
+
 // Resolve the existing directory itself. A displayed path is not a
 // capability and must not be used as a substitute for access checks.
 static Reply directory_path(std::string_view path) {
@@ -1040,6 +1075,7 @@ Reply exchange(Context& ctx,std::string_view bytes,uint64_t op,uint64_t token,Wr
 #if defined(__unix__) || defined(__APPLE__) || defined(_WIN32)
     if (op==42) return directory_entries(bytes);
     if (op==43) return directory_path(bytes);
+    if (op==44) return environment_value(bytes);
     if (op==40) {
         auto now=std::chrono::system_clock::now().time_since_epoch();
         auto millis=std::chrono::duration_cast<std::chrono::milliseconds>(now).count();

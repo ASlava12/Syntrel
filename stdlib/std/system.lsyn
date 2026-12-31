@@ -7,6 +7,17 @@ function exchange(data: Bytes, operation: UInt[64], token: UInt[64]) -> (UInt[64
     effects [io]
     return tcp_exchange(data, operation, token)
 
+## Read one UTF-8 environment variable. Missing and present-but-empty
+## values are distinct. Invalid names or encodings return Unavailable.
+public function environment(name: Text) -> Result[Option[Text], Error]:
+    val (status, found, data) = exchange(name.encode_utf8(), 44, 0)
+    if status != 0:
+        return Err(Error.Unavailable)
+    if found == 0:
+        return Ok(None)
+    val value = data.decode_utf8().map_error(reason => Error.Unavailable)?
+    return Ok(Some(value))
+
 ## Wall-clock time since the Unix epoch. Use net.monotonic_ns for intervals.
 public function unix_ms() -> Result[UInt[64], Error]:
     val (status, milliseconds, _) = exchange(b"", 40, 0)
