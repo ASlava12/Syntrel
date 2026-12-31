@@ -215,9 +215,10 @@ syntrel start-jit --data-cost docs/tutorial/examples/data_cost.lsyn
 При известных размерах план [показывает стоимость одного обновления списка](docs/tutorial/README.md#сколько-стоит-обновление-списка) в логических байтах. Сравните `reuse` и `detach`, чтобы оценить цену копирования.
 В [примере со старой длиной](docs/tutorial/examples/list_work_plan.lsyn) план предлагает сохранить `items.length()` перед `append`. Цена добавления снижается со 152 до 40 логических байт.
 
-Для [оптимизации списков, строк и байтов](docs/tutorial/README.md#как-включить-оптимизацию-данных) достаточно одного флага `--optimize-data`. Сравните два запуска [одного примера](docs/tutorial/examples/optimize_data.lsyn).
+Для [оптимизации списков, строк и байтов](docs/tutorial/README.md#как-включить-оптимизацию-данных) достаточно одного флага `--optimize-data`. Сначала посмотрите прогноз экономии у строк `append` и `+`, затем сравните два запуска [одного примера](docs/tutorial/examples/optimize_data.lsyn).
 
 ```sh
+syntrel check --data-cost docs/tutorial/examples/optimize_data.lsyn
 syntrel start-jit --data-cost docs/tutorial/examples/optimize_data.lsyn
 syntrel start-jit --data-cost --optimize-data docs/tutorial/examples/optimize_data.lsyn
 ```

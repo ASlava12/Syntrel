@@ -151,7 +151,8 @@ void show_project_diagnostic(const Diagnostic& error,const SourceProject& projec
     show_related(error,trace,show);
 }
 void show_data_plan(const VerifiedModule& module,const SourceProject& project,std::optional<std::size_t> budget,
-                    std::optional<std::size_t> elements,bool reserve,std::optional<std::size_t> blob_limit,bool reserve_blobs) {
+                    std::optional<std::size_t> elements,bool reserve,std::optional<std::size_t> blob_limit,bool reserve_blobs,
+                    bool optimized_lengths) {
     using Key=std::tuple<unsigned,std::string,uint64_t,uint64_t,std::string_view>;
     struct Site {const Function* fn; BlockId block; std::size_t pc; bool growing; std::vector<RelatedSpan> owners; std::size_t parameter=0; std::vector<const Instruction*> lengths{};};
     std::map<Key,Site> sites;
@@ -227,6 +228,27 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
     }
     std::cerr<<"Data plan | collection updates, slices and joins | bounds | no execution\n";
     detail::ListPlans estimates;
+    // Preview the real, verified ownership rewrite at most once, and only
+    // for a displayed materializing range that might benefit from it.
+    std::optional<VerifiedModule> preview;
+    bool attempted=optimized_lengths;
+    detail::ListPlans preview_plans;
+    auto candidate=[&](const Function& fn,const detail::ListWorkPlan::Buffers& loop)
+            ->const detail::ListWorkPlan::Buffers* {
+        if (!loop.materialize) return reserve?nullptr:&loop;
+        if (!loop.trips || (loop.trips==1 && loop.appends.size()==1)) return nullptr;
+        if (!attempted) {
+            attempted=true;
+            preview=detail::optimized_list_lengths(module);
+        }
+        if (!preview) return nullptr;
+        const auto& rewritten=preview->function(fn.name);
+        auto [it,fresh]=preview_plans.try_emplace(&rewritten);
+        if (fresh) it->second=detail::list_work_plan(*preview,rewritten,budget);
+        const auto& buffers=it->second.buffers;
+        auto found=buffers.find(loop.appends.front()->result.id);
+        return found==buffers.end()?nullptr:&found->second;
+    };
     struct BlobCosts {
         detail::BlobPlan reports;
         detail::BlobReservations reservations;
@@ -272,9 +294,9 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                 auto [it,missing]=estimates.try_emplace(site.fn);
                 if (missing) it->second=detail::list_work_plan(module,*site.fn,budget);
                 costs.reports=detail::blob_work_plan(*site.fn,it->second,blob_limit,
-                                                     reserve_blobs?&costs.reservations:nullptr);
+                                                     &costs.reservations,!reserve_blobs);
             }
-            reserved_concat=costs.reservations.contains(inst.result.id);
+            reserved_concat=reserve_blobs && costs.reservations.contains(inst.result.id);
             if (auto note=costs.reports.find(inst.result.id);note!=costs.reports.end())
                 std::cerr<<"    "<<note->second<<"\n";
         }
@@ -306,7 +328,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
                 }
             }
             if (auto loop=plan.buffers.find(inst.result.id);loop!=plan.buffers.end()) {
-                auto note=detail::range_buffer_cost(loop->second,elements,reserve);
+                auto note=detail::range_buffer_cost(loop->second,elements,reserve,candidate(*site.fn,loop->second));
                 if (!note.span.file.empty()) show(note.span,note.label);
                 else if (!note.label.empty()) std::cerr<<"    "<<note.label<<"\n";
             }
@@ -3266,7 +3288,7 @@ int main(int argc,char** argv) {
             if (data_cost) show_data_plan(module,project,budgets.contains("list-work-bytes")?
                 std::optional{execution.list_work_bytes}:std::nullopt,
                 budgets.contains("list-elements")?std::optional{execution.list_elements}:std::nullopt,reserve_growth,
-                budgets.contains("blob-bytes")?std::optional{execution.blob_bytes}:std::nullopt,reserve_blobs);
+                budgets.contains("blob-bytes")?std::optional{execution.blob_bytes}:std::nullopt,reserve_blobs,optimize_lengths);
             std::cout<<"OK: "<<module.get().functions.size()<<" functions\n";
             return 0;
         }

@@ -6,7 +6,10 @@
 
 namespace lang::detail {
 std::unordered_set<Reg> growing_copies(const Function& fn);
-std::size_t optimize_list_lengths(VerifiedModule& module);
+std::optional<VerifiedModule> optimized_list_lengths(const VerifiedModule& module);
+inline void optimize_list_lengths(VerifiedModule& module) {
+    if (auto result=optimized_list_lengths(module)) module=std::move(*result);
+}
 WorkOperation work_operation(Op op);
 std::string_view list_operation(Op op);
 bool collection_update(const Instruction& inst);
@@ -35,13 +38,14 @@ struct ListWorkPlan {
     std::unordered_map<std::size_t,std::string> summaries;
 };
 std::uint64_t range_reservation(const ListWorkPlan::Buffers& loop);
-RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<std::size_t> elements,bool reserve);
+RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<std::size_t> elements,bool reserve,
+                              const ListWorkPlan::Buffers* candidate);
 ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget);
 using BlobPlan=std::unordered_map<Reg,std::string>;
 struct BlobReservation {std::uint64_t seed,capacity;bool prepend;};
 using BlobReservations=std::unordered_map<Reg,BlobReservation>;
 BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit,
-                        BlobReservations* reservations=nullptr);
+                        BlobReservations* reservations,bool suggest=false);
 using ListPlans=std::unordered_map<const Function*,ListWorkPlan>;
 struct EntryEstimate {
     std::string text;

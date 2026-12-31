@@ -75,6 +75,37 @@ with tempfile.TemporaryDirectory() as work:
     example = lesson.with_name("optimize_data.lsyn")
     all_data = "--optimize-data"
     passes = ("--optimize-list-lengths", "--reserve-list-growth", "--reserve-blob-growth")
+    # Show actionable savings only for an eligible, still-disabled pass.
+    hint = "try --optimize-data:"
+    plan = run("check", "--data-cost", example)[1]
+    assert plan.count(hint) == 2, plan
+    assert "save the old length and reserve once | with room for 64 slots, buffer allocations 64 -> 1, old slots copied 2016 -> 0" in plan, plan
+    assert "reuse the growing prefix | if an exclusive reserve fits, copy 128 bytes, saving 4032 bytes" in plan, plan
+    assert plan.index("optimize_data.lsyn:5:5") < plan.index(hint) < plan.index("optimize_data.lsyn:7:17") < plan.rindex(hint), plan
+    original = run("start-jit", "--data-cost", example)[1]
+    assert "new slot buffers: 64 | reserved 16640 bytes | old slots copied 16128 bytes" in original, original
+    assert "payload copied: 4160 bytes | shared 0 bytes" in original, original
+    partial = run("check", "--data-cost", passes[0], passes[2], example)[1]
+    assert partial.count(hint) == 1 and "buffer allocations 7 -> 1, old slots copied 63 -> 0" in partial, partial
+    assert hint not in run("check", "--data-cost", all_data, example)[1]
+    limited = run("check", "--data-cost", "--list-elements", "63", "--blob-bytes", "63", example)[1]
+    assert "exceeds --list-elements" in limited and "exceeds --blob-bytes" in limited and hint not in limited, limited
+    suffix = run("check", "--data-cost", lesson.with_name("bytes_range_cost.lsyn"))[1]
+    assert "reuse the growing suffix | if an exclusive reserve fits, copy 9 bytes, saving 15 bytes" in suffix, suffix
+    seeded = run("check", "--data-cost", lesson.with_name("list_range_buffers.lsyn"))[1]
+    assert "buffer allocations 3 -> 1, old slots copied 21 -> 3" in seeded, seeded
+    for program in (
+            "var a = [1]\nfor i in range(8):\n    val old = a\n    a.append(2)\n    assert old[0] == 1\n",
+            'var x = ""\nvar held: List[Text] = []\nfor i in range(8):\n    held.append(x)\n    x = x + "a"\n',
+            "var a: List[UInt[64]] = []\nfor i in range(131073):\n    a.append(1)\n",
+            'var s = ""\nfor i in range(1):\n    s = s + "a"\n',
+            'var s = ""\nfor i in range(3):\n    s = s + ""\n'):
+        source.write_text(program)
+        result = run("check", "--data-cost", source)[1]
+        assert "reuse the growing" not in result and "save the old length and reserve" not in result, result
+        if "held" not in program:
+            assert hint not in result, result
+
     for mode in ("check", "start", "start-jit", "build"):
         assert all_data in run("--help", mode)[0]
         run(mode, all_data, all_data, example, error="duplicate --optimize-data")
@@ -412,7 +443,9 @@ choose(true)
         assert "main.lsyn:4:5" in denied and "needs 40 logical bytes, 39 remaining" in denied, denied
     output = Path(work) / "optimized"
     # Retaining the old list prevents reservation until length extraction.
-    assert "slots fit" not in run("check", reserve, "--data-cost", source)[1]
+    partial = run("check", reserve, "--data-cost", source)[1]
+    assert "slots fit" not in partial
+    assert "try --optimize-data: save the old length" in partial, partial
     assert run("start-jit", reserve, "--data-cost", source) == run("start-jit", "--data-cost", source)
     expected = "new slot buffers: 1 | reserved 512 bytes | old slots copied 0 bytes"
     assert expected in run("start-jit", opt, reserve, "--data-cost", source)[1]

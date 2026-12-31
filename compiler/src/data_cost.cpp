@@ -512,12 +512,17 @@ std::uint64_t range_reservation(const ListWorkPlan::Buffers& loop) {
     const auto& [start,trips,materialize,appends]=loop;
     if (materialize || trips>(UINT64_MAX-start)/appends.size()) return 0;
     auto n=trips*appends.size();
+    // Reject even before target layout if the minimum slot width rules
+    // out a reservation. The backend still checks the exact ABI stride.
+    const auto& element=appends.front()->result.type.elements.front();
+    auto width=element.is_fixed_number()?(std::uint64_t(element.bits)+7)/8:1;
+    if (start+n>SYNTREL_LIST_RESERVE_BYTES/std::max<std::uint64_t>(1,width)) return 0;
     // Only request space if ordinary doubling would grow more than once.
-    if (start+n>SYNTREL_LIST_RESERVE_BYTES) return 0; // Even a one-byte slot cannot fit.
     return n>std::max<std::uint64_t>(1,start)?start+n:0;
 }
 
-RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<std::size_t> elements,bool reserve) {
+RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<std::size_t> elements,bool reserve,
+                              const ListWorkPlan::Buffers* candidate) {
     const auto& [start,trips,materialize,appends]=loop;
     const auto per_trip=appends.size();
     if (elements && start>*elements) return {};
@@ -551,7 +556,19 @@ RelatedSpan range_buffer_cost(const ListWorkPlan::Buffers& loop,std::optional<st
     copied.toStringUnsigned(digits);
     std::string text="range appends: "+std::to_string(n);
     if (!materialize) text+=" (assuming doubling)";
-    return {text+" | new slot buffers: "+std::to_string(buffers)+" | old slots copied "+digits.str().str(),{}};
+    text+=" | new slot buffers: "+std::to_string(buffers)+" | old slots copied "+digits.str().str();
+    // A rewritten loop must still describe the very same chain. A source
+    // span alone is not unique after lowering or generic specialization.
+    if (candidate && candidate->start==start && candidate->trips==trips &&
+        range_reservation(*candidate) &&
+        std::equal(appends.begin(),appends.end(),candidate->appends.begin(),candidate->appends.end(),
+                   [](auto a,auto b){return a->result.id==b->result.id;})) {
+        text+="\n    try --optimize-data: ";
+        text+=materialize?"save the old length and reserve once":"reserve once instead of doubling";
+        text+=" | with room for "+std::to_string(start+n)+" slots, buffer allocations "+std::to_string(buffers)+
+              " -> 1, old slots copied "+digits.str().str()+" -> "+std::to_string(start);
+    }
+    return {std::move(text),{}};
 }
 
 ListWorkPlan list_work_plan(const VerifiedModule& module,const Function& fn,std::optional<std::size_t> budget) {
@@ -669,7 +686,7 @@ std::string blob_report(std::uint64_t first,std::uint64_t step,std::uint64_t tri
 }
 
 BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optional<std::size_t> limit,
-                        BlobReservations* reservations) {
+                        BlobReservations* reservations,bool suggest) {
     BlobPlan reports;
     BlobFacts facts;
     // Process a range as one node. Other cycles stay unresolved rather than
@@ -795,8 +812,20 @@ BlobPlan blob_work_plan(const Function& fn,const ListWorkPlan& plan,std::optiona
             if (size.root && !steps.contains(*size.root)) continue;
             auto step=size.root?steps.at(*size.root).bytes:0;
             reports.emplace(r,blob_report(size.bytes,step,loop.trips,true,limit));
-            if (reservations && reservations->contains(r))
-                reports.at(r)+=" | with exclusive reserve: "+std::to_string(reservations->at(r).capacity)+" bytes copied";
+            if (reservations && reservations->contains(r)) {
+                auto capacity=reservations->at(r).capacity;
+                if (suggest) {
+                    // With a positive step and a bounded reservation, the sum
+                    // of all outputs is at most capacity squared.
+                    auto total=(size.bytes+capacity)*loop.trips/2;
+                    reports.at(r)+="\n    try --optimize-data: reuse the growing "+
+                        std::string(reservations->at(r).prepend?"suffix":"prefix")+
+                        " | if an exclusive reserve fits, copy "+std::to_string(capacity)+
+                        " bytes, saving "+std::to_string(total-capacity)+" bytes";
+                } else {
+                    reports.at(r)+=" | with exclusive reserve: "+std::to_string(capacity)+" bytes copied";
+                }
+            }
         }
         publish(exit);
     }
@@ -1116,9 +1145,8 @@ struct ForwardedLengths {
 // Hoist pure length reads, not their consumers. The estimate can select a
 // profitable site but never authorizes a transfer: independently check the
 // last use and verify the rewritten module before any backend sees it.
-std::size_t optimize_list_lengths(VerifiedModule& module) {
+std::optional<VerifiedModule> optimized_list_lengths(const VerifiedModule& module) {
     std::optional<Module> rewritten;
-    std::size_t changes=0;
     for (std::size_t f=0;f<module.get().functions.size();++f) {
         const auto& fn=module.get().functions[f];
         std::optional<ForwardedLengths> forwarded;
@@ -1182,7 +1210,6 @@ std::size_t optimize_list_lengths(VerifiedModule& module) {
                         out.push_back(code[*j]);
                         moved[*j]=true;
                     }
-                    ++changes;
                 }
                 out.push_back(code[i]);
                 if (move!=moves.end()) out.back().transferred={0};
@@ -1190,8 +1217,8 @@ std::size_t optimize_list_lengths(VerifiedModule& module) {
         }
         if (forwarded && !forwarded->snapshots.empty()) forwarded->apply(rewritten->functions[f]);
     }
-    if (rewritten) module=VerifiedModule::verify(std::move(*rewritten));
-    return changes;
+    if (!rewritten) return {};
+    return VerifiedModule::verify(std::move(*rewritten));
 }
 
 // A CFG loop alone says nothing about growth. Track only edges that preserve
