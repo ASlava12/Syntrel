@@ -1,4 +1,20 @@
 module std.text
+from std import bytes
+
+## UTF-8 byte offsets, including the end of the string.
+public function is_char_boundary(borrow value: Text, offset: UInt[64]) -> Bool:
+    effects []
+    return offset == bytes.floor_utf8_boundary(value.encode_utf8(), offset)
+
+## Clamp to the end and round down to a Unicode scalar boundary.
+public function floor_char_boundary(borrow value: Text, offset: UInt[64]) -> UInt[64]:
+    effects []
+    return bytes.floor_utf8_boundary(value.encode_utf8(), offset)
+
+## Clamp to the end and round up to a Unicode scalar boundary.
+public function ceil_char_boundary(borrow value: Text, offset: UInt[64]) -> UInt[64]:
+    effects []
+    return bytes.ceil_utf8_boundary(value.encode_utf8(), offset)
 
 ## Remove leading and trailing Unicode whitespace.
 public function trim(value: Text) -> Text:

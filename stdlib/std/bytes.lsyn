@@ -1,5 +1,31 @@
 module std.bytes
 
+function utf8_continuation(octet: UInt[8]) -> Bool:
+    effects []
+    return octet >= 128 and octet < 192
+
+## Clamp to the buffer and move back over UTF-8 continuation bytes.
+## Accepts partial buffers. A cut at the end stays at the end.
+public function floor_utf8_boundary(borrow data: Bytes, offset: UInt[64]) -> UInt[64]:
+    effects []
+    if offset >= data.byte_length():
+        return data.byte_length()
+    var pos = offset
+    while pos > 0 and utf8_continuation(data[pos]):
+        pos -= 1
+    return pos
+
+## Skip continuation bytes even at the beginning of a partial buffer.
+## These byte operations do not validate the encoding.
+public function ceil_utf8_boundary(borrow data: Bytes, offset: UInt[64]) -> UInt[64]:
+    effects []
+    if offset >= data.byte_length():
+        return data.byte_length()
+    var pos = offset
+    while pos < data.byte_length() and utf8_continuation(data[pos]):
+        pos += 1
+    return pos
+
 ## Unsigned big-endian field with an external length. Empty means zero.
 public function decode_uint_be(borrow data: Bytes, max_bytes: UInt[64] = 8) -> Option[UInt[64]]:
     effects []
