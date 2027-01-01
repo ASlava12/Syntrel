@@ -1,5 +1,6 @@
 """Reproduce the same property failure after deleting Bytes input chunks."""
 from pathlib import Path
+import os
 import re
 import shutil
 import subprocess
@@ -24,6 +25,9 @@ def shrink(prop, data, *options, status=0):
 
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
+    scratch = root / "temporary builds"
+    scratch.mkdir()
+    os.environ["TMPDIR"] = str(scratch)
     shutil.copy(edge / "frame.lsyn", root)
     source = root / "property.lsyn"
     source.write_text("""module property
@@ -68,6 +72,11 @@ public function contract(raw: Bytes):
 
 public function index(raw: Bytes):
     assert raw[2] == 7
+
+public function mixed(raw: Bytes):
+    val step = raw.byte_length()
+    val data = raw[::step]
+    assert data.byte_length() > 5
 
 public function complete(raw: Bytes):
     if raw.byte_length() >= 9:
@@ -128,6 +137,28 @@ public function complete(raw: Bytes):
     # Edge rejects the declared maximum at its own read limit before waiting for a body.
     assert "passed" in generated("complete", "payload_declared_max", status=1).stderr
     assert "payload_one:cut=9" in generated("complete").stderr
+    # Reuse a single native property for many attempts. Both modes retain
+    # their own diagnostic location and the reference interpreter outcome.
+    # Removing everything changes the assertion into a zero slice step.
+    # Reject that candidate, then keep reducing to the one-byte assertion.
+    for flags in ((), ("--jit",), ("--aot",)):
+        mixed = shrink("mixed", "hex:010203", *flags)
+        assert "E_ASSERT: 3 -> 1 bytes" in mixed.stderr, mixed
+        assert "E_SLICE: 0 -> 0 bytes" in shrink("mixed", "hex:", *flags).stderr
+    for backend in ("--jit", "--aot"):
+        label = backend[2:].upper()
+        native = run("shrink", backend, "--samples", "frame.Wire", "property.lsyn",
+                     "complete", "payload_256:cut=264")
+        assert native.stdout == short.stdout and f"{label}, interpreter: E_ASSERT" in native.stderr
+        assert "264 -> 9 bytes" in native.stderr, native
+        assert shrink("same", "hex:000102030405", backend).stdout == case.stdout
+        assert "E_PRECONDITION: 4 -> 3 bytes" in shrink("contract", "hex:00010203", backend).stderr
+        assert "E_INDEX: 2 -> 0 bytes" in shrink("index", "hex:0001", backend).stderr
+        assert "passed" in shrink("same", "hex:00", backend, status=1).stderr
+        assert "E_LIMIT" in shrink("same", "hex:0001", backend, "--steps", "1", status=1).stderr
+        assert "public effect-free" in shrink("io", "hex:00", backend, status=1).stderr
+        assert not list(scratch.glob(".syntrel-link*"))
+    assert "at most one" in shrink("same", "hex:0001", "--jit", "--aot", status=1).stderr
     (root / "generated_test.lsyn").write_text(short.stdout)
     for mode in ("--both", "--aot"):
         failed = run("test", mode, "generated_test.lsyn", status=1)

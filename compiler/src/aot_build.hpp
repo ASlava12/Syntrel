@@ -30,6 +30,8 @@ struct ExecutableSession {
 struct BuildResult {bool reused{},linked{true}; std::size_t reused_functions{}, generated_functions{};};
 BuildResult build_executable(const VerifiedModule&,const SourceProject&,ProcessSource source,const std::string& destination,
                              ExecutableSession* cache=nullptr,NativeOptions options={},bool profile=false);
+using NativeProperty=std::function<void(const std::vector<Value>&)>;
+NativeProperty build_native_property(const VerifiedModule&,const Function&,ProcessSource,ExecutionLimits);
 using NativeTestSuite=std::function<std::string(std::size_t)>;
 NativeTestSuite build_native_tests(const VerifiedModule&,std::span<const std::string_view>,
                                           ProcessSource,ExecutionLimits);

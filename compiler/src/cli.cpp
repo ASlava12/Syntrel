@@ -2919,8 +2919,8 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
              <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
              <<"    In prove --session, :changes explains the last recheck.\n"
-             <<"  syntrel shrink [--attempts N] [--steps N] <file> <property> <Bytes>   Reduce a failing test to stdout\n"
-             <<"  syntrel shrink --samples <type> <file> <property> [test[:tail|:cut=N]]\n"
+             <<"  syntrel shrink [--jit | --aot] [--attempts N] [--steps N] <file> <property> <Bytes>   Reduce a failing test to stdout\n"
+             <<"  syntrel shrink [--jit | --aot] --samples <type> <file> <property> [test[:tail|:cut=N]]\n"
              <<"  syntrel samples <file> <type> [test]   Emit BinaryHeader regression tests to stdout\n"
              <<"  syntrel prove <file> <function|type>    Check contracts, array bounds or a fixed BinaryHeader\n"
              <<"  syntrel effects <file> [function]\n"
@@ -3271,9 +3271,11 @@ int main(int argc,char** argv) {
                     if (error!=std::errc{} || end!=text.data()+text.size())
                         throw Diagnostic("E_ARGUMENT","cache budget must be a nonnegative decimal integer fitting the host size");
                     cache_budget=bytes;
-                } else if (command=="test" && (option=="--jit" || option=="--both" || option=="--aot")) {
+                } else if ((command=="test" || command=="shrink") &&
+                           (option=="--jit" || option=="--aot" || (command=="test" && option=="--both"))) {
                     if (test_mode!=TestMode::Interpret)
-                        throw Diagnostic("E_ARGUMENT","select at most one of --jit, --both and --aot");
+                        throw Diagnostic("E_ARGUMENT",command=="shrink"?"select at most one of --jit and --aot":
+                                         "select at most one of --jit, --both and --aot");
                     test_mode=option=="--jit"?TestMode::Jit:option=="--both"?TestMode::Both:TestMode::Aot;
                 } else if (command=="test" && option=="--wall-ms") {
                     if (execution.wall_ms || first+1>=argc) throw Diagnostic("E_ARGUMENT","expected one --wall-ms N");
@@ -3524,8 +3526,10 @@ int main(int argc,char** argv) {
             input.type=sample_type;
             if (!sample_type) input.bytes=argument(argv[4],Type::bytes(),0).data.bytes();
             else if (argc==5) input.selector=argv[4];
+            auto dependencies=test_mode==TestMode::Aot?project_dependencies(project,path):std::vector<ProcessSourceFile>{};
             shrink_property(std::cout,std::cerr,module,functions,project.root_module(),f,argv[3],
-                            std::move(input),execution,shrink_attempts.value_or(4096));
+                            std::move(input),execution,shrink_attempts.value_or(4096),test_mode,
+                            {path,project.source(path),dependencies});
             return 0;
         }
         if (mobile) {

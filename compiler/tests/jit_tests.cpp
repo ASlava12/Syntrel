@@ -1,5 +1,6 @@
 #include "lang/jit.hpp"
 #include "../src/test_runner.hpp"
+#include "../src/shrink_bytes.hpp"
 #include "lang/frontend.hpp"
 #include "lang/numeric.hpp"
 #include "lang/session.hpp"
@@ -79,6 +80,30 @@ void test_outcomes() {
     const Diagnostic failed("E_ASSERT","unexpected result",site);
     const Diagnostic other("E_ASSERT","unexpected result",{"checks.lsyn",20,26});
     const Diagnostic limit("E_LIMIT","steps exhausted",site);
+    check(!same_reference({},failed) && !same_reference(failed,{}) && !same_reference(failed,other),
+          "shrinking must keep the original interpreter outcome");
+    // Simulate a backend disagreement with deliberately different programs.
+    // The JIT fails on all candidates, the reference only below three bytes.
+    auto native=program("function check_input(raw: Bytes):\n    assert raw.byte_length() >= 99\n");
+    auto reference=program("function check_input(raw: Bytes):\n    assert raw.byte_length() >= 3\n");
+    auto jit=JitProgram::compile(native,"check_input");
+    auto run=[&](const std::string& input,bool interpret_only=false)->std::optional<Diagnostic> {
+        std::vector<Value> args{Value::blob(Type::bytes(),input)};
+        try {
+            if (interpret_only) interpret(reference,"check_input",args);
+            else jit.execute(args);
+        } catch (const Diagnostic& d) { return d; }
+        return {};
+    };
+    std::string bytes="abcdef";
+    const auto original=run(bytes),baseline=run(bytes,true);
+    check(original && original->code=="E_ASSERT" && !baseline,"native-only failure fixture");
+    std::uint64_t remaining=100,limited=0;
+    bool complete=shrink_bytes(bytes,remaining,[&](const auto& candidate) {
+        return reproduces_failure(candidate,*original,true,baseline,limited,run);
+    });
+    check(complete && !limited && bytes.size()==3 && !run(bytes,true) && run(bytes),
+          "a native-only failure cannot shrink to a shared failure");
     compare_test_outcomes(site,{},{});
     reject("E_ASSERT",[&]{compare_test_outcomes(site,failed,failed);});
     reject("E_TEST_MISMATCH",[&]{compare_test_outcomes(site,failed,{});});

@@ -1,5 +1,6 @@
 #include "aot_build.hpp"
 #include "lang/call_trace.hpp"
+#include "lang/component.hpp"
 #include "lang/child_process.hpp"
 #include <cstdlib>
 #include "lang/bundle_abi.h"
@@ -761,6 +762,27 @@ BuildResult build_executable(const VerifiedModule& module,const SourceProject& p
     link_artifact(emit(),output,{},launcher);
     return {};
 }
+NativeProperty build_native_property(const VerifiedModule& module,const Function& function,
+                                     ProcessSource source,ExecutionLimits limits) {
+    // Keep the loaded component alive across candidates. Unload the image
+    // before removing the private link directory, also on failure.
+    struct Property {
+        TemporaryLink scratch;
+        std::optional<NativeComponent> code;
+        explicit Property(const fs::path& parent):scratch(parent) {}
+    };
+    std::error_code ec;
+    auto parent=fs::temp_directory_path(ec);
+    if (ec) throw Diagnostic("E_IO","cannot locate temporary test directory: "+ec.message());
+    auto property=std::make_shared<Property>(parent);
+    const auto path=property->scratch.path("property").string();
+    build_component(module,function.name,source,path,limits.trace_calls);
+    property->code.emplace(function,path,ComponentRetention::Pinned);
+    return [property,limits](const std::vector<Value>& args) {
+        property->code->execute(args,limits);
+    };
+}
+
 NativeTestSuite build_native_tests(const VerifiedModule& module,std::span<const std::string_view> names,
                                           ProcessSource source,ExecutionLimits limits) {
     std::error_code ec;
