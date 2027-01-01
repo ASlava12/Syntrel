@@ -7,7 +7,7 @@ struct CheckExplanation {
     Span site;
     std::string kind,reason;
     bool removed;
-    std::vector<Span> contracts;
+    std::vector<Span> contracts,branches;
 };
 // Reconstruct from the exact verified function about to be lowered.
 // Neither source annotations nor serialized proof claims authorize an omission.

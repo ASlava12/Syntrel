@@ -2919,7 +2919,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
-             <<"  syntrel prove --checks <file> <function>    Explain native array and UInt[64] guards\n"
+             <<"  syntrel prove --checks <file> <function>    Explain native array and UInt[1..64] guards\n"
              <<"  syntrel prove --model [--depth N|--sample N] [--states N] <file> <name>    Explore name() and name_check(state)\n"
              <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
              <<"    In prove --session, :changes explains the last recheck.\n"
@@ -3462,6 +3462,7 @@ int main(int argc,char** argv) {
                 for (const auto& item:checks) {
                     std::cout<<position(item.site)<<" "<<(item.removed?"removed ":"kept ")<<item.kind<<" ("<<item.reason<<")";
                     for (const auto& contract:item.contracts) std::cout<<" requires at "<<position(contract);
+                    for (const auto& branch:item.branches) std::cout<<" branch at "<<position(branch);
                     std::cout<<'\n';
                 }
                 if (checks.empty()) std::cout<<"no supported native checks in "<<argv[3]<<'\n';

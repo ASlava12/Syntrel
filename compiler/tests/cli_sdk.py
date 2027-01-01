@@ -94,6 +94,8 @@ def smoke(root, work):
     packet_checks = root / "share/syntrel/examples/protocol/packet_checks.lsyn"
     assert b"removed left shift" in run(cli, "prove", "--checks", packet_checks, "field").stdout
     assert b"kept array index" in run(cli, "prove", "--checks", packet_checks, "byte_at").stdout
+    guarded = run(cli, "prove", "--checks", packet_checks, "read_field").stdout
+    assert b"branch at" in guarded and guarded.count(b"removed array index") == 2, guarded
     lease = root / "share/syntrel/examples/edge/models/lease.lsyn"
     assert b"proved in model" in run(cli, "prove", "--model", lease, "lease").stdout
     assert b"counterexample" in run(cli, "prove", "--model", lease, "partition", status=1).stdout

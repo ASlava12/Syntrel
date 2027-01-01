@@ -23,3 +23,17 @@ function packet_edges():
     assert field(packet, 0, 0) == 4660
     assert field(packet, 7, 48) == 18446462598732840960
     assert byte_at(packet, 15) == 255
+    assert read_field(packet, 0) == Some(4660)
+    assert read_field(packet, 7) == Some(65535)
+    assert read_field(packet, 8).is_none()
+    assert read_field(packet, 255).is_none()
+
+# Untrusted field numbers are rejected before indexing. The decoded
+# 16-bit word needs no wider intermediate representation.
+function read_field(packet: Array[UInt[8], 16], slot: UInt[8]) -> Option[UInt[16]]:
+    if slot >= 8:
+        return None
+    val pos = slot * 2
+    val high = packet[pos as UInt[64]] as UInt[16]
+    val low = packet[(pos + 1) as UInt[64]] as UInt[16]
+    return Some((high << (8 as UInt[8])) + low)

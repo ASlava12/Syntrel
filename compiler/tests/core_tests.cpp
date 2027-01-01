@@ -3,6 +3,7 @@
 #include "lang/interpreter.hpp"
 #include "../src/mir_charge.hpp"
 #include "../src/array_bounds.hpp"
+#include "../src/verified_checks.hpp"
 #include <iostream>
 #include <functional>
 #include <future>
@@ -106,6 +107,50 @@ Module loop_program() {
     loop.blocks[1].instructions[1].operands={3,13};
     Function wrapper{"main",{},u8,{{{}, {constant(0,number(u8,10)),op(1,u8,Op::Call,{0},"sum")},ret(1)}},site};
     return {{std::move(loop),std::move(wrapper)}};
+}
+void native_guard_joins() {
+    auto guards=[](const Function& fn) {
+        auto module=VerifiedModule::verify({{fn}});
+        return detail::verify_native_checks(module.function(fn.name));
+    };
+    // Concrete oracle over every 4-bit input. Exercise both edge orientations,
+    // a forwarded block parameter and a direct reference to the global input.
+    const auto t=Type::natural(4);
+    for (auto cmp:{Op::Less,Op::LessEqual,Op::Greater,Op::GreaterEqual})
+        for (bool reverse:{false,true}) for (unsigned cap=0;cap<16;++cap)
+        for (auto code:{Op::Add,Op::Mul,Op::Shl,Op::Shr}) for (unsigned k=0;k<16;++k) {
+            Function fn{"guarded",{{0,t}},t,{
+                {{},{constant(1,number(t,cap)),op(2,bool_t,cmp,{Reg(reverse),Reg(!reverse)})},
+                    branch(2,{1,{0}},{2,{}})},
+                {{{3,t}},{constant(4,number(t,k)),op(5,t,code,{3,4})},ret(5)},
+                {{},{constant(6,number(t,k)),op(7,t,code,{0,6})},ret(7)}},site};
+            const auto removed=guards(fn);
+            bool reached[2]{},safe[2]{true,true};
+            for (unsigned x=0;x<16;++x) {
+                unsigned a=reverse?cap:x,b=reverse?x:cap;
+                bool yes=cmp==Op::Less?a<b:cmp==Op::LessEqual?a<=b:cmp==Op::Greater?a>b:a>=b;
+                reached[yes]=true;
+                safe[yes]&=code==Op::Add?x+k<16:code==Op::Mul?x*k<16:
+                    code==Op::Shl?k<4 && (x<<k)<16:k<4;
+            }
+            for (bool yes:{false,true}) if (reached[yes])
+                check(removed.contains(yes?5:7)==safe[yes],"verified unsigned branch guard");
+        }
+    Function parallel{"join",{{0,u8}},u8,{
+        {{},{constant(1,number(u8,8)),op(2,bool_t,Op::Less,{0,1})},
+            branch(2,{1,{0}},{1,{1}})},
+        {{{3,u8}},{constant(4,number(u8,16)),op(5,u8,Op::Mul,{3,4})},ret(5)}},site};
+    check(guards(parallel).contains(5),"join accepts two safe incoming bounds");
+    parallel.blocks[0].exit.edges[1].arguments={0};
+    check(!guards(parallel).contains(5),"parallel edge invalidates arithmetic guard");
+
+    // Reaching the body initially at zero does not authorize an unchecked
+    // increment on later iterations. A fresh comparison can make it safe.
+    Function loop{"loop",{{0,bool_t}},u8,{
+        {{},{constant(1,number(u8,0))},jump(1,{1})},
+        {{{2,u8}},{constant(3,number(u8,1)),op(4,u8,Op::Add,{2,3})},branch(0,{1,{4}},{2,{4}})},
+        {{{5,u8}},{},ret(5)}},site};
+    check(!guards(loop).contains(4),"backedge revokes initial addition guard");
 }
 void array_bound_joins() {
     const auto index=Type::natural(64);
@@ -1280,7 +1325,7 @@ void transfer_verification() {
 }
 int main() {
     try {
-        numeric(); array_congruences(); array_bound_joins(); control(); invalid(); aggregate_verification(); named_product_verification(); sum_verification(); contract_verification(); refinement_verification(); checked_conversion_verification(); checked_construction_verification(); blob_verification(); shared_capture_release(); sequence_verification(); array_verification(); view_indices(); indexed_assignment_verification(); transfer_verification(); stream_verification();
+        numeric(); array_congruences(); native_guard_joins(); array_bound_joins(); control(); invalid(); aggregate_verification(); named_product_verification(); sum_verification(); contract_verification(); refinement_verification(); checked_conversion_verification(); checked_construction_verification(); blob_verification(); shared_capture_release(); sequence_verification(); array_verification(); view_indices(); indexed_assignment_verification(); transfer_verification(); stream_verification();
         std::cout << "Core: " << checks << " checks, 0 failures\n";
         return 0;
     } catch (const std::exception& e) {

@@ -30,10 +30,17 @@ with tempfile.TemporaryDirectory() as work:
     report = check(packet, "field", (2, 4, 1))
     assert "upper 15 < 16" in report and f"requires at {packet}:4:5" in report, report
     assert "65535, 48" in report and f"requires at {packet}:5:5" in report, report
+    guarded = check(packet, "read_field", (2, 3, 1))
+    assert "upper 15 < 16" in guarded and f"branch at {packet}:34:" in guarded, guarded
     assert "kept array index" in check(packet, "byte_at", (0, 0, 0))
     for mode in ("--both", "--aot"):
         assert "1 passed" in run("test", mode, packet)
     src = Path(work) / "boundaries.lsyn"
+    src.write_text(packet.read_text().replace("slot >= 8", "slot > 8"))
+    weakened = check(src, "read_field", (0, 3, 1))
+    assert weakened.count("kept array index") == 2, weakened
+    for mode in ("--both", "--aot"):
+        run("test", mode, src, error="E_INDEX")
     src.write_text("""function at(n: UInt[64]) -> UInt[8]:
     requires n <= 8
     val data = array.fill(12 as UInt[8], 16)
@@ -157,3 +164,92 @@ function bad_shift():
             assert run("jit", src, name, str(cap)).strip() == str(result)
         else:
             run("jit", src, name, str(cap), error="E_OVERFLOW")
+
+
+    # Branch facts must survive forwarding, but not an unbounded alternative.
+    src.write_text("""function bounded(n: UInt[8], limit: UInt[8]) -> UInt[8]:
+    requires limit <= 64
+    if n < limit:
+        return n * 4
+    return 0
+
+function merged(n: UInt[8], other: UInt[8], select: Bool) -> UInt[8]:
+    requires n < 128
+    requires other < 100
+    var i = n
+    if select:
+        i = other
+    return i * 2
+
+function mixed(n: UInt[8], other: UInt[8], select: Bool) -> UInt[8]:
+    requires n < 128
+    var i = n
+    if select:
+        i = other
+    return i * 2
+
+function walk(n: UInt[8]) -> UInt[8]:
+    var i: UInt[8] = 0
+    while i < n:
+        i += 1
+    return i
+
+function past_end(n: UInt[8]) -> UInt[8]:
+    var i: UInt[8] = 0
+    while i <= n:
+        i += 1
+    return i
+
+@test
+function ends():
+    assert bounded(63, 64) == 252
+    assert bounded(64, 64) == 0
+    assert merged(127, 99, false) == 254
+    assert merged(127, 99, true) == 198
+    assert walk(255) == 255
+
+@test
+function bad_merge():
+    assert mixed(0, 128, true) == 0
+
+@test
+function bad_loop():
+    assert past_end(255) == 0
+""")
+    text = check(src, "bounded", (0, 1, 0))
+    assert "requires at" in text and "branch at" in text and "63, 4" in text, text
+    assert check(src, "merged", (0, 1, 0)).count("requires at") == 2
+    assert "kept multiplication" in check(src, "mixed", (0, 0, 0))
+    assert "254, 1" in check(src, "walk", (0, 1, 0))
+    assert "255, 1" in check(src, "past_end", (0, 0, 0))
+    for mode in ("--both", "--aot"):
+        errors = run("test", mode, src, error="E_OVERFLOW")
+        assert errors.count("error[E_OVERFLOW]") == 2 and " ends" not in errors, errors
+        assert " bad_merge" in errors and " bad_loop" in errors, errors
+
+    # Non-byte widths use their actual LLVM bit width, including i1 and i63.
+    for width in (1, 3, 7, 8, 16, 24, 31, 32, 63, 64):
+        top = 2**width - 1
+        src.write_text(f"""function shl(n: UInt[{width}], k: UInt[8]) -> UInt[{width}]:
+    requires n <= 1
+    if k < {width}:
+        return n << k
+    return 0
+
+function shr(n: UInt[{width}], k: UInt[8]) -> UInt[{width}]:
+    if k <= {width}:
+        return n >> k
+    return n
+
+function plus(n: UInt[{width}]) -> UInt[{width}]:
+    if n < {top}:
+        return n + 1
+    return n
+""")
+        check(src, "shl", (0, 0, 1))
+        assert f"count not proven below {width}" in check(src, "shr", (0, 0, 0))
+        check(src, "plus", (0, 1, 0))
+        assert run("jit", src, "shl", "1", str(width-1)).strip() == str(2**(width-1))
+        assert run("jit", src, "shl", "1", str(width)).strip() == "0"
+        assert run("jit", src, "shr", str(top), str(width)).strip() == "0"
+        assert run("jit", src, "plus", str(top-1)).strip() == str(top)
