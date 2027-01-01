@@ -10,7 +10,7 @@
 
 namespace lang {
 // A receipt for one build-session publication. Dependencies are stored as
-// prefix-compressed tagged paths. No persistent manifest or file descriptors.
+// prefix-compressed tagged paths. Test caches retain only the input receipt.
 struct LinkSnapshot {
     using Digest=std::array<std::uint8_t,32>;
     std::string paths;
@@ -24,6 +24,7 @@ struct LinkSnapshot {
     static std::optional<LinkSnapshot> capture_data(std::string_view data,
         const std::filesystem::path& object,const std::filesystem::path& executable,
         const std::vector<std::string>& tools,const std::set<std::string>& members={});
+    bool inputs_match() const;
     bool matches(const std::filesystem::path& executable) const;
 };
 }

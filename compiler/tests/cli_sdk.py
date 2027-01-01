@@ -713,13 +713,21 @@ def smoke(root, work):
     launcher = archives / "liblang_process_launcher.a"
     decoy = work / launcher.name
     original = exe.read_bytes()
+    env["XDG_CACHE_HOME"] = str(work / "native-cache")
+    cached_tests = [cli, "test", "--cached", "--aot", tutorial / "examples/stats_test.lsyn"]
+    assert b"3 passed" in run(*cached_tests).stdout
+    repeat = run(*cached_tests)
+    # Toolchains without complete link reports deliberately run cold.
+    assert b"3 reused" in repeat.stdout or b"3 passed" in repeat.stdout, repeat
     launcher.rename(decoy)
     try:
+        assert b"E_TOOLCHAIN" in run(*cached_tests, status=1).stderr
         failure = run(cli, "build", sample, exe, status=1)
         assert b"E_TOOLCHAIN" in failure.stderr and str(launcher.resolve()).encode() in failure.stderr, failure.stderr
         assert exe.read_bytes() == original
     finally:
         decoy.rename(launcher)
+    assert b"3 passed" in run(*cached_tests).stdout
     # The application and its generated components must work after removing
     # access to the SDK through every path used for compilation.
     offline = work / "offline"

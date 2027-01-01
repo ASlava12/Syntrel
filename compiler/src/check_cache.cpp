@@ -7,6 +7,7 @@
 #include <llvm/Support/SHA256.h>
 #include <llvm/TargetParser/Host.h>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -20,7 +21,16 @@
 namespace lang {
 namespace {
 namespace fs=std::filesystem;
-constexpr std::size_t width=32,maximum=65536;
+constexpr std::size_t width=32,maximum=65536,link_limit=4*1024*1024;
+void append_size(std::string& body,std::size_t n) {
+    for (unsigned i=0;i<4;++i) body.push_back(static_cast<char>((n>>(8*i))&255));
+}
+std::size_t read_size(std::string_view& body) {
+    std::size_t n=0;
+    for (unsigned i=0;i<4;++i) n|=std::size_t(static_cast<unsigned char>(body[i]))<<(8*i);
+    body.remove_prefix(4);
+    return n;
+}
 struct Hash {
     llvm::SHA256 state;
     void number(std::uint64_t value) {
@@ -96,7 +106,7 @@ int user_cache() {
 #endif
 }
 
-CheckCache::CheckCache(const ExecutionLimits& limits,unsigned mode) {
+CheckCache::CheckCache(const ExecutionLimits& limits,unsigned mode,bool native):native_(native) {
 #if defined(__unix__) || defined(__APPLE__)
     std::error_code ec;
     auto cwd=fs::current_path(ec);
@@ -109,16 +119,17 @@ CheckCache::CheckCache(const ExecutionLimits& limits,unsigned mode) {
         for (auto v:std::array<std::uint64_t,15>{steps,depth,bits,big_live,blob,blob_live,list,list_live,
                                                 work,io,file,attempts,timeout,wall,trace}) hash.number(v);
         context_=hash.finish();
-        file_=llvm::toHex(llvm::StringRef(digest(cwd.string())))+".checks";
+        file_=llvm::toHex(llvm::StringRef(digest(cwd.string())))+(native_?".aot":".checks");
         directory_=user_cache();
     }
     if (directory_>=0) {
         int fd=openat(directory_,file_.c_str(),O_RDONLY|O_NOFOLLOW|O_CLOEXEC|O_NONBLOCK);
         if (fd<0) return;
+        const auto limit=(maximum+1)*width+(native_?link_limit+4:0);
         std::string data;
         if (private_file(fd,false)) {
             std::array<char,8192> block;
-            while (data.size()<=(maximum+1)*width) {
+            while (data.size()<=limit) {
                 auto n=read(fd,block.data(),block.size());
                 if (n<0) data.clear();
                 if (n<=0) break;
@@ -126,9 +137,9 @@ CheckCache::CheckCache(const ExecutionLimits& limits,unsigned mode) {
             }
         }
         close(fd);
-        if (data.size()<width || data.size()>(maximum+1)*width || data.size()%width ||
+        if (data.size()<width || data.size()>limit ||
             data.substr(0,width)!=digest(std::string_view(data).substr(width))) return;
-        for (std::size_t i=width;i<data.size();i+=width) previous_.insert(data.substr(i,width));
+        load(std::string_view(data).substr(width));
         return;
     }
 #else
@@ -137,6 +148,52 @@ CheckCache::CheckCache(const ExecutionLimits& limits,unsigned mode) {
 #endif
     std::cerr<<"Check cache unavailable. Running all checks.\n";
 }
+void CheckCache::load(std::string_view body) {
+    std::map<std::string,LinkSnapshot> parsed;
+    if (native_) {
+        if (body.size()<4) return;
+        auto size=read_size(body);
+        if (size>link_limit || size>body.size()) return;
+        auto records=body.substr(0,size);
+        body.remove_prefix(size);
+        while (!records.empty()) {
+            if (records.size()<4+2*width) return;
+            auto n=read_size(records);
+            if (!n || n>LinkSnapshot::limit || n>records.size()-2*width) return;
+            auto [it,unique]=parsed.try_emplace(std::string(records.substr(0,width)));
+            if (!unique) return;
+            std::memcpy(it->second.inputs.data(),records.data()+width,width);
+            it->second.paths.assign(records.substr(2*width,n));
+            records.remove_prefix(2*width+n);
+        }
+    }
+    if (body.size()%width || body.size()>maximum*width) return;
+    links_=std::move(parsed);
+    for (std::size_t i=0;i<body.size();i+=width) previous_.emplace(body.substr(i,width));
+}
+
+std::string CheckCache::suite_key(const LinkSnapshot::Digest& inputs) const {
+    if (directory_<0 || !native_) return {};
+    Hash h;
+    h.add(context_);
+    h.state.update(inputs);
+    return h.finish();
+}
+bool CheckCache::reuse_suite(const std::string& id) {
+    auto entry=links_.find(id);
+    if (entry==links_.end() || !entry->second.inputs_match()) return false;
+    passed_suite(id,entry->second);
+    return true;
+}
+void CheckCache::passed_suite(const std::string& id,const LinkSnapshot& inputs) {
+    if (id.size()!=width || inputs.paths.empty() ||
+        saved_links_.size()+4+2*width+inputs.paths.size()>link_limit) return;
+    append_size(saved_links_,inputs.paths.size());
+    saved_links_+=id;
+    saved_links_.append(reinterpret_cast<const char*>(inputs.inputs.data()),width);
+    saved_links_+=inputs.paths;
+}
+
 CheckCache::~CheckCache() {
 #if defined(__unix__) || defined(__APPLE__)
     if (directory_>=0) close(directory_);
@@ -176,8 +233,12 @@ void CheckCache::passed(const std::string& id) {
 }
 void CheckCache::save() const {
 #if defined(__unix__) || defined(__APPLE__)
-    if (directory_<0 || next_==previous_) return;
+    if (directory_<0 || (!native_ && next_==previous_)) return;
     std::string body;
+    if (native_) {
+        append_size(body,saved_links_.size());
+        body+=saved_links_;
+    }
     for (const auto& key:next_) body+=key;
     auto data=digest(body)+body;
     auto temp=file_+"."+std::to_string(getpid())+".tmp";

@@ -510,6 +510,9 @@ add_test(NAME task_memory COMMAND lang-task-memory-tests)
 if(LANG_LINK_DEPENDENCY_FILE AND UNIX)
     find_package(Python3 QUIET COMPONENTS Interpreter)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME cli_aot_cache COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/cli_aot_cache.py" "$<TARGET_FILE:syntrel>")
+        set_tests_properties(cli_aot_cache PROPERTIES TIMEOUT 90)
         add_test(NAME cli_link_session COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/cli_link_session.py"
             "$<TARGET_FILE:syntrel>" "${CMAKE_CURRENT_BINARY_DIR}" ${LANG_SESSION_TRANSPORT})

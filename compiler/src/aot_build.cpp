@@ -3,6 +3,13 @@
 #include "lang/component.hpp"
 #include "lang/child_process.hpp"
 #include <cstdlib>
+#if defined(__APPLE__)
+#include <crt_externs.h>
+#include <sys/utsname.h>
+#elif defined(__linux__)
+#include <sys/utsname.h>
+#include <unistd.h>
+#endif
 #include "lang/bundle_abi.h"
 #include "source_project.hpp"
 #include <llvm/Support/SHA256.h>
@@ -783,8 +790,72 @@ NativeProperty build_native_property(const VerifiedModule& module,const Function
     };
 }
 
+std::optional<LinkSnapshot::Digest> native_test_inputs(const SourceProject& project,std::string_view file) {
+#if defined(LANG_LINK_DEPENDENCIES) && (defined(__APPLE__) || defined(__linux__))
+    // The configured linker can be a shim. Track the selected tool as
+    // well, once per invocation. Custom linker selectors require a cold run.
+    static const auto tools=[]() -> std::optional<LinkSnapshot::Digest> {
+        std::string_view flags=LANG_PROCESS_LINK_FLAGS;
+        for (auto selector:{"-fuse-ld","--ld-path","-B","--config","-specs","@"})
+            if (flags.find(selector)!=flags.npos) return {};
+        std::vector<std::string> paths;
+        auto resolve=[&](const char* command,std::vector<std::string_view> args) {
+            auto result=child_process::capture(command,args.data(),args.size(),
+                [](const void* input,std::size_t i){return static_cast<const std::string_view*>(input)[i];},
+                15000,16384,32768);
+            if (result.status!=SYNTREL_CHILD_OK || result.signaled || result.detail) return false;
+            auto& path=result.standard_output;
+            while (!path.empty() && (path.back()=='\n' || path.back()=='\r')) path.pop_back();
+            if (path.empty() || path.find_first_of("\n\r")!=path.npos || path.find('\0')!=path.npos) return false;
+            if (!fs::path(path).is_absolute()) {
+                auto selected=llvm::sys::findProgramByName(path);
+                if (!selected) return false;
+                path=*selected;
+            }
+            paths.push_back(path);
+            return true;
+        };
+        if (!resolve(LANG_PROCESS_LINKER,{"-print-prog-name=ld"})) return {};
+#ifdef __APPLE__
+        if (!resolve("/usr/bin/xcrun",{"--find","ld"}) ||
+            !resolve("/usr/bin/xcrun",{"--find","clang++"})) return {};
+#endif
+        return LinkSnapshot::tool_stamp(paths);
+    }();
+    if (!tools) return {};
+    // The test harness links all roots together. Bind its entire source graph,
+    // including package aliases, plus the environment inherited by the driver.
+    llvm::SHA256 hash;
+    hash.update(*tools);
+    hash.update(project_digest(project,file,NativeOptions{},false));
+    auto field=[&](llvm::StringRef value) {
+        hash.update(value);
+        hash.update(llvm::StringRef("\0",1));
+    };
+    struct utsname host{};
+    if (uname(&host)) return {};
+    field(host.sysname); field(host.release); field(host.version); field(host.machine);
+#ifdef LANG_INSTALLED_SDK
+    field(sdk_root().string());
+#ifdef __APPLE__
+    field(apple_sdk());
+#endif
+#endif
+#ifdef __APPLE__
+    auto env=*_NSGetEnviron();
+#else
+    auto env=environ;
+#endif
+    for (;env && *env;++env) field(*env);
+    return hash.final();
+#else
+    (void)project; (void)file;
+    return {};
+#endif
+}
+
 NativeTestSuite build_native_tests(const VerifiedModule& module,std::span<const std::string_view> names,
-                                          ProcessSource source,ExecutionLimits limits) {
+                                          ProcessSource source,ExecutionLimits limits,ExecutableSession* receipt) {
     std::error_code ec;
     auto parent=fs::temp_directory_path(ec);
     if (ec) throw Diagnostic("E_IO","cannot locate temporary test directory: "+ec.message());
@@ -792,7 +863,7 @@ NativeTestSuite build_native_tests(const VerifiedModule& module,std::span<const 
     const auto binary=scratch->path("suite");
     NativeOptions options;
     options.process_limits=limits;
-    link_artifact(emit_test_object(module,names,options,source),binary);
+    link_artifact(emit_test_object(module,names,options,source),binary,{},LANG_PROCESS_LAUNCHER,receipt);
     // Keep the linked suite alive for the loop, retaining only one diagnostic.
     return [scratch,timeout=limits.wall_ms?std::optional{limits.wall_ms}:std::nullopt](std::size_t i)->std::string {
         auto index=std::to_string(i);

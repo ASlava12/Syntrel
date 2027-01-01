@@ -33,8 +33,9 @@ BuildResult build_executable(const VerifiedModule&,const SourceProject&,ProcessS
 using NativeProperty=std::function<void(const std::vector<Value>&)>;
 NativeProperty build_native_property(const VerifiedModule&,const Function&,ProcessSource,ExecutionLimits);
 using NativeTestSuite=std::function<std::string(std::size_t)>;
+std::optional<LinkSnapshot::Digest> native_test_inputs(const SourceProject&,std::string_view file);
 NativeTestSuite build_native_tests(const VerifiedModule&,std::span<const std::string_view>,
-                                          ProcessSource,ExecutionLimits);
+                                          ProcessSource,ExecutionLimits,ExecutableSession* receipt=nullptr);
 void check_client_link(const VerifiedModule&,const SourceProject&,ProcessSource);
 void build_mobile(bool android,const VerifiedModule&,std::string_view entry,const std::string& destination);
 void build_component(const VerifiedModule&,std::string_view entry,ProcessSource source,const std::string& destination,bool trace=false);

@@ -81,7 +81,7 @@ with tempfile.TemporaryDirectory() as work:
         assert "2 passed" in run(*opts).stdout
         assert "2 reused" in run(*opts).stdout
     assert "E_LIMIT" in run("--steps", "1", status=1).stderr
-    for opts in [("--aot",), ("--session",), ("--cached",)]:
+    for opts in [("--session",), ("--cached",)]:
         assert "E_ARGUMENT" in run(*opts, status=1).stderr
 
     # Track named callbacks and closures even through a list and a return value.

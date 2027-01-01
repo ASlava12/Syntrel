@@ -114,6 +114,7 @@ std::optional<Digest> inputs_digest(const std::string& paths) {
 #if defined(__unix__) || defined(__APPLE__)
     llvm::SHA256 hash;
     std::string path;
+    std::size_t expanded=0;
     for (std::size_t i=0;i<paths.size();) {
         if (paths.size()-i<3) return {};
         auto common=static_cast<unsigned char>(paths[i])+
@@ -123,7 +124,8 @@ std::optional<Digest> inputs_digest(const std::string& paths) {
         if (end==std::string::npos || common>path.size()) return {};
         path.resize(common);
         path.append(paths,i,end-i);
-        if (path.size()<2) return {};
+        if (path.size()<2 || path.size()>=LinkSnapshot::limit-expanded) return {};
+        expanded+=path.size()+1;
         struct stat s{};
         if (::stat(path.c_str()+1,&s)) {
             if (path[0]!='-' || (errno!=ENOENT && errno!=ENOTDIR)) return {};
@@ -209,7 +211,10 @@ std::optional<LinkSnapshot> LinkSnapshot::capture_data(std::string_view data,con
     receipt.output=*output;
     return receipt;
 }
+bool LinkSnapshot::inputs_match() const {
+    return !paths.empty() && inputs_digest(paths)==inputs;
+}
 bool LinkSnapshot::matches(const fs::path& executable) const {
-    return inputs_digest(paths)==inputs && output_digest(executable)==output;
+    return inputs_match() && output_digest(executable)==output;
 }
 }

@@ -2652,6 +2652,9 @@ int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimit
             if (project.tests().empty())
                 throw Diagnostic("E_TEST","no @test functions in '"+std::string(path)+"'");
             NativeTestSuite native;
+            std::optional<ExecutableSession> receipt;
+            std::string suite;
+            const auto prior_failures=failed;
             std::size_t index=0;
             if (mode==TestMode::Aot) {
                 std::vector<std::string_view> names;
@@ -2659,15 +2662,27 @@ int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimit
                     const auto& fn=module.function(project.name_for_command(name));
                     if (!(fn.inferred_effects & effect_io)) names.push_back(fn.name);
                 }
+                // All test roots share one linked image. Only skip the entire
+                // suite, never individual entries in its dispatch table.
+                if (disk && !limits.wall_ms && names.size()==project.tests().size()) {
+                    if (auto inputs=native_test_inputs(project,path)) suite=disk->suite_key(*inputs);
+                    if (disk->reuse_suite(suite)) {
+                        for (const auto& name:project.tests()) std::cout<<"REUSED "<<path<<" "<<name<<'\n';
+                        reused+=names.size();
+                        continue;
+                    }
+                    if (!suite.empty()) receipt.emplace(2*LinkSnapshot::limit);
+                }
                 if (!names.empty()) {
                     auto dependencies=project_dependencies(project,path);
-                    native=build_native_tests(module,names,{path,project.source(path),dependencies},limits);
+                    native=build_native_tests(module,names,{path,project.source(path),dependencies},limits,
+                                              receipt?&*receipt:nullptr);
                 }
             }
             for (const auto& name:project.tests()) {
                 try {
                     std::string key;
-                    if (disk) {
+                    if (disk && mode!=TestMode::Aot) {
                         key=disk->key(module,{project.name_for_command(name)},false);
                         if (disk->hit(key)) {
                             ++reused;
@@ -2695,6 +2710,8 @@ int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimit
                     show_project_diagnostic(d,project,limits.trace_calls);
                 }
             }
+            if (failed==prior_failures && receipt && receipt->publication && receipt->publication->inputs_match())
+                disk->passed_suite(suite,*receipt->publication);
         } catch (const Diagnostic& d) {
             ++invalid;
             std::cerr<<"ERROR "<<path<<'\n';
@@ -3633,8 +3650,8 @@ int main(int argc,char** argv) {
         process_options.process_limits=execution;
         if (data_cost && command=="build") process_options.process_limits.trace_calls=true;
         if (optimization) process_options.optimization=*optimization;
-        if (cached && (session || test_mode==TestMode::Aot))
-            throw Diagnostic("E_ARGUMENT","use test --cached without --session or --aot");
+        if (cached && session)
+            throw Diagnostic("E_ARGUMENT","use test --cached without --session");
         if (cache_budget && !session)
             throw Diagnostic("E_ARGUMENT","--cache-bytes requires test --session, check --session, prove --session or build --session");
         if (session) {
@@ -3658,7 +3675,7 @@ int main(int argc,char** argv) {
         if (command=="test") {
             const auto* graph=packages?&*packages:nullptr;
             std::optional<CheckCache> cache;
-            if (cached) cache.emplace(execution,static_cast<unsigned>(test_mode));
+            if (cached) cache.emplace(execution,static_cast<unsigned>(test_mode),test_mode==TestMode::Aot);
             auto* disk=cache?&*cache:nullptr;
             int status=run_tests({argv+2,static_cast<std::size_t>(argc-2)},graph,execution,test_mode,disk);
             for (auto& proof:proofs) {
