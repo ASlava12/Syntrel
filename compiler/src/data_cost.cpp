@@ -2999,6 +2999,7 @@ struct LiveFact {
     const Function* target=nullptr; // Callable identity travels with the captured fields.
     std::optional<unsigned> tag{};
     std::optional<LiveBytes> uniform{};
+    std::size_t items=SIZE_MAX; // Immutable sequence version in the analysis arena.
     std::optional<std::size_t> count{},length{}; // List elements or raw blob bytes.
 };
 bool add_live(LiveBytes& a,const LiveBytes& b) {
@@ -3010,8 +3011,24 @@ bool add_live(LiveBytes& a,const LiveBytes& b) {
 }
 using LiveFacts=std::unordered_map<Reg,LiveFact>;
 using LiveFunctions=std::unordered_map<std::string_view,const Function*>;
+// A suspended caller still owns loans. Value parameters acquire a copy,
+// transfers retain their charge, and a return replaces the entire frame.
+struct LiveCalls {
+    // A literal is one indexed run. Append links a new run to its predecessor
+    // without cloning the prefix or building a recursive ownership chain.
+    struct Run {
+        std::size_t first,previous;
+        std::vector<LiveFact> values;
+    };
+    std::deque<Run> runs;
+    LiveFunctions functions;
+    std::unordered_map<const Function*,Conversions> conversions;
+    std::vector<const Span*> sites;
+    std::size_t work=65536;
+};
+
 std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& facts,
-                                    const Conversions& conversions,const LiveFunctions& functions) {
+                                    const Conversions& conversions,LiveCalls& calls) {
     const auto& type=inst.result.type;
     const auto& args=inst.operands;
     auto input=[&](std::size_t i)->const LiveFact& {return facts.at(args[i]);};
@@ -3027,8 +3044,8 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
     }
     if (inst.op==Op::FunctionWiden) return input(0);
     if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
-        auto found=functions.find(inst.callee);
-        if (found==functions.end()) return {};
+        auto found=calls.functions.find(inst.callee);
+        if (found==calls.functions.end()) return {};
         value.target=found->second;
         if (inst.op==Op::FunctionRef) return value;
         // A closure owns a shared box containing one tuple of captures.
@@ -3100,26 +3117,67 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
             return {};
         }
     }
-    if (inst.op==Op::List && inst.index) return {}; // mixed runs
-    if (inst.op==Op::List || append) {
+    if ((op==Op::List || op==Op::Array) && inst.index) return {}; // mixed runs
+    if (op==Op::List || op==Op::Array || append) {
         auto first=append?1u:0u;
         if (append) {
             if (!input(0).count || *input(0).count==SIZE_MAX) return {};
             value=input(0);
             value.bytes[2]-=list_base_charge(type.sequence_element(),*value.count);
         } else value.count=0;
+        const auto n=args.size()-first;
+        LiveCalls::Run* run=nullptr;
+        if (n && n<=calls.work) {
+            calls.work-=n;
+            run=&calls.runs.emplace_back(LiveCalls::Run{*value.count,value.items,{}});
+            run->values.reserve(n);
+            value.items=calls.runs.size()-1;
+        }
         for (std::size_t j=first;j<args.size();++j) {
+            if (run) run->values.push_back(input(j));
             auto bytes=input(j).bytes;
             if (!*value.count) value.uniform=bytes;
             else if (value.uniform!=bytes) value.uniform.reset();
             if (!add_live(value.bytes,bytes)) return {};
             ++*value.count;
         }
-        if (!add_live(value.bytes,{0,0,list_base_charge(type.sequence_element(),*value.count)})) return {};
+        if ((type.is_list() || type.indirect_array()) &&
+            !add_live(value.bytes,{0,0,list_base_charge(type.sequence_element(),*value.count)})) return {};
         return value;
     }
-    if (inst.op==Op::Index && input(0).uniform && input(0).count.value_or(0)>0) {
-        value.bytes=*input(0).uniform;
+    if ((op==Op::Index || op==Op::GetIndex) && input(0).count) {
+        const auto& sequence=input(0);
+        const auto& key=input(1).scalar;
+        if (!key) {
+            // Equal payloads do not imply identical callees or captures.
+            if (op==Op::GetIndex || !sequence.uniform || !*sequence.count) return {};
+            value.bytes=*sequence.uniform;
+            return value;
+        }
+        auto index=key->bits.getLimitedValue();
+        if ((key->type.is_signed() && key->bits.isNegative()) || index>=*sequence.count) {
+            if (op==Op::Index) return {};
+            value.tag=0;
+            return value;
+        }
+        const LiveFact* item=nullptr;
+        for (auto id=sequence.items;id!=SIZE_MAX && calls.work;) {
+            --calls.work;
+            const auto& run=calls.runs[id];
+            if (index>=run.first) {
+                if (index-run.first<run.values.size()) item=&run.values[index-run.first];
+                break;
+            }
+            id=run.previous;
+        }
+        LiveFact element;
+        if (item) element=*item;
+        else if (sequence.uniform) element.bytes=*sequence.uniform;
+        else return {};
+        if (op==Op::Index) return element;
+        value.tag=1;
+        value.bytes=element.bytes;
+        value.fields=std::make_shared<std::vector<LiveFact>>(1,std::move(element));
         return value;
     }
     if ((inst.op==Op::Add && type.is_blob()) || inst.op==Op::TextJoin) {
@@ -3173,15 +3231,6 @@ void live_retained(std::vector<RelatedSpan>& notes,const Block& block,const Live
 void live_drop(LiveBytes& used,const LiveBytes& bytes) {
     for (unsigned k=0;k<3;++k) used[k]-=bytes[k];
 }
-
-// A suspended caller still owns loans. Value parameters acquire a copy,
-// transfers retain their charge, and a return replaces the entire frame.
-struct LiveCalls {
-    LiveFunctions functions;
-    std::unordered_map<const Function*,Conversions> conversions;
-    std::vector<const Span*> sites;
-    std::size_t work=65536;
-};
 
 template<class Charge>
 std::optional<LiveFact> live_call(LiveCalls& calls,const Instruction& call,const LiveFacts& caller,
@@ -3252,7 +3301,7 @@ std::optional<LiveFact> live_call(LiveCalls& calls,const Instruction& call,const
                 calls.sites.push_back(&inst.span);
                 out=live_call(calls,inst,facts,used,charge);
                 calls.sites.pop_back();
-            } else out=live_result(inst,facts,conversions,calls.functions);
+            } else out=live_result(inst,facts,conversions,calls);
             if (!out) return {};
             auto request=out->bytes;
             live_drop(request,moved);
@@ -3395,7 +3444,7 @@ EntryEstimate live_paths(const Module& module,const Function& fn,const Execution
                 calls.sites.pop_back();
                 if (!result.notes.empty()) return result;
                 used=suspended;
-            } else out=live_result(inst,facts,conversions,calls.functions);
+            } else out=live_result(inst,facts,conversions,calls);
             if (!out) {incomplete(inst.span);break;}
             auto request=out->bytes;
             if (is_call(inst.op)) {

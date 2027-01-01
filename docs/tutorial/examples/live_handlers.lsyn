@@ -1,0 +1,9 @@
+function short(text: Text) -> Text:
+    return text + "!"
+
+function twice(text: Text) -> Text:
+    return text + text
+
+val handlers: List[(Text) -> Text effects []] = [short, twice]
+val run = handlers[1]
+assert run("hello").byte_length() == 10

@@ -212,6 +212,46 @@ val f: (Text) -> Text effects [mutate] = mark
 assert f("Ada").byte_length() == 4
 """, "List 0, Text/Bytes 8, Int 0")
 
+    # Equal-sized entries need distinct targets, including after an append.
+    handlers = lesson.with_name("live_handlers.lsyn").read_text()
+    exact(handlers, "List 96, Text/Bytes 15, Int 8")
+    trace = denied(14, "needs 10 logical bytes, 5 charged", "main.lsyn:5:17")
+    assert "live data call site" in trace and "main.lsyn:9:8" in trace, trace
+    exact(handlers.replace("handlers[1]", "handlers[0]").replace("== 10", "== 6"),
+          "List 96, Text/Bytes 12, Int 8")
+    array = handlers.replace("List[(Text) -> Text effects []]", "Array[(Text) -> Text effects [], 2]")
+    exact(array.replace("[short, twice]", "Array(short, twice)"), "List 0, Text/Bytes 15, Int 0")
+    table = handlers.split("val run")[0]
+    saved = table.replace("val handlers", "var handlers").replace("[short, twice]", "[short]")
+    exact(saved + """val old = handlers
+handlers.append(twice)
+val a = old[0]
+val b = handlers[1]
+assert a("hello").byte_length() == 6
+assert b("hello").byte_length() == 10
+""", "List 160, Text/Bytes 15, Int 8")
+    exact("""val first = "x"
+val last = "y"
+val a: (Text) -> Text effects [] = s => first + s
+val b: (Text) -> Text effects [] = s => last + s + last
+val table = [a,b]
+val run = table[1]
+assert run("hello").byte_length() == 7
+""", "List 480, Text/Bytes 19, Int 8")
+    lookup = table + """match handlers.get(1):
+    case Some(run):
+        assert run("hello").byte_length() == 10
+    case None:
+        assert false
+"""
+    exact(lookup, "List 96, Text/Bytes 15, Int 8")
+    exact(lookup.replace("get(1)", "get(-1)").replace("assert false", "assert true"),
+          "List 96, Text/Bytes 0, Int 16")
+    exact("""val items = ["a","longer"]
+assert (items[1] + "!").byte_length() == 7
+""", "List 96, Text/Bytes 14, Int 8")
+    unknown_index = handlers.replace("handlers[1]", 'handlers["x".scalar_length()]')
+
     recursive = """function nest(borrow a: Text, n: UInt[64]) -> Text:
     if n == 0:
         return a
@@ -222,7 +262,7 @@ assert nest(a,3).byte_length() == 7
     exact(recursive, "List 0, Text/Bytes 18, Int 0")
     deep = recursive.replace("nest(a,3)", "nest(a,100)").replace("== 7", "== 104")
     unknown_call = recursive.replace("n == 0", "a.scalar_length() == 4")
-    for text in [long_loop, unknown_loop, diamonds, deep, unknown_call]:
+    for text in [long_loop, unknown_loop, diamonds, deep, unknown_call, unknown_index]:
         source.write_text(text)
         plan = run("check", "--data-cost", "--blob-live-bytes", "256", source)
         assert "live estimate stops here" in plan and "if completed" not in plan, plan
