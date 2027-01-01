@@ -17,7 +17,7 @@ from bench_blocks import fixture
 
 
 @contextlib.contextmanager
-def serve(app, db, mode=None, file_limit=None, framed=False, *, usage=None):
+def serve(app, db, mode=None, file_limit=None, framed=False, *, usage=None, with_pid=False):
     cmd = [app] if mode is None else [app, mode, Path(__file__).resolve().parent / "src/main.lsyn"]
     def limit_file():
         resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
@@ -28,7 +28,8 @@ def serve(app, db, mode=None, file_limit=None, framed=False, *, usage=None):
             assert select.select([child.stdout], [], [], 30)[0], "no startup address"
             line = child.stdout.readline()
             assert line.startswith(b"127.0.0.1:"), (line, child.poll())
-            yield ("127.0.0.1", int(line.split(b":")[1]))
+            addr = ("127.0.0.1", int(line.split(b":")[1]))
+            yield (addr, child.pid) if with_pid else addr
             assert child.poll() is None
         finally:
             child.kill()
@@ -388,6 +389,8 @@ if __name__ == "__main__":
         interrupted_pipeline(app, Path(work))
         subprocess.run([sys.executable, "-B", Path(__file__).with_name("soak_service.py"), app,
                         "--rounds", "128", "--restarts", "2", "--interrupt"], check=True, timeout=30)
+        subprocess.run([sys.executable, "-B", Path(__file__).with_name("soak_pressure.py"), app,
+                        "--rounds", "34", "--hold-ms", "20"], check=True, timeout=30)
         check(app, Path(work) / "journal")
         check_framed(app, Path(work) / "binary")
         for mode in ("start", "start-jit"):

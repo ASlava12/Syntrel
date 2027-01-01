@@ -1,0 +1,77 @@
+{
+  "rounds": 1026,
+  "writers": 16,
+  "hold_ms": 20,
+  "confirmed_batches": 16416,
+  "interrupted_batches": 16,
+  "incomplete_frames": 1027,
+  "generation": 32,
+  "tail": 512,
+  "verified_keys": 1056,
+  "samples": [
+    {
+      "round": 1,
+      "rss_kib": 5280,
+      "elapsed_s": 0.047
+    },
+    {
+      "round": 102,
+      "rss_kib": 5776,
+      "elapsed_s": 3.311
+    },
+    {
+      "round": 204,
+      "rss_kib": 5808,
+      "elapsed_s": 6.649
+    },
+    {
+      "round": 306,
+      "rss_kib": 5840,
+      "elapsed_s": 9.814
+    },
+    {
+      "round": 408,
+      "rss_kib": 5872,
+      "elapsed_s": 12.95
+    },
+    {
+      "round": 510,
+      "rss_kib": 5872,
+      "elapsed_s": 16.037
+    },
+    {
+      "round": 612,
+      "rss_kib": 5888,
+      "elapsed_s": 19.047
+    },
+    {
+      "round": 714,
+      "rss_kib": 5888,
+      "elapsed_s": 22.177
+    },
+    {
+      "round": 816,
+      "rss_kib": 5888,
+      "elapsed_s": 25.279
+    },
+    {
+      "round": 918,
+      "rss_kib": 5888,
+      "elapsed_s": 28.366
+    },
+    {
+      "round": 1020,
+      "rss_kib": 5904,
+      "elapsed_s": 31.729
+    },
+    {
+      "round": 1026,
+      "rss_kib": 5904,
+      "elapsed_s": 31.92
+    }
+  ],
+  "max_rss_bytes": 6062080,
+  "user_s": 1.23944,
+  "system_s": 1.626507,
+  "elapsed_s": 31.975
+}
