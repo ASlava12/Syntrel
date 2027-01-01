@@ -4561,15 +4561,19 @@ class Generator {
                         auto op=inst.op==Op::Add?llvm::Instruction::FAdd:inst.op==Op::Sub?llvm::Instruction::FSub:
                             inst.op==Op::Mul?llvm::Instruction::FMul:llvm::Instruction::FDiv;
                         value=float_bits(inst.result.type,b_.CreateBinOp(op,a,b));
-                    } else if ((inst.op==Op::Add || inst.op==Op::Mul) && verified_checks_.contains(inst.result.id)) {
+                    } else if ((inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul) && verified_checks_.contains(inst.result.id)) {
                         ++removed_arithmetic_;
-                        value=inst.op==Op::Add?b_.CreateAdd(args[0],args[1]):b_.CreateMul(args[0],args[1]);
+                        value=inst.op==Op::Add?b_.CreateAdd(args[0],args[1]):
+                              inst.op==Op::Sub?b_.CreateSub(args[0],args[1]):b_.CreateMul(args[0],args[1]);
                     } else value=arithmetic(inst.op,inst.result.type,args[0],args[1],error_site,location,f.result);
                     break;
                 case Op::Neg:
                     if (inst.result.type.is_float())
                         value=float_bits(inst.result.type,b_.CreateFNeg(b_.CreateBitCast(args[0],float_type(inst.result.type))));
-                    else value=arithmetic(Op::Sub,inst.result.type,zero(inst.result.type),args[0],error_site,location,f.result);
+                    else if (verified_checks_.contains(inst.result.id)) {
+                        ++removed_arithmetic_;
+                        value=b_.CreateNeg(args[0]);
+                    } else value=arithmetic(Op::Sub,inst.result.type,zero(inst.result.type),args[0],error_site,location,f.result);
                     break;
                 case Op::FloorDiv: case Op::Mod:
                     value=division(inst.op,inst.result.type,args[0],args[1],error_site,location,f.result);
@@ -4587,7 +4591,8 @@ class Generator {
                     if (verified_checks_.contains(inst.result.id)) {
                         ++removed_shifts_;
                         auto* amount=b_.CreateZExtOrTrunc(count,ty(inst.result.type));
-                        value=inst.op==Op::Shl?b_.CreateShl(args[0],amount):b_.CreateLShr(args[0],amount);
+                        value=inst.op==Op::Shl?b_.CreateShl(args[0],amount):
+                              inst.result.type.is_signed()?b_.CreateAShr(args[0],amount):b_.CreateLShr(args[0],amount);
                     } else value=shift(inst.op,inst.result.type,args[0],count_type,count,error_site,location,f.result);
                     break;
                 }

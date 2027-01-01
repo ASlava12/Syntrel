@@ -108,6 +108,43 @@ Module loop_program() {
     Function wrapper{"main",{},u8,{{{}, {constant(0,number(u8,10)),op(1,u8,Op::Call,{0},"sum")},ret(1)}},site};
     return {{std::move(loop),std::move(wrapper)}};
 }
+void signed_guard_ranges() {
+    // All pairs of nonempty signed four-bit intervals, independently evaluated
+    // at every concrete point. No host shift on negative values or large counts.
+    const auto t=Type::integer(4);
+    for (int lo=-8;lo<=7;++lo) for (int hi=lo;hi<=7;++hi)
+    for (int min=-8;min<=7;++min) for (int max=min;max<=7;++max) {
+        Function fn{"ranges",{{0,t},{1,t}},t,{{{},{},ret(0)}},site};
+        auto& body=fn.blocks.front().instructions;
+        auto guard=[&](Reg arg,Op test,int value) {
+            const Reg n=2+body.size();
+            body.push_back(constant(n,number(t,value)));
+            body.push_back(op(n+1,bool_t,test,{arg,n}));
+            body.push_back(op(n+2,Type::unit(),Op::Require,{n+1}));
+        };
+        guard(0,Op::GreaterEqual,lo);
+        guard(0,Op::LessEqual,hi);
+        guard(1,Op::GreaterEqual,min);
+        guard(1,Op::LessEqual,max);
+        for (auto code:{Op::Add,Op::Sub,Op::Mul,Op::Shl,Op::Shr})
+            body.push_back(op(2+body.size(),t,code,{0,1}));
+        body.push_back(op(19,t,Op::Neg,{0}));
+        auto module=VerifiedModule::verify({{fn}});
+        const auto removed=detail::verify_native_checks(module.function(fn.name));
+        bool safe[6]{true,true,true,true,true,true};
+        auto fits=[](int v){return -8<=v && v<=7;};
+        for (int x=lo;x<=hi;++x) for (int y=min;y<=max;++y) {
+            safe[0]&=fits(x+y);
+            safe[1]&=fits(x-y);
+            safe[2]&=fits(x*y);
+            safe[3]&=y>=0 && y<4 && fits(x*(1<<y));
+            safe[4]&=y>=0 && y<4;
+            safe[5]&=fits(-x);
+        }
+        for (unsigned j=0;j<6;++j)
+            check(removed.contains(14+j)==safe[j],"signed interval guard matches concrete inputs");
+    }
+}
 void native_guard_joins() {
     auto guards=[](const Function& fn) {
         auto module=VerifiedModule::verify({{fn}});
@@ -118,7 +155,7 @@ void native_guard_joins() {
     const auto t=Type::natural(4);
     for (auto cmp:{Op::Less,Op::LessEqual,Op::Greater,Op::GreaterEqual})
         for (bool reverse:{false,true}) for (unsigned cap=0;cap<16;++cap)
-        for (auto code:{Op::Add,Op::Mul,Op::Shl,Op::Shr}) for (unsigned k=0;k<16;++k) {
+        for (auto code:{Op::Add,Op::Sub,Op::Mul,Op::Shl,Op::Shr}) for (unsigned k=0;k<16;++k) {
             Function fn{"guarded",{{0,t}},t,{
                 {{},{constant(1,number(t,cap)),op(2,bool_t,cmp,{Reg(reverse),Reg(!reverse)})},
                     branch(2,{1,{0}},{2,{}})},
@@ -130,7 +167,7 @@ void native_guard_joins() {
                 unsigned a=reverse?cap:x,b=reverse?x:cap;
                 bool yes=cmp==Op::Less?a<b:cmp==Op::LessEqual?a<=b:cmp==Op::Greater?a>b:a>=b;
                 reached[yes]=true;
-                safe[yes]&=code==Op::Add?x+k<16:code==Op::Mul?x*k<16:
+                safe[yes]&=code==Op::Add?x+k<16:code==Op::Sub?x>=k:code==Op::Mul?x*k<16:
                     code==Op::Shl?k<4 && (x<<k)<16:k<4;
             }
             for (bool yes:{false,true}) if (reached[yes])
@@ -1325,7 +1362,7 @@ void transfer_verification() {
 }
 int main() {
     try {
-        numeric(); array_congruences(); native_guard_joins(); array_bound_joins(); control(); invalid(); aggregate_verification(); named_product_verification(); sum_verification(); contract_verification(); refinement_verification(); checked_conversion_verification(); checked_construction_verification(); blob_verification(); shared_capture_release(); sequence_verification(); array_verification(); view_indices(); indexed_assignment_verification(); transfer_verification(); stream_verification();
+        numeric(); array_congruences(); signed_guard_ranges(); native_guard_joins(); array_bound_joins(); control(); invalid(); aggregate_verification(); named_product_verification(); sum_verification(); contract_verification(); refinement_verification(); checked_conversion_verification(); checked_construction_verification(); blob_verification(); shared_capture_release(); sequence_verification(); array_verification(); view_indices(); indexed_assignment_verification(); transfer_verification(); stream_verification();
         std::cout << "Core: " << checks << " checks, 0 failures\n";
         return 0;
     } catch (const std::exception& e) {

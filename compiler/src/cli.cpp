@@ -2919,7 +2919,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
-             <<"  syntrel prove --checks <file> <function>    Explain native array and UInt[1..64] guards\n"
+             <<"  syntrel prove --checks <file> <function>    Explain native array and 1-64 bit integer guards\n"
              <<"  syntrel prove --model [--depth N|--sample N] [--states N] <file> <name>    Explore name() and name_check(state)\n"
              <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
              <<"    In prove --session, :changes explains the last recheck.\n"
