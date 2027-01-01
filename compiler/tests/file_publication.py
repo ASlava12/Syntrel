@@ -9,7 +9,8 @@ import tempfile
 with tempfile.TemporaryDirectory() as work:
     root = Path(work)
     for existing in (True, False):
-        for fault in ("full", "quota", "io", "zero", "short", "stall",
+        for fault in ("cancel-before", "cancel-write", "cancel-retry", "cancel-sync",
+                      "full", "quota", "io", "zero", "short", "stall",
                       "sync-ok", "sync-full", "sync-quota", "sync-io", "sync-stall"):
             target = root / "report"
             if existing:
@@ -23,6 +24,10 @@ with tempfile.TemporaryDirectory() as work:
                 assert target.read_bytes() == b"prior contents" and target.stat().st_ino == old
             else:
                 assert not target.exists()
+            if fault.startswith("cancel-"):
+                assert set(root.iterdir()) == ({target} if existing else set())
+                subprocess.run([sys.argv[1], "short", target], timeout=5, check=True)
+                assert target.read_bytes() == b"new\0bytes"
             if target.exists():
                 target.unlink()
             assert not list(root.iterdir()), (fault, list(root.iterdir()))

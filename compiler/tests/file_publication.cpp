@@ -1,4 +1,5 @@
 #include "../runtime/file_writer.hpp"
+#include "../runtime/task_cancellation.hpp"
 #include "lang/process_deadline.hpp"
 #include <cerrno>
 #include <cstring>
@@ -7,6 +8,8 @@
 namespace {
 enum class Fault { Full, Quota, Io, Zero, Stall, Short, Pause };
 Fault fault{};
+lang::tasks::Cancellation stop;
+bool cancel_write{},cancel_sync{},cancel_retry{};
 int calls{},sync_calls{};
 int sync_error{};
 bool stall_sync{};
@@ -17,16 +20,26 @@ bool stall_sync{};
 }
 int flush(int fd) {
     ++sync_calls;
-    if (sync_calls==1) {errno=EINTR;return -1;}
+    if (sync_calls==1) {
+        if (cancel_retry) stop.request();
+        errno=EINTR;
+        return -1;
+    }
     // Synchronize only after the entire payload has reached the temporary file.
     if (::lseek(fd,0,SEEK_CUR)!=9) ::_exit(7);
     if (stall_sync) wait_for_deadline();
     if (sync_error) {errno=sync_error;return -1;}
-    return ::fsync(fd);
+    auto result=::fsync(fd);
+    if (cancel_sync) stop.request();
+    return result;
 }
 ssize_t partial_write(int fd,const void* bytes,std::size_t length) {
     ++calls;
-    if (calls==1) return ::write(fd,bytes,3);
+    if (calls==1) {
+        auto n=::write(fd,bytes,3);
+        if (cancel_write && n==3) stop.request();
+        return n;
+    }
     if (calls==2) {errno=EINTR;return -1;}
     if (fault==Fault::Pause) {
         char command{};
@@ -44,6 +57,22 @@ ssize_t partial_write(int fd,const void* bytes,std::size_t length) {
 }
 int main(int argc,char** argv) {
     if (argc!=3) return 2;
+    if (!std::strncmp(argv[1],"cancel-",7)) {
+        fault=Fault::Short;
+        lang::tasks::cancellation=&stop;
+        cancel_write=!std::strcmp(argv[1],"cancel-write");
+        cancel_sync=!std::strcmp(argv[1],"cancel-sync");
+        cancel_retry=!std::strcmp(argv[1],"cancel-retry");
+        bool before=!std::strcmp(argv[1],"cancel-before");
+        if (before) stop.request();
+        uint64_t remaining=9;
+        auto result=lang::files::detail::write_using(argv[2],std::string_view("new\0bytes",9),
+                                                    remaining,partial_write,flush);
+        lang::tasks::cancellation=nullptr;
+        if (result!=SYNTREL_FILE_UNAVAILABLE || remaining!=(before?9u:0u)) return 8;
+        if (calls!=(before?0:cancel_write?1:3) || sync_calls!=(cancel_retry?1:cancel_sync?2:0)) return 9;
+        return 0;
+    }
     bool sync=!std::strncmp(argv[1],"sync-",5);
     if (sync) {
         fault=Fault::Short;

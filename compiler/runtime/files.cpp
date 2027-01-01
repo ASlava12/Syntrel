@@ -644,14 +644,15 @@ static Blocks single(const std::string_view& bytes) {
     return {&bytes,1,[](const void* src,std::size_t){return *static_cast<const std::string_view*>(src);}};
 }
 
-static std::optional<uint64_t> measure(Blocks blocks,uint64_t remaining) {
-    uint64_t size=0;
+static syntrel_file_status measure(Blocks blocks,uint64_t remaining,uint64_t& size) {
+    size=0;
     for (std::size_t i=0;i<blocks.count;++i) {
+        if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
         auto n=blocks.at(blocks.source,i).size();
-        if (n>remaining-size) return {};
+        if (n>remaining-size) return SYNTREL_FILE_BUDGET;
         size+=n;
     }
-    return size;
+    return tasks::cancelled()?SYNTREL_FILE_UNAVAILABLE:SYNTREL_FILE_OK;
 }
 
 syntrel_file_status append(std::string_view path,std::string_view bytes,uint64_t& remaining,uint64_t expected,
@@ -663,9 +664,9 @@ syntrel_file_status write_blocks(std::string_view path,Blocks blocks,uint64_t& r
     try {
         auto destination=win::local_path(path);
         if (destination.empty()) return SYNTREL_FILE_INVALID_PATH;
-        auto size=measure(blocks,remaining);
-        if (!size) return SYNTREL_FILE_BUDGET;
-        if (remaining!=UINT64_MAX) remaining-=*size;
+        uint64_t size;
+        if (auto status=measure(blocks,remaining,size);status!=SYNTREL_FILE_OK) return status;
+        if (remaining!=UINT64_MAX) remaining-=size;
         return win::publish(destination,blocks,sync_data);
     } catch (const std::bad_alloc&) {return SYNTREL_FILE_MEMORY;}
       catch (const std::length_error&) {return SYNTREL_FILE_MEMORY;}
@@ -678,14 +679,18 @@ syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& 
     try {
         auto name=win::local_path(path);
         if (name.empty()) return SYNTREL_FILE_INVALID_PATH;
-        auto size=measure(blocks,remaining);
-        if (!size) return SYNTREL_FILE_BUDGET;
-        return win::commit(name,blocks,*size,remaining,expected,prefix,replace);
+        uint64_t size;
+        if (auto status=measure(blocks,remaining,size);status!=SYNTREL_FILE_OK) return status;
+        return win::commit(name,blocks,size,remaining,expected,prefix,replace);
     } catch (const std::bad_alloc&) {return SYNTREL_FILE_MEMORY;}
       catch (const std::length_error&) {return SYNTREL_FILE_MEMORY;}
 }
 #else
-static syntrel_file_status send_all(int fd,Blocks blocks,detail::WriteCall send_bytes) {
+static syntrel_file_status send_all(int fd,Blocks blocks,detail::WriteCall send_bytes,bool staged) {
+    // A private temporary can be discarded. Once the first byte reaches
+    // an append-only log, finish the record and sync even after cancellation.
+    bool started=false;
+    const std::size_t limit=staged && tasks::cancellation?65536:INT_MAX;
     // POSIX guarantees at least 16 slots. A partial write may stop inside any slot.
     std::size_t next=0;
     std::string_view pending;
@@ -693,23 +698,25 @@ static syntrel_file_status send_all(int fd,Blocks blocks,detail::WriteCall send_
         struct iovec vec[16];
         int count=0;
         std::size_t total=0;
-        while (count<16 && total<INT_MAX && (next<blocks.count || !pending.empty())) {
+        while (count<16 && total<limit && (next<blocks.count || !pending.empty())) {
+            if ((staged || !started) && tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
             if (pending.empty()) pending=blocks.at(blocks.source,next++);
             if (pending.empty()) continue;
-            auto n=std::min<std::size_t>(pending.size(),INT_MAX-total);
+            auto n=std::min<std::size_t>(pending.size(),limit-total);
             vec[count++]={const_cast<char*>(pending.data()),n};
             total+=n;
             pending.remove_prefix(n);
         }
         int first=0;
         while (first<count) {
-            auto n=retry([&]{
-                if (first+1==count || send_bytes!=::write)
-                    return send_bytes(fd,vec[first].iov_base,vec[first].iov_len);
-                return ::writev(fd,vec+first,count-first);
-            });
+            if ((staged || !started) && tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
+            auto n=first+1==count || send_bytes!=::write
+                ?send_bytes(fd,vec[first].iov_base,vec[first].iov_len)
+                : ::writev(fd,vec+first,count-first);
+            if (n<0 && errno==EINTR) continue;
             if (n<0) return write_error(errno);
             if (!n) return SYNTREL_FILE_IO_FAILURE;
+            started=true;
             auto done=static_cast<std::size_t>(n);
             while (first<count && done>=vec[first].iov_len) done-=vec[first++].iov_len;
             if (done) {
@@ -727,8 +734,8 @@ static syntrel_file_status publish(std::string_view,Blocks,uint64_t&,detail::Wri
 syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& remaining,uint64_t expected,
                                   std::string_view prefix,bool replace) {
     if (!valid_path(path)) return SYNTREL_FILE_INVALID_PATH;
-    auto size=measure(blocks,remaining);
-    if (!size) return SYNTREL_FILE_BUDGET;
+    uint64_t size;
+    if (auto status=measure(blocks,remaining,size);status!=SYNTREL_FILE_OK) return status;
     try {
         std::string name(path);
         const int flags=(prefix.empty()?O_WRONLY:O_RDWR)|O_APPEND|O_CLOEXEC|O_NOFOLLOW|O_NONBLOCK|
@@ -756,8 +763,9 @@ syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& 
         locked.remember(info);
         if (!locked.at(AT_FDCWD,name.c_str()) || static_cast<uint64_t>(info.st_size)!=expected ||
             prefix.size()>expected) return SYNTREL_FILE_SIZE_CHANGED;
-        if (prefix.size()>remaining-*size) return SYNTREL_FILE_BUDGET;
+        if (prefix.size()>remaining-size) return SYNTREL_FILE_BUDGET;
         for (off_t pos=0;!prefix.empty();) {
+            if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
             char buffer[4096];
             auto n=retry([&]{return ::pread(fd.value,buffer,std::min(sizeof(buffer),prefix.size()),pos);});
             if (n<0) return write_error(errno);
@@ -766,6 +774,7 @@ syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& 
             prefix.remove_prefix(n);
             pos+=n;
         }
+        if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
         if (replace) {
             if (info.st_nlink!=1 || info.st_uid!=::geteuid()) return SYNTREL_FILE_PERMISSION_DENIED;
             return publish(path,blocks,remaining,::write,::fsync,fd.value);
@@ -773,9 +782,9 @@ syntrel_file_status commit_blocks(std::string_view path,Blocks blocks,uint64_t& 
         struct rlimit limit{};
         if (::getrlimit(RLIMIT_FSIZE,&limit)<0) return write_error(errno);
         if (limit.rlim_cur!=RLIM_INFINITY &&
-            (expected>limit.rlim_cur || *size>limit.rlim_cur-expected)) return SYNTREL_FILE_TOO_LARGE;
-        if (remaining!=UINT64_MAX) remaining-=*size;
-        auto sent=send_all(fd.value,blocks,::write);
+            (expected>limit.rlim_cur || size>limit.rlim_cur-expected)) return SYNTREL_FILE_TOO_LARGE;
+        if (remaining!=UINT64_MAX) remaining-=size;
+        auto sent=send_all(fd.value,blocks,::write,false);
         if (sent!=SYNTREL_FILE_OK) return sent;
         if (retry([&]{return ::fsync(fd.value);})<0) return write_error(errno);
         auto closed=::close(fd.value);
@@ -856,6 +865,7 @@ static syntrel_file_status patch_clone(int dest,Blocks blocks,uint64_t size) {
     std::size_t index=0;
     std::string_view pending;
     for (uint64_t offset=0;offset<size;) {
+        if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
         // Keep comparison boundaries aligned even with many tiny input spans.
         auto n=static_cast<std::size_t>(std::min<uint64_t>(window,size-offset));
         for (std::size_t filled=0;filled<n;) {
@@ -880,6 +890,7 @@ static syntrel_file_status patch_clone(int dest,Blocks blocks,uint64_t size) {
             }
             while (end<n && !equal(end)) end=std::min(n,end+unit);
             while (pos<end) {
+                if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
                 auto wrote=retry([&]{return ::pwrite(dest,desired+pos,end-pos,static_cast<off_t>(offset+pos));});
                 if (wrote<0) return write_error(errno);
                 if (!wrote) return SYNTREL_FILE_IO_FAILURE;
@@ -898,12 +909,12 @@ static syntrel_file_status publish(std::string_view path,Blocks blocks,uint64_t&
     auto slash=path.rfind('/');
     auto leaf=slash==path.npos?path:path.substr(slash+1);
     if (leaf.empty() || leaf=="." || leaf=="..") return SYNTREL_FILE_INVALID_PATH;
-    auto size=measure(blocks,remaining);
-    if (!size) return SYNTREL_FILE_BUDGET;
-    if (remaining!=UINT64_MAX) remaining-=*size;
+    uint64_t size;
+    if (auto status=measure(blocks,remaining,size);status!=SYNTREL_FILE_OK) return status;
+    if (remaining!=UINT64_MAX) remaining-=size;
     struct rlimit size_limit{};
     if (::getrlimit(RLIMIT_FSIZE,&size_limit)<0) return write_error(errno);
-    if (size_limit.rlim_cur!=RLIM_INFINITY && *size>size_limit.rlim_cur)
+    if (size_limit.rlim_cur!=RLIM_INFINITY && size>size_limit.rlim_cur)
         return SYNTREL_FILE_TOO_LARGE;
     try {
         std::string directory(slash==path.npos?std::string_view("."):path.substr(0,slash+1));
@@ -951,7 +962,7 @@ static syntrel_file_status publish(std::string_view path,Blocks blocks,uint64_t&
             // Keep the staging entry private, even if other users can rename
             // entries in the destination directory.
             Descriptor file(-1);
-            const bool candidate=locked>=0 && remaining==UINT64_MAX && *size>=65536 && *size<=INT64_MAX &&
+            const bool candidate=locked>=0 && remaining==UINT64_MAX && size>=65536 && size<=INT64_MAX &&
                 (::fcntl(locked,F_GETFL)&O_ACCMODE)==O_RDWR;
             bool cloned=false;
             {
@@ -971,12 +982,18 @@ static syntrel_file_status publish(std::string_view path,Blocks blocks,uint64_t&
             if (candidate && !cloned && retry([&]{return ::ftruncate(file.value,0);})<0)
                 return write_error(errno);
 #endif
-            auto sent=cloned?patch_clone(file.value,blocks,*size):send_all(file.value,blocks,send_bytes);
+            auto sent=cloned?patch_clone(file.value,blocks,size):send_all(file.value,blocks,send_bytes,true);
             if (sent!=SYNTREL_FILE_OK) return sent;
             // Surface delayed write errors while the original destination is
             // still intact. Keep this potentially blocking call outside the
             // deadline guard. This does not sync the later directory rename.
-            if (sync_data && retry([&]{return sync_data(file.value);})<0) return write_error(errno);
+            if (sync_data) {
+                for (;;) {
+                    if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
+                    if (sync_data(file.value)==0) break;
+                    if (errno!=EINTR) return write_error(errno);
+                }
+            }
             const auto closed=::close(file.value);
             file.value=-1;
             if (closed<0) return write_error(errno);
@@ -990,6 +1007,9 @@ static syntrel_file_status publish(std::string_view path,Blocks blocks,uint64_t&
                 target.remember(current);
                 if (!target.at(parent.value,destination.c_str())) return SYNTREL_FILE_SIZE_CHANGED;
             }
+            // The final checkpoint precedes the atomic commit. Once renamed,
+            // report publication and complete cleanup regardless of cancellation.
+            if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
             if (::renameat(stage.value,"data",parent.value,destination.c_str())<0)
                 return write_error(errno);
             staging.data=false;

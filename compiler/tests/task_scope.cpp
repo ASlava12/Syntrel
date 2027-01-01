@@ -1,3 +1,6 @@
+#include "../runtime/task_cancellation.hpp"
+#include <thread>
+#include <sys/stat.h>
 #include "../runtime/task_scope.hpp"
 #include "../runtime/task_start.hpp"
 #include <poll.h>
@@ -241,7 +244,59 @@ static bool cancel_notification() {
     return fcntl(fd,F_GETFD)==-1 && errno==EBADF;
 }
 
+static bool cancelled_file_writes() {
+    char path[]="commit-XXXXXX";
+    int fd=mkstemp(path);
+    if (fd<0) return false;
+    struct Cleanup {
+        int fd;
+        const char* path;
+        ~Cleanup() { close(fd); unlink(path); }
+    } cleanup{fd,path};
+    if (write(fd,"old",3)!=3) return false;
+    struct Worker {
+        lang::tasks::Cancellation stop;
+        lang::tasks::Cancellation* previous=lang::tasks::cancellation;
+        Worker() { lang::tasks::cancellation=&stop; }
+        ~Worker() { lang::tasks::cancellation=previous; }
+    };
+    for (bool replace : {true,false}) {
+        Worker worker;
+        struct Supply {
+            lang::tasks::Cancellation& stop;
+            int send_pass;
+            mutable int pass=0;
+        } supply{worker.stop,replace?3:2};
+        // One measurement per commit and an extra one for staged publication.
+        // The seventeenth block follows a full writev batch.
+        lang::files::Blocks blocks{&supply,17,[](const void* source,std::size_t i)->std::string_view {
+            auto& data=*static_cast<const Supply*>(source);
+            if (!i) ++data.pass;
+            if (i==16 && data.pass==data.send_pass)
+                std::thread([&]{data.stop.request();}).join();
+            return "x";
+        }};
+        uint64_t remaining=20;
+        auto status=lang::files::commit_blocks(path,blocks,remaining,3,"old",replace);
+        if (!worker.stop.requested() || remaining ||
+            status!=(replace?SYNTREL_FILE_UNAVAILABLE:SYNTREL_FILE_OK)) return false;
+        struct stat original{},current{};
+        if (fstat(fd,&original) || stat(path,&current) || current.st_ino!=original.st_ino) return false;
+        char buf[21];
+        auto expected=std::string("old")+std::string(replace?0:17,'x');
+        if (pread(fd,buf,sizeof buf,0)!=static_cast<ssize_t>(expected.size()) ||
+            std::string_view(buf,expected.size())!=expected) return false;
+    }
+    if (unlink(path)) return false;
+    Worker worker;
+    worker.stop.request();
+    uint64_t remaining=3;
+    return lang::files::append(path,"abc",remaining,0)==SYNTREL_FILE_UNAVAILABLE &&
+           remaining==3 && access(path,F_OK)==-1 && errno==ENOENT;
+}
+
 int main() {
+    if (!cancelled_file_writes()) return 12;
     if (!cancel_notification()) return 6;
     if (!text_streams()) return 10;
     if (!standard_input()) return 11;

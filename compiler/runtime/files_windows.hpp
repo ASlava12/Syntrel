@@ -166,17 +166,21 @@ struct Staging {
 };
 
 inline syntrel_file_status send_blocks(HANDLE file,Blocks blocks,bool sync_data,bool cancellable) {
+    bool started=false;
     for (size_t i=0;i<blocks.count;++i) {
+        if ((cancellable || !started) && tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
         auto bytes=blocks.at(blocks.source,i);
         while (!bytes.empty()) {
-            if (cancellable && tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
+            if ((cancellable || !started) && tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
             DWORD written=0;
             if (!WriteFile(file,bytes.data(),static_cast<DWORD>(std::min<size_t>(bytes.size(),65536)),
                            &written,nullptr)) return error();
             if (!written) return SYNTREL_FILE_IO_FAILURE;
+            started=true;
             bytes.remove_prefix(written);
         }
     }
+    if (cancellable && tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
     if (sync_data && !FlushFileBuffers(file)) return error();
     return SYNTREL_FILE_OK;
 }
@@ -251,6 +255,7 @@ inline syntrel_file_status publish(const std::wstring& name,Blocks blocks,bool s
         // Never unlink the original or truncate it to work around that denial.
         std::memset(rename,0,sizeof(DWORD));
         rename->ReplaceIfExists=TRUE;
+        if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
         if (!SetFileInformationByHandle(stage.file.value,FileRenameInfo,rename,bytes)) return error();
     }
     stage.pending=false;
@@ -323,6 +328,7 @@ inline syntrel_file_status commit(const std::wstring& name,Blocks blocks,uint64_
         prefix.size()>expected) return SYNTREL_FILE_SIZE_CHANGED;
     if (prefix.size()>remaining-size) return SYNTREL_FILE_BUDGET;
     while (!prefix.empty()) {
+        if (tasks::cancelled()) return SYNTREL_FILE_UNAVAILABLE;
         char buffer[4096];
         DWORD got=0;
         auto status=receive(file,buffer,std::min(sizeof buffer,prefix.size()),got);
