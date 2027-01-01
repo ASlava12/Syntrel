@@ -2390,6 +2390,39 @@ std::vector<std::string> test_sources(std::span<char*> inputs,const PackageGraph
     return paths;
 }
 
+int run_proof(SourceProject&,hir::Program,const char*,ProofRequest&);
+
+// A target owns its last successful proof only. Always reload the graph
+// and rebuild verified MIR before comparing proof dependencies.
+struct ProofTarget {
+    const char* path;
+    const char* name;
+    ProofSnapshot snapshot{};
+    std::string_view initial="first request";
+
+    void reset(std::string_view reason="cache reset") {
+        snapshot={};
+        initial=reason;
+    }
+
+    bool run(const PackageGraph* packages,std::size_t budget,ProofChanges* changes) {
+        SourceProject project;
+        try {
+            ProofRequest request(snapshot,budget,changes,initial);
+            run_proof(project,project.load(path,frontend::local_input,packages),name,request);
+            snapshot=request.next.results.empty()?ProofSnapshot{}:std::move(request.next);
+            initial={};
+            if (changes)
+                std::cout<<request.reused<<" reused, "<<request.checked<<" checked, "<<snapshot.bytes<<" cache bytes\n";
+            return true;
+        } catch (const Diagnostic& error) {
+            show_project_diagnostic(error,project,false);
+            reset("previous request failed");
+            return false;
+        }
+    }
+};
+
 struct TestChanges {
     std::string lines;
     std::size_t omitted{};
@@ -2499,7 +2532,7 @@ struct TestRoot {
     }
 };
 
-int test_session(std::span<char*> files,std::optional<std::size_t> budget,const std::string& manifest,
+int test_session(std::span<char*> files,std::span<ProofTarget> proofs,std::optional<std::size_t> budget,const std::string& manifest,
                  PackageGraph::Lock lock_mode,ExecutionLimits limits,TestMode mode) {
     std::map<std::string,TestRoot> roots;
     std::size_t requests=0;
@@ -2508,16 +2541,35 @@ int test_session(std::span<char*> files,std::optional<std::size_t> budget,const 
     for (;;) {
         ++requests;
         TestChanges changes;
-        bool ok=false;
+        bool tests_ok=false,ok=false;
         try {
             std::optional<PackageGraph> packages;
             if (!manifest.empty()) packages.emplace(manifest,lock_mode);
             const auto* graph=packages?&*packages:nullptr;
             const auto paths=test_sources(files,graph);
-            // Discovery rejects empty sets. Shrink every resident before allocating
-            // new caches so a growing suite cannot transiently exceed the budget.
+            // Cap every proof independently. Only its retained snapshot counts
+            // against the available test cache for this round.
             const auto count=paths.size();
-            const auto share=budget.value_or(SessionLimits{}.cache_bytes*std::min<std::size_t>(count,8))/count;
+            const auto slots=count+proofs.size();
+            auto available=budget.value_or(SessionLimits{}.cache_bytes*std::min<std::size_t>(slots,8));
+            const auto proof_limit=available/slots;
+            bool proofs_ok=true;
+            for (auto& proof:proofs) {
+                if (proof.snapshot.bytes>proof_limit) proof.reset("cache budget reduced");
+                ProofChanges detail;
+                std::cout<<"PROOF "<<proof.path<<" "<<proof.name<<'\n';
+                if (!proof.run(graph,proof_limit,&detail)) {
+                    changes.add(proof.path,"proof failed",proof.name);
+                    proofs_ok=false;
+                } else if (!detail.lines.empty() || detail.omitted) {
+                    changes.add(proof.path,"proof rechecked",proof.name);
+                    if (changes.lines.size()+detail.lines.size()<=64*1024) changes.lines+=detail.lines;
+                    else ++changes.omitted;
+                    changes.omitted+=detail.omitted;
+                }
+                available-=proof.snapshot.bytes;
+            }
+            const auto share=available/count;
             std::set<std::string> active(paths.begin(),paths.end());
             std::erase_if(roots,[&](const auto& item){return !active.contains(item.first);});
             for (auto& [_,root]:roots) root.compiler.set_cache_budget(share);
@@ -2526,18 +2578,20 @@ int test_session(std::span<char*> files,std::optional<std::size_t> budget,const 
                 auto& root=roots.try_emplace(path,share).first->second;
                 if (!root.run(path,graph,limits,mode,totals,changes)) roots.erase(path);
             }
-            ok=!totals.failed && !totals.invalid;
+            tests_ok=!totals.failed && !totals.invalid;
             if (count>1 || !totals.invalid) {
                 std::cout<<totals.passed<<" passed, "<<totals.failed<<" failed, ";
                 if (count>1) std::cout<<totals.invalid<<" invalid files, ";
                 std::cout<<totals.reused<<" reused\n";
             }
+            ok=tests_ok && proofs_ok;
         } catch (const Diagnostic& d) {
             roots.clear();
+            for (auto& proof:proofs) proof.reset("test discovery failed");
             show_error_heading(d);
         }
-        if (!ok) {
-            failed=true;
+        if (!ok) failed=true;
+        if (!tests_ok) {
             std::cout<<(roots.empty()?"Test baseline cleared.\n":"Failed test files cleared from cache.\n");
         }
         std::cout.flush();
@@ -2545,10 +2599,15 @@ int test_session(std::span<char*> files,std::optional<std::size_t> budget,const 
             auto line=read_line(64);
             if (line.eof || (!line.overflow && line.command()==":quit")) return failed?1:0;
             if (!line.overflow && line.command().empty()) break;
-            if (!line.overflow && line.command()==":reset") {roots.clear();break;}
+            if (!line.overflow && line.command()==":reset") {
+                roots.clear();
+                for (auto& proof:proofs) proof.reset();
+                break;
+            }
             if (!line.overflow && line.command()==":changes") {
                 if (changes.lines.empty() && !changes.omitted)
-                    std::cout<<(ok?"All test results reused.\n":"Test discovery failed.\n");
+                    std::cout<<(!ok?"Test discovery failed.\n":proofs.empty()?"All test results reused.\n":
+                                "All test results reused. No proofs rechecked.\n");
                 else {
                     std::cout<<changes.lines;
                     if (changes.omitted) std::cout<<changes.omitted<<" reasons omitted.\n";
@@ -2559,6 +2618,7 @@ int test_session(std::span<char*> files,std::optional<std::size_t> budget,const 
             if (!line.overflow && line.command()==":resources") {
                 std::size_t bytes=0;
                 for (const auto& [_,root]:roots) bytes+=root.compiler.cache_bytes();
+                for (const auto& proof:proofs) bytes+=proof.snapshot.bytes;
                 print_session_resources(requests,ok,bytes,0,{});
                 continue;
             }
@@ -2838,38 +2898,28 @@ int run_proof(SourceProject& project,hir::Program functions,const char* name,Pro
 
 int proof_session(const char* path,const char* name,std::size_t budget,const std::string& manifest,
                   PackageGraph::Lock lock_mode) {
-    ProofSnapshot snapshot;
-    std::string_view initial="first request";
+    ProofTarget target{path,name};
     bool failed=false;
     std::size_t requests=0;
     for (;;) {
         bool ok=false;
         ++requests;
         ProofChanges changes;
-        {
-            SourceProject project;
-            try {
-                std::optional<PackageGraph> packages;
-                if (!manifest.empty()) packages.emplace(manifest,lock_mode);
-                ProofRequest request(snapshot,budget,&changes,initial);
-                initial={};
-                run_proof(project,project.load(path,frontend::local_input,packages?&*packages:nullptr),name,request);
-                snapshot=request.next.results.empty()?ProofSnapshot{}:std::move(request.next);
-                std::cout<<request.reused<<" reused, "<<request.checked<<" checked, "<<snapshot.bytes<<" cache bytes\n";
-                ok=true;
-            } catch (const Diagnostic& error) {
-                show_project_diagnostic(error,project,false);
-                failed=true;
-                snapshot={};
-                initial="previous request failed";
-            }
+        try {
+            std::optional<PackageGraph> packages;
+            if (!manifest.empty()) packages.emplace(manifest,lock_mode);
+            ok=target.run(packages?&*packages:nullptr,budget,&changes);
+        } catch (const Diagnostic& error) {
+            show_project_diagnostic(error,SourceProject{},false);
+            target.reset("previous request failed");
         }
+        if (!ok) failed=true;
         std::cout.flush();
         for (;;) {
             auto line=read_line(64);
             if (line.eof || (!line.overflow && line.command()==":quit")) return failed?1:0;
             if (!line.overflow && line.command().empty()) break;
-            if (!line.overflow && line.command()==":reset") {snapshot={};initial="cache reset";break;}
+            if (!line.overflow && line.command()==":reset") {target.reset();break;}
             if (!line.overflow && line.command()==":changes") {
                 if (!ok) std::cout<<"Last request failed. Cache cleared.\n";
                 else if (changes.lines.empty() && !changes.omitted) std::cout<<"No proofs rechecked.\n";
@@ -2882,7 +2932,7 @@ int proof_session(const char* path,const char* name,std::size_t budget,const std
                 continue;
             }
             if (!line.overflow && line.command()==":resources") {
-                print_session_resources(requests,ok,snapshot.bytes,0,{});
+                print_session_resources(requests,ok,target.snapshot.bytes,0,{});
                 continue;
             }
             std::cerr<<"Use Enter to prove again, :changes, :resources, :reset or :quit.\n";
@@ -3095,8 +3145,8 @@ void help(std::ostream& out,bool full=false) {
              <<"  Source commands accept --package <manifest> [--locked] immediately after the command (except check-api)\n"
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
-             <<"  syntrel test --session [--jit | --both] [--cache-bytes N] [--steps N] [--trace] [file|directory]...\n"
-             <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
+             <<"  syntrel test --session [--jit | --both] [--cache-bytes N] [--steps N] [--trace] [--prove <file> <function|type>]... [file|directory]...\n"
+             <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [--prove <file> <function|type>]... [file|directory]...\n"
              <<"  syntrel check --no-list-copy <function> [file|directory]  Check copying or shifting old list slots\n"
              <<"  syntrel check --no-list-buffer <function> [file|directory]  Check list slot allocation\n"
              <<"  syntrel check --no-blob-copy <function> [file|directory]  Check native Text/Bytes payload copies\n"
@@ -3411,12 +3461,22 @@ int main(int argc,char** argv) {
         std::optional<std::uint64_t> shrink_attempts;
         std::optional<std::string_view> sample_type;
         std::optional<std::size_t> cache_budget;
+        std::vector<ProofTarget> proofs;
         if (emit_process || command=="shrink" || command=="prove" || command=="test" || command=="check" || command=="start" || command=="start-jit" || command=="run" || command=="jit" || command=="build") {
             // Consume only driver options before the source. Everything
             // after the path belongs to the invoked program or function.
             int first=2;
             for (;first<argc;++first) {
                 std::string_view option=argv[first];
+                if (command=="test" && option=="--prove") {
+                    if (first+2>=argc || !*argv[first+1] || !*argv[first+2] ||
+                        std::string_view(argv[first+1]).starts_with("--") ||
+                        std::string_view(argv[first+2]).starts_with("--"))
+                        throw Diagnostic("E_ARGUMENT","expected --prove <file> <function|type>");
+                    proofs.push_back({argv[first+1],argv[first+2]});
+                    first+=2;
+                    continue;
+                }
                 if (command=="prove" && option=="--checks") {
                     if (explain_checks) throw Diagnostic("E_ARGUMENT","duplicate --checks");
                     explain_checks=true;
@@ -3548,7 +3608,7 @@ int main(int argc,char** argv) {
             if (command=="test") {
                 if (test_mode==TestMode::Aot || execution.wall_ms)
                     throw Diagnostic("E_ARGUMENT","use test --session without --aot or --wall-ms");
-                return test_session({argv+2,static_cast<std::size_t>(argc-2)},cache_budget,manifest,lock_mode,execution,test_mode);
+                return test_session({argv+2,static_cast<std::size_t>(argc-2)},proofs,cache_budget,manifest,lock_mode,execution,test_mode);
             }
             if (command=="prove" && argc==4) return proof_session(argv[2],argv[3],budget,manifest,lock_mode);
             if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options,false,false,optimize_lengths);
@@ -3560,8 +3620,15 @@ int main(int argc,char** argv) {
         if (!manifest.empty()) packages.emplace(manifest,lock_mode);
         if (command=="test" && execution.wall_ms && test_mode!=TestMode::Aot)
             throw Diagnostic("E_ARGUMENT","test --wall-ms requires --aot");
-        if (command=="test")
-            return run_tests({argv+2,static_cast<std::size_t>(argc-2)},packages?&*packages:nullptr,execution,test_mode);
+        if (command=="test") {
+            const auto* graph=packages?&*packages:nullptr;
+            int status=run_tests({argv+2,static_cast<std::size_t>(argc-2)},graph,execution,test_mode);
+            for (auto& proof:proofs) {
+                std::cout<<"PROOF "<<proof.path<<" "<<proof.name<<'\n';
+                if (!proof.run(graph,0,nullptr)) status=1;
+            }
+            return status;
+        }
         bool specialize=false;
         if (command=="build-bundle" || command=="build-component") {
             int first=2;
