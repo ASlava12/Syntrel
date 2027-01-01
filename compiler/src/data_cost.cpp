@@ -2992,6 +2992,7 @@ namespace {
 using LiveBytes=std::array<std::size_t,3>; // Same priority as Budget::ensure.
 struct LiveFact {
     LiveBytes bytes{};
+    std::optional<std::uint64_t> scalar{}; // UInt[64] and Bool only
     std::optional<LiveBytes> uniform{};
     std::optional<std::size_t> count{},length{}; // List elements or raw blob bytes.
 };
@@ -3011,6 +3012,7 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
     if (inst.op==Op::Constant) {
         auto r=inst.literal->resources();
         value.bytes={r.bigint,r.blob,r.list};
+        if (type==Type::natural(64) || type==Type::boolean()) value.scalar=inst.literal->bits.getZExtValue();
         if (type.is_blob()) value.length=inst.literal->data.size();
         if (type.is_list()) value.count=inst.literal->items().size();
         return value;
@@ -3067,6 +3069,15 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
         value.bytes[1]=std::max<std::size_t>(1,size);
         return value;
     }
+    if (inst.op==Op::ByteLength) value.scalar=input(0).length;
+    if (inst.op==Op::ListLength || inst.op==Op::ArrayLength) value.scalar=input(0).count;
+    if (inst.op==Op::Not && input(0).scalar) value.scalar=!*input(0).scalar;
+    if ((inst.op==Op::Equal || inst.op==Op::NotEqual || is_ordering(inst.op)) &&
+        input(0).scalar && input(1).scalar) {
+        auto x=*input(0).scalar,y=*input(1).scalar;
+        value.scalar=inst.op==Op::Equal?x==y:inst.op==Op::NotEqual?x!=y:inst.op==Op::Less?x<y:
+                     inst.op==Op::LessEqual?x<=y:inst.op==Op::Greater?x>y:x>=y;
+    }
     switch (inst.op) {
     case Op::Assert:case Op::Require:case Op::Ensure:case Op::Not:
     case Op::Equal:case Op::NotEqual:case Op::Less:case Op::LessEqual:
@@ -3077,90 +3088,175 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
     }
 }
 
-EntryEstimate live_block(const Function& fn,const ExecutionLimits& limits) {
-    const auto& block=fn.blocks.front();
+// Only count the first later read within this block. Do not attribute
+// retention to the operation's own inputs or to newly defined values.
+void live_retained(std::vector<RelatedSpan>& notes,const Block& block,const LiveFacts& facts,
+                   std::size_t pc,unsigned domain,const char* name) {
     const auto& code=block.instructions;
+    std::unordered_set<Reg> skip(code[pc].operands.begin(),code[pc].operands.end());
+    for (auto j=pc;j<code.size();++j) skip.insert(code[j].result.id);
+    const Span* next=nullptr;
+    std::size_t largest=0;
+    for (auto j=pc+1;j<code.size();++j) {
+        for (auto r:code[j].operands) {
+            if (!skip.insert(r).second) continue;
+            auto it=facts.find(r);
+            if (it==facts.end() || it->second.bytes[domain]<=largest) continue;
+            const auto& at=code[j].span;
+            if (at.file.empty() || at.file.front()=='<' || at==code[pc].span) continue;
+            largest=it->second.bytes[domain];
+            next=&at;
+        }
+    }
+    if (next) notes.push_back({std::string(name)+" still live ("+
+        std::to_string(largest)+" logical bytes), next read",*next});
+}
+
+struct LivePath {
+    BlockId id{};
     LiveFacts facts;
+    LiveBytes incoming{};
+    std::vector<BlockId> ancestors;
+    std::vector<std::pair<BlockId,bool>> choices;
+};
+
+void live_choices(std::vector<RelatedSpan>& notes,const Function& fn,const LivePath& path) {
+    for (auto [id,taken]:path.choices)
+        notes.push_back({taken?"possible path through true branch":"possible path through false branch",
+                         fn.blocks[id].exit.span});
+}
+
+EntryEstimate live_paths(const Function& fn,const ExecutionLimits& limits) {
     const auto conversions=conversion_sizes(fn);
-    LiveBytes used{},peak{},caps{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes};
-    std::array<std::size_t,3> peaks{};
+    LiveBytes peak{},caps{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes};
+    std::array<std::vector<RelatedSpan>,3> witnesses;
     constexpr const char* names[]={"Int","Text/Bytes","List"};
     constexpr const char* options[]={"--bigint-live-bytes","--blob-live-bytes","--list-live-bytes"};
     EntryEstimate result;
-    // At most one scan per domain. Only local definitions with a direct
-    // later read count. Never attribute a peak to the operation's own inputs.
-    auto retained=[&](std::size_t pc,unsigned domain) {
-        std::unordered_set<Reg> skip(code[pc].operands.begin(),code[pc].operands.end());
-        for (auto j=pc;j<code.size();++j) skip.insert(code[j].result.id);
-        const Span* next=nullptr;
-        std::size_t largest=0;
-        for (auto j=pc+1;j<code.size();++j) {
-            for (auto r:code[j].operands) {
-                if (!skip.insert(r).second) continue;
-                auto it=facts.find(r);
-                if (it==facts.end() || it->second.bytes[domain]<=largest) continue;
-                const auto& at=code[j].span;
-                if (at.file.empty() || at.file.front()=='<' || at==code[pc].span) continue;
-                largest=it->second.bytes[domain];
-                next=&at;
+    std::vector<LivePath> pending(1);
+    // Keep distinct payloads through joins. Bound additional work even for
+    // chains of diamonds, and never extrapolate from a single loop iteration.
+    std::size_t visits=512,work=65536;
+    bool split=false;
+    const Span* stop=nullptr;
+    auto incomplete=[&](const Span& site){if (!stop) stop=&site;};
+    while (!pending.empty()) {
+        auto path=std::move(pending.back());
+        pending.pop_back();
+        const auto& block=fn.blocks[path.id];
+        const auto& code=block.instructions;
+        auto& facts=path.facts;
+        LiveBytes used{};
+        std::array<std::optional<std::size_t>,3> peaks{};
+        auto charge=[&](const LiveBytes& request,const Span& at,std::size_t pc) {
+            auto post=used;
+            if (!add_live(post,request)) {incomplete(at);return false;}
+            for (unsigned k=0;k<3;++k) {
+                if (post[k]>caps[k]) {
+                    result.notes.push_back({std::string("exceeds ")+options[k]+" if reached: needs "+
+                        std::to_string(request[k])+" logical bytes, "+std::to_string(used[k])+
+                        " charged, "+std::to_string(caps[k]-used[k])+" remaining, limit "+
+                        std::to_string(caps[k])+(pc==code.size()?" (interpreter block transfer)":""),at});
+                    live_choices(result.notes,fn,path);
+                    if (pc<code.size()) live_retained(result.notes,block,facts,pc,k,names[k]);
+                    return false;
+                }
+                if (post[k]>peak[k]) {peak[k]=post[k];peaks[k]=pc;}
+            }
+            used=post;
+            return true;
+        };
+        // At entry into a successor, all predecessor locals have departed.
+        // Acquire every argument at once, counting duplicates separately.
+        if (!path.ancestors.empty()) {
+            if (!charge(path.incoming,fn.blocks[path.ancestors.back()].exit.span,code.size())) {
+                if (!result.notes.empty()) return result;
+                continue;
             }
         }
-        if (next) result.notes.push_back({std::string(names[domain])+" still live ("+
-            std::to_string(largest)+" logical bytes), next read",*next});
-    };
-    std::size_t pc=0,release=0;
-    for (;pc<code.size();++pc) {
-        while (release<block.releases.size() && block.releases[release].first==pc) {
-            auto r=block.releases[release++].second;
-            auto& bytes=facts.at(r).bytes;
-            for (unsigned k=0;k<3;++k) used[k]-=bytes[k];
-        }
-        const auto& inst=code[pc];
-        auto out=live_result(inst,facts,conversions);
-        if (!out) break;
-        LiveBytes request=out->bytes;
-        if (!inst.transferred.empty()) {
-            const auto& moved=facts.at(inst.operands.front()).bytes;
-            for (unsigned k=0;k<3;++k) request[k]-=moved[k];
-        }
-        auto post=used;
-        if (!add_live(post,request)) break;
-        for (unsigned k=0;k<3;++k) {
-            if (post[k]>caps[k]) {
-                result.notes.push_back({std::string("exceeds ")+options[k]+" if reached: needs "+
-                    std::to_string(request[k])+" logical bytes, "+std::to_string(used[k])+
-                    " charged, "+std::to_string(caps[k]-used[k])+" remaining, limit "+
-                    std::to_string(caps[k]),inst.span});
-                retained(pc,k);
-                return result;
+        std::size_t pc=0,release=0;
+        for (;pc<code.size();++pc) {
+            while (release<block.releases.size() && block.releases[release].first==pc) {
+                auto r=block.releases[release++].second;
+                const auto& bytes=facts.at(r).bytes;
+                for (unsigned k=0;k<3;++k) used[k]-=bytes[k];
             }
-            if (post[k]>peak[k]) {peak[k]=post[k];peaks[k]=pc;}
+            const auto& inst=code[pc];
+            auto out=live_result(inst,facts,conversions);
+            if (!out) {incomplete(inst.span);break;}
+            LiveBytes request=out->bytes;
+            if (!inst.transferred.empty()) {
+                const auto& moved=facts.at(inst.operands.front()).bytes;
+                for (unsigned k=0;k<3;++k) request[k]-=moved[k];
+            }
+            if (!charge(request,inst.span,pc)) {
+                if (!result.notes.empty()) return result;
+                break;
+            }
+            facts.emplace(inst.result.id,std::move(*out));
         }
-        used=post;
-        facts.emplace(inst.result.id,std::move(*out));
+        for (unsigned k=0;k<3;++k) if (peaks[k]) {
+            auto pos=*peaks[k];
+            auto& notes=witnesses[k];
+            const auto& site=pos<code.size()?code[pos].span:fn.blocks[path.ancestors.back()].exit.span;
+            notes={{std::string(names[k])+" peak",site}};
+            live_choices(notes,fn,path);
+            if (pos<code.size()) live_retained(notes,block,facts,pos,k,names[k]);
+        }
+        const auto& exit=block.exit;
+        if (pc!=code.size() || exit.kind==ExitKind::Return) continue;
+        if (exit.edges.empty()) {incomplete(exit.span);continue;}
+        path.ancestors.push_back(path.id);
+        const bool branch=exit.kind==ExitKind::Branch;
+        auto condition=branch?facts.at(*exit.value).scalar:std::nullopt;
+        for (auto i=exit.edges.size();i--;) {
+            if (condition && (*condition!=0)!=(i==0)) continue;
+            const auto& edge=exit.edges[i];
+            const auto& target=fn.blocks[edge.target];
+            if (!visits || path.ancestors.size()>128 || std::ranges::find(path.ancestors,edge.target)!=path.ancestors.end()
+                || edge.arguments.size()>work || target.instructions.size()>work-edge.arguments.size()) {
+                incomplete(exit.span);
+                continue;
+            }
+            --visits;
+            work-=edge.arguments.size()+target.instructions.size();
+            LivePath next;
+            next.id=edge.target;
+            next.ancestors=path.ancestors;
+            next.choices=path.choices;
+            if (branch && !condition) {
+                split=true;
+                next.choices.emplace_back(path.id,i==0);
+            }
+            for (std::size_t j=0;j<edge.arguments.size();++j) {
+                auto value=facts.at(edge.arguments[j]);
+                if (!add_live(next.incoming,value.bytes)) {incomplete(exit.span);break;}
+                if (branch && edge.arguments[j]==*exit.value) value.scalar=i==0;
+                next.facts.emplace(target.parameters[j].id,std::move(value));
+            }
+            if (next.facts.size()==edge.arguments.size()) pending.push_back(std::move(next));
+        }
     }
-    const bool complete=pc==code.size() && block.exit.kind==ExitKind::Return;
-    if (!complete) {
+    if (stop) {
         if (caps==LiveBytes{SIZE_MAX,SIZE_MAX,SIZE_MAX}) return {};
-        result.notes.push_back({"live estimate stops here",pc<code.size()?code[pc].span:block.exit.span});
+        result.notes.push_back({"live estimate stops here",*stop});
     }
     if (peak==LiveBytes{}) return result;
-    result.text=complete?"  entry peak live if completed: ":"  entry prefix peak live if reached: ";
+    result.text=stop?"  entry prefix peak live if reached: ":split?"  entry peak live upper bounds if completed: ":
+                "  entry peak live if completed: ";
     result.text+="List "+std::to_string(peak[2])+", Text/Bytes "+std::to_string(peak[1])+
                  ", Int "+std::to_string(peak[0])+" logical bytes";
-    for (unsigned k=0;k<3;++k) if (peak[k]) {
-        result.notes.push_back({std::string(names[k])+" peak",code[peaks[k]].span});
-        retained(peaks[k],k);
-    }
+    for (const auto& notes:witnesses) result.notes.insert(result.notes.end(),notes.begin(),notes.end());
     return result;
 }
+
 }
 
 EntryEstimate entry_live(const VerifiedModule& module,const ExecutionLimits& limits) {
     for (const auto& fn:module.get().functions)
         if ((fn.entry_attribute || fn.implicit_script) && !fn.imported_entry &&
             fn.parameters.empty() && !fn.blocks.empty() && fn.blocks.front().parameters.empty())
-            return live_block(fn,limits);
+            return live_paths(fn,limits);
     return {};
 }
 

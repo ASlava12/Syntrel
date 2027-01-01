@@ -1,0 +1,9 @@
+val kept = "12345678"
+val flag = kept.byte_length() == 8
+val part = if flag:
+    "я"
+else:
+    "abcdef"
+val joined = part + part
+assert kept.byte_length() == 8
+assert joined.byte_length() > 0

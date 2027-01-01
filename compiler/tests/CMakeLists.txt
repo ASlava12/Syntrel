@@ -942,6 +942,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_no_blob_copy.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_cost_compare COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_cost_compare.py" "$<TARGET_FILE:syntrel>")
+    add_test(NAME cli_live_branches COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_live_branches.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_live_branches PROPERTIES TIMEOUT 60)
     add_test(NAME cli_data_cost COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_data_cost.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_application_limits COMMAND "${Python3_EXECUTABLE}"

@@ -861,6 +861,29 @@ syntrel start-jit --data-cost live_reads.lsyn
 `live estimate stops here` показывает границу прогноза. Успешный
 `check` не гарантирует, что вся программа уложится в бюджет.
 
+### Как оценить память после ветвления
+
+Откройте [live_branches.lsyn](examples/live_branches.lsyn) и выполните
+
+```sh
+syntrel check --data-cost live_branches.lsyn
+syntrel check --data-cost --blob-live-bytes 13 live_branches.lsyn
+syntrel start-jit --data-cost live_branches.lsyn
+```
+
+Длина `kept` равна 8 байтам. Условие истинно, поэтому `part` содержит
+двухбайтовую букву «я». В строке `part + part` одновременно нужны
+8 + 2 + 4 = 14 байт. При лимите 13 план укажет на сложение и на следующее
+чтение `kept`, которое мешает освободить строку раньше.
+
+Замените только первое `kept.byte_length()` на `kept.scalar_length()`.
+Для этого условия план рассматривает обе ветки. Строка `upper bounds`
+покажет 26 байт, а `possible path through false branch` укажет на условие.
+В ветке `else` потребовалось бы 8 + 6 + 12 байт. Фактический пик остался
+14 байт. Чтобы пройти ветку `else`, измените сравнение в строке `val flag`
+на `== 9` и повторите измерение.
+Подробнее о [расчёте пика на ветвлениях](../implementation.md#пик-живых-данных-на-ветвлениях-adr-1335).
+
 ### Как различить бюджеты списка и чисел
 
 Откройте [live_data.lsyn](examples/live_data.lsyn). Переменная
