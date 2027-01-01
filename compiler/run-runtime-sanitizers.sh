@@ -37,7 +37,7 @@ compile_runtime() {
     "$cxx" -std=c++20 -O1 -g -pthread "-fsanitize=$sanitizer" -fno-omit-frame-pointer \
         -I "$here/include" "$@"
 }
-for component in blob files; do
+for component in blob files tasks; do
     compile_runtime -c "$here/runtime/$component.cpp" -o "$temp/$component.o"
 done
 for test in tcp_runtime tcp_read; do
@@ -50,18 +50,18 @@ for backend in native poll; do
     else
         compile_runtime -c "$here/runtime/tcp.cpp" -o "$temp/tcp.o"
     fi
-    compile_runtime "$temp/tcp.o" "$temp/blob.o" "$temp/files.o" "$temp/tcp_runtime.o" -o "$temp/tcp"
+    compile_runtime "$temp/tcp.o" "$temp/blob.o" "$temp/files.o" "$temp/tasks.o" "$temp/tcp_runtime.o" -o "$temp/tcp"
     compile_runtime "$temp/tcp.o" "$temp/blob.o" "$temp/tcp_read.o" -o "$temp/tcp-read"
     python3 -c 'import subprocess, sys
 for test in sys.argv[1:]:
     subprocess.run([test], check=True, timeout=60)' "$temp/tcp" "$temp/tcp-read"
 done
 
-compile_runtime "$here/runtime/tasks.cpp" "$here/runtime/list.cpp" "$here/runtime/bigint.cpp" "$temp/blob.o" \
+compile_runtime "$temp/tasks.o" "$here/runtime/list.cpp" "$here/runtime/bigint.cpp" "$temp/blob.o" \
     "$here/tests/task_memory_tests.cpp" -o "$temp/task-memory"
 "$temp/task-memory"
 
-compile_runtime "$here/runtime/tasks.cpp" "$temp/files.o" "$here/runtime/file_tasks.cpp" \
+compile_runtime "$temp/tasks.o" "$temp/files.o" "$here/runtime/file_tasks.cpp" \
     "$temp/blob.o" "$here/tests/task_scope.cpp" -o "$temp/file-scope"
 (cd "$temp" && ./file-scope)
 
