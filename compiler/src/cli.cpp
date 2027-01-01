@@ -4,6 +4,7 @@
 #include "prove.hpp"
 #include "prove_session.hpp"
 #include "prove_header.hpp"
+#include "header_samples.hpp"
 #include "symbol_display.hpp"
 #include "spelling_hint.hpp"
 #include "method_hints.hpp"
@@ -2917,6 +2918,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
              <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
              <<"    In prove --session, :changes explains the last recheck.\n"
+             <<"  syntrel samples <file> <type> [test]   Emit BinaryHeader regression tests to stdout\n"
              <<"  syntrel prove <file> <function|type>    Check contracts, array bounds or a fixed BinaryHeader\n"
              <<"  syntrel effects <file> [function]\n"
              <<"  syntrel run [--steps N] <file> <function> [typed arguments...]\n"
@@ -3375,6 +3377,7 @@ int main(int argc,char** argv) {
             || (command=="run-component" && argc<5)
             || (command=="component-session" && argc<6)
             || (command=="check" && argc>3)
+            || (command=="samples" && argc!=4 && argc!=5)
             || (command=="prove" && argc!=4)
             || ((command=="effects" || command=="step-bound") && argc>4)
             || ((command=="run" || command=="jit") && argc<4)
@@ -3382,7 +3385,7 @@ int main(int argc,char** argv) {
             || (command=="emit-object" && (argc<5 || argc>6))
             || ((emit_process || command=="emit-entry") && (argc<4 || argc>5))
             || (command=="build" && argc!=4)
-            || (!emit_process && !component && command!="check" && command!="prove" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="step-graph" && command!="step-bound" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
+            || (!emit_process && !component && command!="samples" && command!="check" && command!="prove" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="step-graph" && command!="step-bound" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
             usage(); return 2;
         }
         path=optional_entry || command=="build"
@@ -3395,6 +3398,11 @@ int main(int argc,char** argv) {
             return run_proof(project,std::move(functions),argv[3],request);
         }
         auto module=hir::compile(functions,{limits.numeric,limits.nesting});
+        if (command=="samples") {
+            header_samples(std::cout,functions,project.root_module(),argv[3],
+                           argc==5?std::optional<std::string_view>{argv[4]}:std::nullopt);
+            return 0;
+        }
         if (optimize_lengths) detail::optimize_list_lengths(module);
         if (command=="check") {
             for (const auto& check:detail::data_checks) if (bounds.contains(check.bound)) {

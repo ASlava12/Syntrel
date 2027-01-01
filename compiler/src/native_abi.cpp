@@ -264,7 +264,8 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
                 related.insert(related.end(),site.list_notes.begin(),site.list_notes.end());
         }
     }
-    if (detail && detail->diagnostic.empty() && detail::ProcessFailure::live_denial()) {
+    if (detail && detail->diagnostic.empty() &&
+        (status==SYNTREL_LIST_ELEMENTS || detail::ProcessFailure::live_denial())) {
         auto notes=detail->list_hints(false);
         related.assign(notes.begin(),notes.end());
     }

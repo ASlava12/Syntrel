@@ -1012,6 +1012,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_packed_fields COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_packed_fields.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_packed_fields PROPERTIES TIMEOUT 240)
+    add_test(NAME cli_header_samples COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_header_samples.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_header_samples PROPERTIES TIMEOUT 90)
     add_test(NAME cli_header_input COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_header_input.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_header_input PROPERTIES TIMEOUT 90)

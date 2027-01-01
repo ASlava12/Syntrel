@@ -548,7 +548,8 @@ std::optional<Type> arithmetic_site(const Instruction& inst) {
 }
 
 bool needs_list_notes(const ExecutionLimits& limits) {
-    return limits.list_work_bytes!=SIZE_MAX || limits.list_live_bytes!=SIZE_MAX ||
+    return limits.list_elements<ExecutionLimits::application().list_elements ||
+           limits.list_work_bytes!=SIZE_MAX || limits.list_live_bytes!=SIZE_MAX ||
            limits.bigint_live_bytes!=SIZE_MAX || limits.blob_live_bytes!=SIZE_MAX;
 }
 
@@ -669,6 +670,7 @@ class Generator {
     unsigned integer_bits_;
     bool process_;
     bool profile_costs_{};
+    bool packed_jit_{};
     bool reserve_list_growth_{};
     bool reserve_blob_growth_{};
     detail::BlobReservations blob_reservations_;
@@ -3981,7 +3983,7 @@ class Generator {
             for (const auto& inst:block.instructions) types.emplace(inst.result.id,inst.result.type);
             for (std::size_t pos=0;pos<block.instructions.size();++pos) {
                 const auto& inst=block.instructions[pos];
-                auto info=instruction_site(code_,f,n,pos,profile_costs_,explain_work,owners,
+                auto info=instruction_site(code_,f,n,pos,profile_costs_,explain_work || packed_jit_,owners,
                                            [&](Reg r){return types.at(r).is_text();});
                 auto location=site(inst.span,f.name,std::move(info.arithmetic),std::move(info.diagnostic));
                 entry_.sites.back().list_notes=std::move(info.list_notes);
@@ -5655,6 +5657,8 @@ public:
     NativeEntry run(detail::ResultBuffer mode,std::span<const Function* const> tests={},
                     const compiler_stack::Guard* decode_stack=nullptr) {
         profile_costs_=mode==detail::ResultBuffer::ProfiledProcess;
+        // Packed JIT calls supply the element limit at invocation time.
+        packed_jit_=!process_ && mode==detail::ResultBuffer::Jit;
         decode_stack_=decode_stack;
         tests_=tests;
         bare_stack_=mode==detail::ResultBuffer::BareStack;

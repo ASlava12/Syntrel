@@ -193,6 +193,8 @@ function independent_list():
     limited = run("test", "--list-elements", "2", "cases.lsyn", status=1)
     assert "2 passed, 2 failed" in limited.stdout and "independent_list" in limited.stderr, limited
 
+    assert "previous value used here" in limited.stderr and "original.length()" in limited.stderr, limited
+
     for declaration in ["@test\n@test\nfunction duplicate():", "@entry\n@test\nfunction both():",
                         "@test\nfunction needs(n: Int):", "@test\nfunction generic[T]():",
                         "@test\nfunction returns() -> Bool:", "@test\nstruct Test:"]:
