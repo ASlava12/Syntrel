@@ -1,0 +1,60 @@
+{
+  "base_report": "adr-1367-results.json",
+  "compiler_revision": "18034164a4b8db2cb5e7d90ce007cc1ed7ae6ac2",
+  "runner_revision": "6451033103c17816e25ca641830edbf69a853590",
+  "cli_sha256": "a8d5067ed3c06e64a378b59df1586a344b9d614dbf62b43ab78fcdae72925d5f",
+  "probe": "task_borrow.lsyn:trial",
+  "wine": "Debian wine64 8.0",
+  "zig": "0.16.0",
+  "targets": {
+    "windows-arm64": {
+      "triple": "aarch64-pc-windows-msvc",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5326,
+      "object_sha256": "273873bd61bdd182aac6466236ccc9ff2595d85164644b7bd5a00816654975a7"
+    },
+    "windows-x64": {
+      "triple": "x86_64-pc-windows-msvc",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5295,
+      "object_sha256": "d21c7e4ac2e9acd244a8fac27fcf75aef3d5d6ffcf8791b351e60923a352aa8f"
+    },
+    "windows-386": {
+      "triple": "i686-w64-windows-gnu",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6286,
+      "object_sha256": "ece0ef1e12f2eaa8975fa6364b3799d2f1b7b28ecff26133e7f48a65c5e11dfc"
+    },
+    "windows-arm64-gnu": {
+      "triple": "aarch64-w64-windows-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 5326,
+      "object_sha256": "273873bd61bdd182aac6466236ccc9ff2595d85164644b7bd5a00816654975a7",
+      "runner": "container/wine64",
+      "sanitized": false
+    },
+    "windows-x64-gnu": {
+      "triple": "x86_64-w64-windows-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 5308,
+      "object_sha256": "25876c8da4f38048aebb7e602b37b6ee8732d31e315f21600a1271767e812867",
+      "runner": "container/wine64",
+      "sanitized": false
+    }
+  }
+}
