@@ -76,3 +76,36 @@ function mixed():
     assert before[2].a == 2 and before[1].b == 11 and before[1].c == 21 and before[2].d == 32
 
 mixed()
+
+struct Record:
+    var low: UInt[64]
+    var high: UInt[64]
+    var name: Text
+    var amount: Int
+    var tags: List[Text]
+    invariant low == high
+
+function advance(inout low: UInt[64], inout high: UInt[64], inout other: Int):
+    low += 1
+    high += 1
+    other += 1
+
+function edit(i: Int, j: Int):
+    val initial = Record(0, 0, "red", 18446744073709551617, ["old", "tag"])
+    var entries = [initial, initial]
+    val saved = entries
+    entries[j].name = "tan"
+    entries[j].tags = ["new", "tag"]
+    for step in range(3):
+        advance(inout entries[i].low, inout entries[i].high, inout entries[j].amount)
+    assert entries[i].low == 3 and entries[i].high == 3
+    assert entries[j].amount == 18446744073709551620
+    assert entries[j].name == "tan" and entries[j].tags[0] == "new"
+    assert saved[j].amount == 18446744073709551617 and saved[j].name == "red"
+    assert saved[i].low == 0 and saved[j].tags[0] == "old"
+    if i != j:
+        assert entries[i].tags[0] == "old" and entries[i].name == "red"
+        assert entries[i].amount == saved[i].amount and entries[j].high == 0
+
+edit(0, 1)
+edit(1, 1)

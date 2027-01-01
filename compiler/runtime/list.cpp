@@ -83,14 +83,14 @@ bool valid_descriptor(const syntrel_list_descriptor* d) {
     }
     return true;
 }
+Ref slot_ref(const uint8_t* slot,syntrel_list_leaf leaf) {
+    void* value=nullptr;
+    std::memcpy(&value,slot+leaf.offset,sizeof value);
+    return {value,leaf.kind};
+}
 template<class Visit>
 void each_leaf(const syntrel_list_descriptor* d,const uint8_t* slot,const Visit& visit) {
-    for (uint64_t i=0;i<d->leaf_count;++i) {
-        auto l=d->leaves[i];
-        void* value=nullptr;
-        std::memcpy(&value,slot+l.offset,sizeof value);
-        visit(Ref{value,l.kind});
-    }
+    for (uint64_t i=0;i<d->leaf_count;++i) visit(slot_ref(slot,d->leaves[i]));
 }
 const uint8_t* at(const syntrel_list* list,uint64_t index) {
     return list->slots.data()+index*list->descriptor->stride;
@@ -684,11 +684,23 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     auto* old=a->slots.data()+pos*d->stride;
     Charge before{},after{},post;
     uint64_t work=0;
-    // A reference-free slot cannot change any live payload charge. Its
-    // encoded size can still depend on the value (e.g. a variant tag).
-    if (d->leaf_count) {
-        if (!measure_slot(c,d,slot,after) || !measure_slot(c,d,old,before))
-            return fail(c,SYNTREL_INTERNAL);
+    // A unique slot already pins each occurrence, including duplicates.
+    // Compare handles at the same typed offset, never charges or slot bytes.
+    // Even unchanged references count towards the full replacement work.
+    bool changed=false;
+    for (uint64_t i=0;i<d->leaf_count;++i) {
+        const auto incoming=slot_ref(slot,d->leaves[i]);
+        const auto outgoing=slot_ref(old,d->leaves[i]);
+        if (!valid_ref(c,incoming) || !valid_ref(c,outgoing)) return fail(c,SYNTREL_INTERNAL);
+        const auto charge=measure(c,incoming);
+        add(after,charge);
+        if (incoming.value==outgoing.value) add(before,charge);
+        else {
+            changed=true;
+            add(before,measure(c,outgoing));
+        }
+    }
+    if (changed) {
         if (auto code=preflight(c,after,before,post);code!=SYNTREL_OK) return fail(c,code);
     }
     auto cost=after;
@@ -712,7 +724,7 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     } else {
         a->wire_bytes=sat_add(a->wire_bytes-d->encoded_size(old),d->encoded_size(slot));
     }
-    if (d->leaf_count) {
+    if (changed) {
         // Pin first: the incoming element may reference the outgoing one.
         each_leaf(d,slot,[&](Ref r){pin(c,r);});
         each_leaf(d,old,[&](Ref r){unpin(c,r);});

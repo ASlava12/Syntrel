@@ -312,6 +312,57 @@ void cow_updates() {
           "failed operations leave input and work intact");
     release(tight.get(),ref(item));
 }
+void unchanged_payloads() {
+    struct BlobProbe {unsigned pins=0,retains=0,drops=0,size=5;};
+    BlobProbe first,second,large;
+    large.size=6;
+    const syntrel_payload_ops ops{
+        [](const void* p)->uint64_t{return static_cast<const BlobProbe*>(p)->size;},
+        [](void* p){auto& b=*static_cast<BlobProbe*>(p);++b.pins;++b.retains;},
+        [](void*,void* p){auto& b=*static_cast<BlobProbe*>(p);--b.pins;++b.drops;}
+    };
+    syntrel_payload_account account{10,0,0};
+    const syntrel_payload_domain blobs{&first,&account,&ops,6};
+    const syntrel_list_descriptor word{1,33,0,nullptr,[](const uint8_t*)->uint64_t{return 1;}};
+    struct Row {BlobProbe* a; BlobProbe* b; syntrel_list* child; uint8_t width;};
+    const syntrel_list_leaf leaves[]{{offsetof(Row,a),SYNTREL_PAYLOAD_BLOB},
+                                     {offsetof(Row,b),SYNTREL_PAYLOAD_BLOB},
+                                     {offsetof(Row,child),SYNTREL_PAYLOAD_LIST}};
+    const syntrel_list_descriptor rows{sizeof(Row),128,3,leaves,[](const uint8_t* p)->uint64_t{
+        return 19+p[offsetof(Row,width)];
+    }};
+    // Child costs 65, row list 235, then each replacement costs 203.
+    auto c=context(2,512,706,nullptr,&blobs);
+    uint8_t item=7;
+    auto* child=syntrel_list_create(c.get(),&word,&item,1,1);
+    Row row{&first,&first,child,1};
+    auto* list=syntrel_list_create(c.get(),&rows,bytes(row),1,1);
+    check(child && list && first.pins==2 && account.live==10,"duplicate payload retained twice");
+    release(c.get(),ref(child));
+    row.width=3;
+    check(syntrel_list_replace_cow(c.get(),list,0,bytes(row),1)==list &&
+          syntrel_list_encoded_size(list)==30 && syntrel_list_work(c.get())==503,"scalar edit updates wire and work");
+    check(first.retains==2 && !first.drops && first.pins==2,"scalar edit preserves original pins");
+    row.b=&large;
+    check(!syntrel_list_replace_cow(c.get(),list,0,bytes(row),1) &&
+          syntrel_list_status(c.get())==SYNTREL_BLOB_MEMORY && !large.retains && first.pins==2 &&
+          load<Row>(list,0).b==&first && syntrel_list_work(c.get())==503,"reject larger handle before pinning");
+    row.b=&second;
+    check(syntrel_list_replace_cow(c.get(),list,0,bytes(row),1)==list &&
+          first.pins==1 && second.pins==1 && account.live==10,"same charge different handle");
+    row.width=5;
+    check(!syntrel_list_replace_cow(c.get(),list,0,bytes(row),1) &&
+          syntrel_list_status(c.get())==SYNTREL_LIST_WORK,"unchanged payload still charges full work");
+    uint64_t needed,remaining;
+    auto mode=syntrel_list_work_error(c.get(),&needed,&remaining);
+    auto saved=load<Row>(list,0);
+    check(mode==static_cast<uint32_t>(lang::detail::CostKind::Reuse) && needed==203 && !remaining &&
+          saved.width==3 && saved.b==&second && load<uint8_t>(saved.child,0)==7 &&
+          syntrel_list_encoded_size(list)==30,"rejection preserves nested slot and diagnostic");
+    release(c.get(),ref(list));
+    check(!first.pins && !second.pins && !account.live && !syntrel_list_live(c.get()) &&
+          !syntrel_list_physical(c.get()),"release unchanged and replaced children");
+}
 void fixed() {
     const syntrel_list_descriptor d{sizeof(uint32_t),36,0,nullptr,[](const uint8_t*)->uint64_t{return 4;}};
     auto c=context(5,1024,4096);
@@ -895,6 +946,6 @@ void shared_slots() {
 
 }
 int main() {
-    try {cow_remove();cow_insert();cow_updates();cow_append();reserved_append();owned_append();array_repeat();array_slices();fixed();limits();mixed();direct_transfers();atomic_cross_kind();builders();prescan();shared_slots();deep_release();std::cout<<"List runtime: "<<checks<<" checks, 0 failures\n";}
+    try {cow_remove();cow_insert();cow_updates();unchanged_payloads();cow_append();reserved_append();owned_append();array_repeat();array_slices();fixed();limits();mixed();direct_transfers();atomic_cross_kind();builders();prescan();shared_slots();deep_release();std::cout<<"List runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

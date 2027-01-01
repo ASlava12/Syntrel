@@ -8,10 +8,23 @@ import tempfile
 import time
 
 
-def program(n, iterations, case="checked"):
+PAYLOADS = {
+    "text": ("name: Text", '"syntrel"', 'name == "syntrel"'),
+    "int": ("amount: Int", "18446744073709551617", "amount == 18446744073709551617"),
+    "list": ("labels: List[Text]", '["a", "b"]', 'labels[1] == "b"'),
+}
+
+
+def program(n, iterations, case="checked", payload="plain"):
+    extras = []
+    if payload == "mixed":
+        extras = list(PAYLOADS.values())
+    elif payload != "plain":
+        extras = [PAYLOADS[payload]]
     fields = range(n)
     lines = ["struct Row:"]
     lines += [f"    var f{i}: UInt[64]" for i in fields]
+    lines += [f"    {field}" for field, _, _ in extras]
     # Retain joint writeback in the control. LLVM folds the reflexive
     # comparison, whereas removing the invariant changes the lowering.
     lines += ["    invariant f0 <= f0" if case == "control" else "    invariant f0 <= f1", ""]
@@ -19,6 +32,8 @@ def program(n, iterations, case="checked"):
     lines.append(f"function bump({params}):")
     lines += [f"    v{i} += 1" for i in fields]
     values = ", ".join(str(i * iterations) for i in fields)
+    for _, initial, _ in extras:
+        values += ", " + initial
     rows = ", ".join(["initial"] * n)
     args = ", ".join(f"inout rows[indices[{i}]].f{i}" for i in fields)
     lines += ["", "@entry", "function main(args: List[Text]):",
@@ -33,12 +48,15 @@ def program(n, iterations, case="checked"):
         old = "before[0].f0" if case == "snapshot" else "before"
         lines.append(f"        assert {old} + 1 == rows[0].f0")
     lines += [f"    assert rows[indices[{i}]].f{i} == {(i + 1) * iterations}" for i in fields]
+    if extras:
+        lines.append(f"    for item in range({n}):")
+        lines += [f"        assert rows[item].{test}" for _, _, test in extras]
     return "\n".join(lines) + "\n"
 
 
 def measure(options, root, n):
     src = root / "probe.lsyn"
-    src.write_text(program(n, options.iterations, options.case))
+    src.write_text(program(n, options.iterations, options.case, options.payload))
     commands = {}
     sizes = {}
     for name, cli in (("current", options.cli), ("baseline", options.baseline)):
@@ -61,7 +79,7 @@ def measure(options, root, n):
             report = reports["current"]
             if "index update" not in report or reports.get("baseline", report) != report:
                 raise RuntimeError(f"missing or divergent cost reports for {n} fields, {distinct} rows: {reports}")
-            print(f"{options.case}, {n} fields, {distinct} rows", flush=True)
+            print(f"{options.payload}, {options.case}, {n} fields, {distinct} rows", flush=True)
             print(report, end="", flush=True)
             continue
         samples = {name: [] for name in commands}
@@ -75,7 +93,7 @@ def measure(options, root, n):
                 if trial:
                     samples[name].append(elapsed)
         medians = {k: statistics.median(v) for k, v in samples.items()}
-        result = dict(case=options.case, fields=n, rows=distinct, iterations=options.iterations, mode=options.mode,
+        result = dict(payload=options.payload, case=options.case, fields=n, rows=distinct, iterations=options.iterations, mode=options.mode,
                       median_ms={k: round(v / 1e6, 3) for k, v in medians.items()})
         if sizes:
             result["executable_bytes"] = sizes
@@ -90,6 +108,8 @@ if __name__ == "__main__":
     parser.add_argument("--baseline", type=Path, help="another syntrel compiler for paired runs")
     parser.add_argument("--mode", choices=["start", "aot", "cost"], default="aot",
                         help="time start or a compiled program, or compare AOT data-cost reports")
+    parser.add_argument("--payload", choices=["plain", *PAYLOADS, "mixed"], default="plain",
+                        help="additional unchanged fields kept in every row")
     parser.add_argument("--case", choices=["checked", "control", "scalar", "snapshot"], default="checked",
                         help="compare a live invariant with a folded control, or retain one scalar vs a list")
     parser.add_argument("--fields", type=int, nargs="+", default=[4, 8, 16])
