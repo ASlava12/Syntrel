@@ -1082,6 +1082,75 @@ bool refine_comparison(Op op,Reg x,Reg y,bool truth,const auto& get,PrefixFacts&
     return true;
 }
 
+// Project a bound on a checked UInt[64] expression back to its operands.
+// Work on a private set of changes: an impossible guard must not leave
+// partially updated facts in a block that continues to be inspected.
+bool project_bounds(PrefixFacts& changes,const auto& defs,const auto& origin,const auto& get) {
+    std::vector<Reg> pending;
+    for (const auto& [r,range]:changes) pending.push_back(r);
+    std::unordered_set<Reg> expanded;
+    auto read=[&](Reg r){return changes.contains(r)?changes.at(r):get(r);};
+    auto narrow=[&](Reg r,std::uint64_t lo,std::uint64_t hi) {
+        auto v=read(r);
+        lo=std::max(lo,v.lo);
+        hi=std::min(hi,v.hi);
+        if (lo>hi) return false;
+        if (lo!=v.lo || hi!=v.hi) {
+            changes[r]={lo,hi,v.path};
+            pending.push_back(r);
+        }
+        return true;
+    };
+    auto minus=[](std::uint64_t a,std::uint64_t b){return a>b?a-b:0;};
+    auto plus=[](std::uint64_t a,std::uint64_t b){return a>UINT64_MAX-b?UINT64_MAX:a+b;};
+    while (!pending.empty()) {
+        auto r=pending.back();
+        pending.pop_back();
+        auto it=defs.find(r);
+        if (it==defs.end() || !expanded.insert(r).second) continue;
+        const auto& inst=*it->second;
+        if (inst.result.type!=Type::natural(64) || inst.operands.size()!=2) continue;
+        if (inst.op!=Op::Add && inst.op!=Op::Sub && inst.op!=Op::Mul && inst.op!=Op::FloorDiv) continue;
+        const auto x=origin(inst.operands[0]),y=origin(inst.operands[1]);
+        const auto a=read(x),b=read(y),z=read(r);
+        auto factor=[&](Reg arg,const PrefixRange& other) {
+            if (!other.hi) return z.lo==0;
+            // ceil(lo / hi) without forming lo + hi - 1. A zero factor
+            // puts no upper bound on the other operand if zero is allowed.
+            auto lo=z.lo/other.hi+(z.lo%other.hi!=0);
+            auto hi=other.lo?z.hi/other.lo:(z.lo?z.hi:UINT64_MAX);
+            return narrow(arg,lo,hi);
+        };
+        switch (inst.op) {
+        case Op::Add:
+            if (x==y) {
+                if (!factor(x,{2,2})) return false;
+            } else if (z.hi<b.lo || z.hi<a.lo ||
+                       !narrow(x,minus(z.lo,b.hi),z.hi-b.lo) ||
+                       !narrow(y,minus(z.lo,a.hi),z.hi-a.lo)) return false;
+            break;
+        case Op::Sub:
+            if (z.lo>UINT64_MAX-b.lo || a.hi<z.lo ||
+                !narrow(x,z.lo+b.lo,plus(z.hi,b.hi)) ||
+                !narrow(y,minus(a.lo,z.hi),a.hi-z.lo)) return false;
+            break;
+        case Op::Mul:
+            if (!factor(x,b) || !factor(y,a)) return false;
+            break;
+        case Op::FloorDiv:
+            if (b.single() && b.lo) {
+                const auto d=b.lo;
+                if (z.lo>UINT64_MAX/d) return false;
+                const auto hi=z.hi>=UINT64_MAX/d?UINT64_MAX:z.hi*d+(d-1);
+                if (!narrow(x,z.lo*d,hi)) return false;
+            }
+            break;
+        default:break;
+        }
+    }
+    return true;
+}
+
 std::uint64_t conversion_capacity(const Instruction& inst,const RegisterTypes& types) {
     const auto& type=*types.at(inst.operands.front());
     return inst.op==Op::ArrayToBytes?type.extent:(std::uint64_t(type.bits)+7)/8;
@@ -1131,6 +1200,17 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
         if (inst.op==Op::ByteLength || inst.op==Op::ListLength ||
             (inst.op==Op::Call && tracked(inst.result.type)))
             measured.insert(inst.operands.begin(),inst.operands.end());
+    auto incoming=[&](const Edge& edge,Reg param)->std::optional<Reg> {
+        const auto& params=fn.blocks[edge.target].parameters;
+        for (std::size_t i=0;i<params.size();++i)
+            if (params[i].id==param) return edge.arguments[i];
+        return {};
+    };
+    auto guard_argument=[&](const Edge& edge)->std::optional<Reg> {
+        const auto& body=fn.blocks[edge.target].instructions;
+        if (body.empty() || (body.front().op!=Op::Require && body.front().op!=Op::Assert)) return {};
+        return incoming(edge,body.front().operands.front());
+    };
     std::deque<BlockId> pending{0};
     PrefixSummary summary;
     std::unordered_map<BlockId,PrefixRange> exits;
@@ -1158,17 +1238,23 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 condition=it->second->operands.front();
                 it=defs.find(condition);
             }
+            if (auto known=get(condition);known.single()) return known.lo==truth;
             if (flags) {
-                auto known=get(condition);
-                if (known.single()) return known.lo==truth;
                 // The selected edge also constrains a forwarded Bool parameter.
                 out[condition]={truth,truth};
             }
             if (it==defs.end()) return true;
             const auto& test=*it->second;
-            if (test.op==Op::Call && analysis) return analysis->assume(test,truth,facts,out);
-            if (test.operands.size()!=2 || !tracked(*types.at(test.operands[0]))) return true;
-            return refine_comparison(test.op,test.operands[0],test.operands[1],truth,get,out);
+            PrefixFacts changes;
+            if (test.op==Op::Call && analysis) {
+                if (!analysis->assume(test,truth,facts,changes)) return false;
+            } else {
+                if (test.operands.size()!=2 || !tracked(*types.at(test.operands[0]))) return true;
+                if (!refine_comparison(test.op,test.operands[0],test.operands[1],truth,get,changes)) return false;
+            }
+            if (!project_bounds(changes,defs,[](Reg r){return r;},get)) return false;
+            for (const auto& [r,v]:changes) out[r]=v;
+            return true;
         };
         for (const auto& inst:block.instructions) {
             auto r=inst.result.id;
@@ -1240,8 +1326,23 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
             if (block.exit.kind==ExitKind::Branch && !refine(*block.exit.value,k==0,adjusted)) continue;
             // MIR terminators have at most two successors.
             selected=selected?nullptr:&edge;
+            const auto& successor=fn.blocks[edge.target];
+            const auto& params=successor.parameters;
+            // A short-circuit join may immediately test its Bool again.
+            // If false goes straight to a failing guard, only true can
+            // reach any later operation. Filter before merging the inputs.
+            auto required=guard_argument(edge);
+            if (successor.instructions.empty() && successor.exit.kind==ExitKind::Branch) {
+                auto rejected=guard_argument(successor.exit.edges[1]);
+                if (rejected && rejected==successor.exit.value)
+                    required=incoming(edge,*rejected);
+            }
+            if (required) {
+                if (block.exit.kind==ExitKind::Branch && *required==*block.exit.value) {
+                    if (k!=0) continue;
+                } else if (block.exit.kind==ExitKind::Jump && !refine(*required,true,adjusted)) continue;
+            }
             bool changed=!target.visits;
-            const auto& params=fn.blocks[edge.target].parameters;
             for (std::size_t i=0;i<params.size();++i) {
                 auto arg=edge.arguments[i];
                 if (byte_parts(params[i].type)) {
@@ -1556,9 +1657,14 @@ bool BlobAnalysis::assume(const Instruction& call,bool truth,const PrefixFacts& 
             return true; // Discard all provisional exits on a cycle or cutoff.
         }
         for (const auto& inst:block.instructions) {
-            if (inst.op!=Op::Constant || (inst.result.type!=u64 && inst.result.type!=Type::boolean())) continue;
-            auto value=inst.literal->bits.getZExtValue();
-            path.ranges[inst.result.id]={value,value};
+            if (inst.op==Op::Constant && (inst.result.type==u64 || inst.result.type==Type::boolean())) {
+                auto value=inst.literal->bits.getZExtValue();
+                path.ranges[inst.result.id]={value,value};
+            } else if (inst.result.type==u64 && inst.operands.size()==2 &&
+                       (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul || inst.op==Op::FloorDiv)) {
+                auto x=path.origin(inst.operands[0]),y=path.origin(inst.operands[1]);
+                path.ranges[inst.result.id]=path.ranges[x].arithmetic(inst.op,path.ranges[y]);
+            }
         }
         auto select=[&](Path& state,bool take) {
             auto r=state.origin(*block.exit.value);
@@ -1571,6 +1677,11 @@ bool BlobAnalysis::assume(const Instruction& call,bool truth,const PrefixFacts& 
             ranges[r]={take,take};
             if (!defs.contains(r)) return true;
             const auto& inst=*defs.at(r);
+            PrefixFacts changes;
+            auto get=[&](Reg arg) {
+                if (ranges.contains(arg)) return ranges.at(arg);
+                return *types.at(arg)==Type::boolean()?PrefixRange{0,1}:PrefixRange{};
+            };
             if (inst.op==Op::Call) {
                 PrefixFacts args,refined;
                 for (auto arg:inst.operands) {
@@ -1579,18 +1690,17 @@ bool BlobAnalysis::assume(const Instruction& call,bool truth,const PrefixFacts& 
                 }
                 if (!assume(inst,take,args,refined)) return false;
                 for (const auto& [arg,bound]:refined)
-                    if (!intersect(ranges,state.origin(arg),bound)) return false;
-                return true;
+                    if (!intersect(changes,state.origin(arg),bound)) return false;
+            } else {
+                if (inst.operands.size()!=2) return true;
+                const auto& type=*types.at(inst.operands[0]);
+                if (type!=u64 && type!=Type::boolean()) return true;
+                if (!refine_comparison(inst.op,state.origin(inst.operands[0]),state.origin(inst.operands[1]),
+                                       take,get,changes)) return false;
             }
-            if (inst.operands.size()!=2) return true;
-            const auto& type=*types.at(inst.operands[0]);
-            if (type!=u64 && type!=Type::boolean()) return true;
-            auto get=[&](Reg arg) {
-                if (ranges.contains(arg)) return ranges.at(arg);
-                return type==u64?PrefixRange{}:PrefixRange{0,1};
-            };
-            return refine_comparison(inst.op,state.origin(inst.operands[0]),state.origin(inst.operands[1]),
-                                     take,get,ranges);
+            if (!project_bounds(changes,defs,[&](Reg arg){return state.origin(arg);},get)) return false;
+            for (const auto& [arg,value]:changes) ranges[arg]=value;
+            return true;
         };
         if (block.exit.kind==ExitKind::Return) {
             if (!select(path,truth)) continue;

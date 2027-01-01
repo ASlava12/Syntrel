@@ -2477,6 +2477,53 @@ function large(n: UInt[64]) -> Bool:
         run("start", source)
 
     check_predicate_bounds()
+
+    def check_arithmetic_guards():
+        packet = """function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires 1 + n * 2 <= 7
+    return block.to_bytes(n)
+
+val block = array.fill(65 as UInt[8], 32)
+assert pack(block, 3).byte_length() == 3
+"""
+        guard = "1 + n * 2 <= 7"
+        for condition, expected in [
+                (guard, "at most 3 bytes"), ("7 >= 2 * n + 1", "at most 3 bytes"),
+                ("n + n < 7", "at most 3 bytes"), ("10 - n <= 7", "3 to 10 bytes"),
+                ("n - 2 < 8", "2 to 9 bytes"), ("n // 3 < 4", "at most 11 bytes"),
+                ("n // 3 == 1", "3 to 5 bytes"), ("n * 0 == 0", "at most 32 bytes"),
+                ("n * 3 >= 8 and n * 3 < 13", "3 to 4 bytes"),
+                ("n * 2 == 6", "payload copied: 3 bytes"),
+                ("n + 18446744073709551612 <= 18446744073709551615", "at most 3 bytes"),
+                ("n // 18446744073709551615 == 0", "at most 32 bytes")]:
+            plain = packet.replace(guard, condition)
+            wrapped = ("function fits(n: UInt[64]) -> Bool:\n    return " + condition + "\n\n"
+                       + packet.replace(guard, "fits(n)"))
+            for code in (plain, wrapped):
+                plan = plan_for(code)
+                assert expected in plan, (condition, plan)
+                run("start", source)
+        # A predicate can constrain the expression passed to it.
+        wrapped = ("function fits(size: UInt[64]) -> Bool:\n    return size <= 7\n\n"
+                   + packet.replace(guard, "fits(1 + n * 2)"))
+        branch = packet.replace("requires " + guard, 'if 1 + n * 2 > 7:\n        return b""')
+        for code in (packet, wrapped, branch, packet.replace("requires", "assert")):
+            plan = plan_for(code, "--blob-bytes", "3", "--optimize-data")
+            assert "at most 3 bytes" in plan and "may exceed" not in plan, plan
+            assert "may exceed --blob-bytes limit 2" in plan_for(code, "--blob-bytes", "2")
+
+        # A multiplier that can be zero gives no upper bound on the other
+        # operand unless the result must be positive.
+        for low, expected in [(0, "at most 32 bytes"), (2, "at most 3 bytes")]:
+            code = packet.replace("n: UInt[64]", "n: UInt[64], k: UInt[64]").replace(
+                guard, f"k >= {low} and k <= 3 and n * k <= 7").replace("pack(block, 3)", "pack(block, 3, 2)")
+            assert expected in plan_for(code)
+        for mode in ("start", "start-jit"):
+            for n, error in [(4, "E_PRECONDITION"), (2**64 - 1, "E_OVERFLOW")]:
+                source.write_text(packet.replace("pack(block, 3)", f"pack(block, {n})"))
+                run(mode, "--blob-bytes", "3", source, error=error)
+
+    check_arithmetic_guards()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
