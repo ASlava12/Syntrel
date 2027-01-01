@@ -496,6 +496,7 @@ struct Instruction {
     std::vector<std::string> task_callees{}; // direct targets, operands flattened in declaration order
     TaskJoins joins{};
     // Visible arguments in parameter order for index and list diagnostics.
+    // TaskGroup stores one call site per worker in spawn order instead.
     std::vector<Span> argument_sites{};
     bool multiple_lists{};
     const Span& argument_site(std::size_t arg,bool index_input=false) const {

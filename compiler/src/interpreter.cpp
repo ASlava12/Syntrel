@@ -321,7 +321,7 @@ void isolate_task_lists(Frame& frame) {
 }
 using Arguments=std::vector<const Value*>;
 Frame make_frame(const Function& f,std::span<const Value* const> args,std::optional<Reg> dest,Budget& budget,
-                 Frame* caller=nullptr,const Instruction* call=nullptr) {
+                 Frame* caller=nullptr,const Instruction* call=nullptr,const Span* task_site=nullptr) {
     if (args.size()!=f.parameters.size()) throw Diagnostic("E_ARGUMENT","wrong argument count for "+f.name,f.span);
     Frame frame{&f,0,0,{},dest,{}};
     if (caller) frame.slot=caller->slot;
@@ -370,9 +370,10 @@ Frame make_frame(const Function& f,std::span<const Value* const> args,std::optio
             continue;
         }
         auto post=budget.used;
-        budget.preflight(v,post,f.span);
+        const auto& input_site=task_site?*task_site:f.span;
+        budget.preflight(v,post,input_site);
         auto bytes=charge(v);
-        budget.add(bytes,f.span);
+        budget.add(bytes,input_site);
         frame.retained+=bytes;
         if (!dest && f.borrowed(i)) frame.root_loans+=bytes;
         frame.locals.emplace(f.parameters[i].id,RegisterValue{v,bytes});
@@ -443,7 +444,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
     initial.reserve(arguments.size());
     for (const auto& arg : arguments) initial.push_back(&arg);
     std::deque<Frame> stack;
-    stack.push_back(make_frame(entry,task_inputs?*task_inputs:initial,std::nullopt,budget));
+    stack.push_back(make_frame(entry,task_inputs?*task_inputs:initial,std::nullopt,budget,nullptr,nullptr,task_site));
     stack.back().cost_caller=task_site;
     stack.back().slot=entry_slot;
     if (task_inputs) isolate_task_lists(stack.back());
@@ -1082,7 +1083,7 @@ static Value execute(CodeContext code,std::uint32_t entry_slot,const Function& e
                     if (limits.list_work_bytes!=SIZE_MAX) child.list_work_bytes=share(budget.list_work);
                     child.call_depth-=stack.size();
                     Job job{code,frame.slot,&target,child};
-                    job.site=&inst.span;
+                    job.site=i<inst.argument_sites.size()?&inst.argument_sites[i]:&inst.span;
                     job.propagate=inst.joins.propagates(i);
                     job.client=process_access==ProcessAccess::Local;
                     if (reads.enabled(i) && file_access!=FileAccess::Unavailable) job.access=FileAccess::Local;

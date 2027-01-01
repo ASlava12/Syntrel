@@ -573,6 +573,7 @@ NativeSite instruction_site(const NativeGraph& code,const Function& fn,BlockId b
 // Keep the calculation with its argument so ordinary call unwinding
 // selects both positions, including in a relocated cached body.
 void argument_hint(NativeSite& site,const detail::IndexOrigins& origins,const Instruction& call,std::size_t i) {
+    if (call.op==Op::TaskGroup) return; // One site per worker, not per operand.
     if (auto* span=detail::argument_calculation(origins,call,i)) {
         site.diagnostic=index_calculation_tag;
         site.list_notes.push_back({"index computed here",*span});
@@ -2550,7 +2551,11 @@ class Generator {
             auto* bonus=b_.CreateZExt(b_.CreateICmpULT(b_.getInt64(i),extra),i64());
             b_.CreateStore(b_.CreateSelect(unmetered,total,b_.CreateAdd(share,bonus)),field(frame,1+3*i));
             auto* site=field(frame,2+3*i);
-            b_.CreateStore(site_number(location),site);
+            // Input copying can fail before the worker records a body location.
+            auto* origin=site_number(location);
+            if (failure_details_ && i<inst.argument_sites.size())
+                origin=b_.CreateAdd(origin,b_.getInt32(i+1));
+            b_.CreateStore(origin,site);
             if (failure_details_) b_.CreateStore(b_.getInt32(0),failure_field(site,1));
             if (process_limits_.trace_calls) b_.CreateStore(b_.getInt32(0),field(frame,traces+i));
         }

@@ -28,6 +28,29 @@ with tempfile.TemporaryDirectory() as work:
         run(app)
     src = Path(work) / "bad.lsyn"
     readers = borrowed.read_text()
+    # Isolate trial from local(), which has a different peak.
+    src.write_text(readers.split("function local():")[0])
+
+    def check_budget(limit, position=None, charged=0, remaining=4):
+        options = ("--blob-live-bytes", str(limit), src)
+        run(cli, "build", "-O2", *options, app)
+        for command in ((cli, "start", *options), (cli, "start-jit", *options), (app,)):
+            err = run(*command, error="E_LIMIT" if position else None)
+            if position:
+                assert f"{src.name}:{position}\n" in err, err
+                assert f"needs 5 logical bytes, {charged} charged, {remaining} remaining" in err, err
+
+    check_budget(4, "24:25")  # Parent literal.
+    check_budget(13, "18:39")  # First worker input.
+    check_budget(14, "14:19", 5, 0)  # First worker body.
+    check_budget(24, "6:16", 5)  # Second worker body.
+    check_budget(25)
+    # A scalar first worker leaves the second (lifted) worker short by one byte.
+    src.write_text(readers.replace("trial(false)\ntrial(true)\n", "")
+                   .replace("=> read(borrow parcel))", "=> 1)")
+                   .replace("assert a == saved and", "assert a == 1 and"))
+    check_budget(14, "38:34")
+
     for replacement in ("consume(take parcel)", 'consume(take parcel) + "!"', "parcel |> take consume"):
         src.write_text(readers.replace('read(borrow parcel) + "!"', replacement))
         err = run(cli, "check", src, error="E_ACCESS")

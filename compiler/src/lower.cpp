@@ -1103,6 +1103,11 @@ private:
             auto group=operation(targets.empty()?Op::ReadGroup:Op::TaskGroup,e.type,flat,e.span);
             auto& instruction=output_.blocks.at(state_.block).instructions.back();
             instruction.task_callees=std::move(targets);
+            // Task inputs are flattened, but each worker has its own memory budget.
+            if (!instruction.task_callees.empty()) {
+                instruction.argument_sites.reserve(e.args.size());
+                for (const auto& task:e.args) instruction.argument_sites.push_back(task.span);
+            }
             instruction.joins=e.joins;
             return group;
         }
