@@ -1,0 +1,67 @@
+module std.testing
+from std.storage import JournalFile, Write
+
+## Mutations are numbered from one. A conflict does not advance the counter.
+public enum Interrupt:
+    Before(operation: UInt[64])
+    After(operation: UInt[64])
+    DuringAppend(operation: UInt[64], bytes: UInt[64])
+
+## An existing file in memory. An interruption freezes the image until reopened.
+public struct File:
+    module var image: Bytes
+    module fault: Option[Interrupt]
+    module var count: UInt[64] = 0
+    module var stopped: Bool = false
+
+public function file(data: Bytes = b"", interrupt: Option[Interrupt] = None) -> File:
+    return File(data, interrupt)
+
+extend File:
+    function contents(borrow self: Self) -> Bytes:
+        return self.image
+
+    function operations(borrow self: Self) -> UInt[64]:
+        return self.count
+
+    function interrupted(borrow self: Self) -> Bool:
+        return self.stopped
+
+impl JournalFile for File:
+    function publish(inout self: Self, change: Write, expected_size: UInt[64], expected_prefix: Bytes) -> Result[Bool, FileError]:
+        if self.stopped:
+            return Err(FileError.IoFailure)
+        if self.image.byte_length() != expected_size or not self.image.starts_with(expected_prefix):
+            return Ok(false)
+        self.count += 1
+        if self.fault == Some(Interrupt.Before(self.count)):
+            self.stopped = true
+            return Err(FileError.IoFailure)
+        match change:
+            case Write.Append(data):
+                if case Some(Interrupt.DuringAppend(operation, size)) = self.fault if operation == self.count:
+                    assert size <= data.byte_length()
+                    self.image = self.image + data[:size]
+                    self.stopped = true
+                    return Err(FileError.IoFailure)
+                self.image = self.image + data
+            case Write.Replace(blocks):
+                self.image = b"".join(blocks)
+        if self.fault == Some(Interrupt.After(self.count)):
+            self.stopped = true
+            return Err(FileError.IoFailure)
+        return Ok(true)
+
+## Opening a reader captures the visible bytes at this instant.
+public struct FileInput:
+    module var pending: Option[Bytes]
+
+extend File:
+    function chunks(borrow self: Self) -> FileInput:
+        return FileInput(Some(self.image))
+
+impl Input[Result[Bytes, FileError]] for FileInput:
+    function next(inout self: Self) -> Option[Result[Bytes, FileError]]:
+        val data = self.pending?
+        self.pending = None
+        return Some(Ok(data))

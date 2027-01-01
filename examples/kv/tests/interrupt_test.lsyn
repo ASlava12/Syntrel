@@ -1,0 +1,99 @@
+from journal import Store, empty, encode_entry, load_log
+from integrity import checksum
+from std.storage import Write
+from std.testing import File, Interrupt, file
+
+function recover(borrow target: File) -> Store:
+    var input = target.chunks()
+    val result = load_log(inout input)
+    assert result.is_ok()
+    return result.ok().value_or(empty())
+
+function initial() -> Bytes:
+    return encode_entry(1, "key", Some("old")).value_or(b"")
+
+function batch() -> Bytes:
+    val body = b"B1:{\"seq\":2,\"changes\":[{\"op\":\"put\",\"key\":\"key\",\"value\":\"new\"},{\"op\":\"put\",\"key\":\"other\",\"value\":\"added\"}]}"
+    val tag = checksum(body)
+    return f"{tag}\t".encode_utf8() + body + b"\n"
+
+function verify(borrow target: File, updated: Bool, partial: Bool):
+    val store = recover(target)
+    assert store.has_tail() == partial
+    if updated:
+        assert store.key_count() == 2
+        assert store.get("key") == Some("new")
+        assert store.get("other") == Some("added")
+    else:
+        assert store.key_count() == 1
+        assert store.get("key") == Some("old")
+        assert store.get("other").is_none()
+
+function update(inout target: File):
+    val old = recover(target)
+    if old.publish(inout target, Write.Append(batch())) != Ok(true):
+        return
+    val current = recover(target)
+    val blocks = current.compact().value_or([])
+    assert blocks.length() == 2
+    ignore current.publish(inout target, Write.Replace(blocks), initial())
+
+@test
+function interrupt_publication():
+    var control = file(initial())
+    update(inout control)
+    assert control.operations() == 2
+    assert not control.interrupted()
+    verify(control, true, false)
+    for n in range(1 as UInt[64], control.operations() + 1):
+        for fault in [Interrupt.Before(n), Interrupt.After(n)]:
+            var target = file(initial(), Some(fault))
+            update(inout target)
+            assert target.interrupted()
+            assert target.operations() == n
+            verify(target, fault != Interrupt.Before(1), false)
+            if fault == Interrupt.Before(1):
+                assert target.contents() == initial()
+            elif fault == Interrupt.After(2):
+                assert target.contents() == control.contents()
+            else:
+                assert target.contents() == initial() + batch()
+
+@test
+function torn_batch():
+    val row = batch()
+    val base = initial()
+    val store = recover(file(base))
+    for cut in range(0 as UInt[64], row.byte_length() + 1):
+        var target = file(base, Some(Interrupt.DuringAppend(1, cut)))
+        assert store.publish(inout target, Write.Append(row)).is_err()
+        assert target.contents() == base + row[:cut]
+        verify(target, cut == row.byte_length(), cut > 0 and cut < row.byte_length())
+
+@test
+function conflict_is_not_a_write():
+    var target = file(b"generation2", Some(Interrupt.After(1)))
+    assert target.publish(Write.Append(b"x"), 11, b"generation1") == Ok(false)
+    assert target.publish(Write.Replace([b"new"]), 10, b"") == Ok(false)
+    assert target.operations() == 0
+    assert target.contents() == b"generation2"
+    assert target.publish(Write.Replace([b"ne", b"w"]), 11, b"generation2").is_err()
+    assert target.contents() == b"new"
+    assert target.publish(Write.Append(b"x"), 3, b"").is_err()
+    assert target.contents() == b"new"
+    assert target.operations() == 1
+
+@test
+function retry_after_reopen():
+    for fault in [Interrupt.Before(1), Interrupt.After(1)]:
+        var target = file(initial(), Some(fault))
+        val old = recover(target)
+        var snapshot = target.chunks()
+        assert old.publish(inout target, Write.Append(batch())).is_err()
+        var reopened = file(target.contents())
+        assert old.publish(inout reopened, Write.Append(batch())) == Ok(fault == Interrupt.Before(1))
+        assert reopened.contents() == initial() + batch()
+        verify(reopened, true, false)
+        val original = load_log(inout snapshot)
+        assert original.is_ok()
+        assert original.ok().value_or(empty()).get("key") == Some("old")

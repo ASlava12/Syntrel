@@ -11248,6 +11248,38 @@ syntrel shrink --aot --samples frame.Wire property.lsyn complete payload_256:cut
 `syntrel test --aot aot_test.lsyn`. Сохранённые файлы содержат
 одинаковые имена тестов, поэтому запускайте их по отдельности.
 
+### Как проверить сбой записи без доступа к диску
+
+Что произойдёт, если запись завершилась, а подтверждение потерялось?
+Сохраните этот пример в `storage_test.lsyn` и запустите `syntrel test --both storage_test.lsyn`.
+
+```syntrel
+from std.storage import JournalFile, Write
+from std.testing import file, Interrupt
+
+function save[F: JournalFile](inout target: F) -> Result[Bool, FileError]:
+    return target.publish(Write.Append(b"new"), 3, b"old")
+
+@test
+function lost_reply():
+    var target = file(b"old", Some(Interrupt.After(1)))
+    assert save(inout target) == Err(FileError.IoFailure)
+    assert target.contents() == b"oldnew"
+    var reopened = file(target.contents())
+    assert save(inout reopened) == Ok(false)
+    assert reopened.contents() == b"oldnew"
+```
+
+`save` добавляет байты, только если файл по-прежнему имеет длину 3 и начинается с `old`.
+`After(1)` возвращает ошибку после первой записи. Снова открываем файл из
+сохранившихся байтов. Теперь его длина равна 6, поэтому повторная попытка
+возвращает `Ok(false)` и не дублирует данные.
+
+Попробуйте заменить `After(1)` на `Before(1)`. Сразу после ошибки останется
+`b"old"`, повторная запись вернёт `Ok(true)`, а итог останется тем же.
+В приложении можно передать `LocalFile(path)` из `std.storage`. Для него
+нужен эффект `io`, который запрещён внутри `@test`.
+
 ## Памятка
 
 | Задача | Команда |

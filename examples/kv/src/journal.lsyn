@@ -4,6 +4,7 @@ from integrity import checksum
 from std import json, reader
 from std.collections import Index, Set
 from std.reader import RecordError
+from std.storage import JournalFile, LocalFile, Write
 
 @derive(Serialize, StrictDeserialize)
 struct Entry:
@@ -207,16 +208,21 @@ extend Store:
         self.size = size
         self.count = 0
 
+    # Bind the optimistic size check to the version that produced the edit.
+    function publish[F: JournalFile](borrow self: Self, inout target: F, change: Write, prefix: Bytes = b"") -> Result[Bool, CommitError]:
+        return target.publish(change, self.size, prefix).map_error(reason => CommitError.File(reason))
+
     function commit(borrow self: Self, path: Text, prefix: Bytes, row: Bytes) -> Result[Bool, CommitError]:
+        var target = LocalFile(path)
         if not prefix.starts_with(snapshot.CHECKPOINT):
-            return files.append_bytes(path, row, expected_size = self.size).map_error(reason => CommitError.File(reason))
+            return self.publish(inout target, Write.Append(row))
         if not self.rotating:
             if case Some(directory) = self.base:
                 snapshot.verify_blocks(directory, self.cache).map_error(problem => CommitError.Snapshot(problem))?
-            return files.append_bytes(path, row, expected_size = self.size, expected_prefix = prefix).map_error(reason => CommitError.File(reason))
+            return self.publish(inout target, Write.Append(row), prefix)
         match prepare_rotation(self, row):
             case Some(data):
-                return files.replace_bytes(path, data, expected_size = self.size, expected_prefix = prefix).map_error(reason => CommitError.File(reason))
+                return self.publish(inout target, Write.Replace(data), prefix)
             case None:
                 # A concurrent rotation can invalidate page offsets while
                 # packing. Only classify conflicts before attempting publication.
@@ -287,7 +293,25 @@ public enum LoadError:
     Invalid(offset: UInt[64])
     Snapshot(problem: snapshot.Fault)
 
-function replay_from[S: Input[Result[Bytes, FileError]]](inout src: S, inout store: Store) -> Result[Unit, LoadError]:
+# Only an overlay can need external lookups to verify a deletion.
+interface DeleteCheck:
+    function valid(self: Self, inout store: Store, keys: List[Text]) -> Result[Bool, snapshot.Fault]
+
+struct Plain:
+    pass
+
+impl DeleteCheck for Plain:
+    function valid(self: Self, inout store: Store, keys: List[Text]) -> Result[Bool, snapshot.Fault]:
+        return Ok(keys.is_empty())
+
+struct Overlay:
+    pass
+
+impl DeleteCheck for Overlay:
+    function valid(self: Self, inout store: Store, keys: List[Text]) -> Result[Bool, snapshot.Fault]:
+        return verify_deletes(store.base, inout store.cache, keys)
+
+function replay_from[S: Input[Result[Bytes, FileError]], V: DeleteCheck](inout src: S, inout store: Store, check: V) -> Result[Unit, LoadError]:
     var rows = match reader.records(b"\n", require_separator = true):
         case Ok(value):
             value
@@ -301,7 +325,7 @@ function replay_from[S: Input[Result[Bytes, FileError]]](inout src: S, inout sto
                 if not apply_record(inout store, line, inout needed):
                     return Err(LoadError.Invalid(offset))
                 if not needed.is_empty():
-                    val valid = verify_deletes(store.base, inout store.cache, needed).map_error(problem => LoadError.Snapshot(problem))?
+                    val valid = check.valid(inout store, needed).map_error(problem => LoadError.Snapshot(problem))?
                     if not valid:
                         return Err(LoadError.Invalid(offset))
             case Ok(None):
@@ -315,13 +339,16 @@ function replay_from[S: Input[Result[Bytes, FileError]]](inout src: S, inout sto
                 return Err(LoadError.Invalid(store.size))
     return Ok(())
 
+public function load_log[S: Input[Result[Bytes, FileError]]](inout src: S) -> Result[Store, LoadError]:
+    var store = empty()
+    replay_from(inout src, inout store, Plain())?
+    return Ok(store)
+
 public function load(path: Text, prefix: Bytes, full: Bool, writing: Bool) -> Result[Store, LoadError]:
     if prefix.starts_with(snapshot.CHECKPOINT):
         return load_checkpoint(path, prefix, full, writing)
-    var store = empty()
-    with val src = files.chunks(path):
-        replay_from(inout src, inout store)?
-    return Ok(store)
+    return with val src = files.chunks(path):
+        load_log(inout src)
 
 function load_checkpoint(path: Text, prefix: Bytes, full: Bool, writing: Bool) -> Result[Store, LoadError]:
     val directory = snapshot.open_checkpoint(path, prefix).map_error(problem => LoadError.Snapshot(problem))?
@@ -332,7 +359,7 @@ function load_checkpoint(path: Text, prefix: Bytes, full: Bool, writing: Bool) -
         for (key, value) in pairs:
             ignore store.data.put(key, value)
     var src = reader.chunks_from(directory.path, directory.tail)
-    replay_from(inout src, inout store)?
+    replay_from(inout src, inout store, Overlay())?
     if writing and not full:
         store.rotating = not store.incomplete and store.due()
     return Ok(store)

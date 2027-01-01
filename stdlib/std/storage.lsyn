@@ -1,0 +1,21 @@
+module std.storage
+
+## A conditional edit to one file. A replacement publishes all blocks together.
+public enum Write:
+    Append(data: Bytes)
+    Replace(blocks: List[Bytes])
+
+## Ok(false) means the file changed. After an error, read it again before retrying.
+public interface JournalFile:
+    function publish(inout self: Self, change: Write, expected_size: UInt[64], expected_prefix: Bytes) -> Result[Bool, FileError]
+
+public struct LocalFile:
+    path: Text
+
+impl JournalFile for LocalFile:
+    function publish(inout self: Self, change: Write, expected_size: UInt[64], expected_prefix: Bytes) -> Result[Bool, FileError]:
+        return match change:
+            case Write.Append(data):
+                files.append_bytes(self.path, data, expected_size = expected_size, expected_prefix = expected_prefix)
+            case Write.Replace(blocks):
+                files.replace_bytes(self.path, blocks, expected_size = expected_size, expected_prefix = expected_prefix)

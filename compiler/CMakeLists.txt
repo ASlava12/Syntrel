@@ -115,7 +115,7 @@ target_compile_definitions(syntrel PRIVATE LANG_PORTABLE_ROOT="${CMAKE_CURRENT_S
 include("${CMAKE_CURRENT_SOURCE_DIR}/protocol-profiles.cmake")
 include("${CMAKE_CURRENT_SOURCE_DIR}/recipes.cmake")
 set(std_sources "")
-foreach(module text bytes numbers json csv result option list collections reader writer iter net ip uri fields fieldgen checksum digest http riscv_virt atomic ring scheduler frames sv39 elf64 ui ui_local child)
+foreach(module text bytes numbers json csv result option list collections reader writer iter net ip uri fields fieldgen checksum digest http riscv_virt atomic ring scheduler frames sv39 elf64 ui ui_local child storage testing)
     set(source "${PROJECT_SOURCE_DIR}/stdlib/std/${module}.lsyn")
     list(APPEND sdk_inputs "share/syntrel/stdlib/std/${module}.lsyn")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")

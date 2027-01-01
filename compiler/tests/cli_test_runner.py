@@ -157,6 +157,29 @@ function no_output():
     denied = run("test", "cases.lsyn", status=1)
     assert "E_TEST" in denied.stderr and "requires I/O" in denied.stderr and "unexpected" not in denied.stdout, denied
 
+    # The same generic call is pure for the memory file and requires I/O
+    # for the host file. A test double never grants access to the latter.
+    cases.write_text("""from std.storage import JournalFile, LocalFile, Write
+from std.testing import file
+
+function save[F: JournalFile](inout target: F) -> Result[Bool, FileError]:
+    return target.publish(Write.Append(b"data"), 0, b"")
+
+@test
+function memory():
+    var target = file()
+    assert save(inout target) == Ok(true)
+    assert target.contents() == b"data"
+
+@test
+function disk():
+    var target = LocalFile("forbidden.log")
+    ignore save(inout target)
+""")
+    denied = run("test", "cases.lsyn", status=1)
+    assert "PASS cases.lsyn memory" in denied.stdout and "FAIL cases.lsyn disk" in denied.stderr, denied
+    assert "requires I/O" in denied.stderr and not (root / "forbidden.log").exists(), denied
+
     cases.write_text("""type Transform = (Int) -> Int effects []
 
 function offset(n: Int) -> Transform:

@@ -1038,6 +1038,10 @@ if(UNIX AND Python3_Interpreter_FOUND)
     set_tests_properties(cli_edge_contract PROPERTIES TIMEOUT 90)
     add_test(NAME cli_edge_http COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/examples/edge/http/native_check.py" "$<TARGET_FILE:syntrel>" "$<TARGET_FILE:edge-workers>")
+    add_test(NAME cli_kv_interrupt COMMAND syntrel test --both tests/interrupt_test.lsyn)
+    add_test(NAME cli_kv_interrupt_aot COMMAND syntrel test --aot tests/interrupt_test.lsyn)
+    set_tests_properties(cli_kv_interrupt cli_kv_interrupt_aot PROPERTIES
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/examples/kv" TIMEOUT 90)
     add_test(NAME cli_kv COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/examples/kv/check.py" "$<TARGET_FILE:syntrel>" journal)
     add_test(NAME cli_kv_index COMMAND "${Python3_EXECUTABLE}" -B
