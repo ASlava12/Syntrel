@@ -1,0 +1,383 @@
+{
+  "revision": null,
+  "cli_sha256": "c31ac5453ad4e6e8244df9d0bfbaeb884d4757525b974b39eabc1b45b12be86a",
+  "probe": "task_borrow.lsyn:trial",
+  "host": {
+    "system": "Darwin",
+    "machine": "arm64",
+    "ctest_exit": 0,
+    "tests": {
+      "runtime_asan_ubsan": "passed",
+      "runtime_tsan": "passed",
+      "aot_asan": "passed",
+      "native_result_asan": "passed",
+      "aot_tsan": "passed"
+    }
+  },
+  "targets": {
+    "js-wasm": {
+      "triple": "wasm32-unknown-unknown",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 4687
+    },
+    "wasip1-wasm": {
+      "triple": "wasm32-unknown-wasi",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 4687
+    },
+    "plan9-386": {
+      "triple": "i686-unknown-plan9",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6276
+    },
+    "plan9-x64": {
+      "triple": "x86_64-unknown-plan9",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6208
+    },
+    "plan9-arm": {
+      "triple": "armv7-unknown-plan9-eabi",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6552
+    },
+    "macos-arm64": {
+      "triple": "arm64-apple-macosx11.0",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5552
+    },
+    "macos-x64": {
+      "triple": "x86_64-apple-macosx11.0",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5328
+    },
+    "linux-386": {
+      "triple": "i686-unknown-linux-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 7144
+    },
+    "linux-s390x": {
+      "triple": "s390x-unknown-linux-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6472
+    },
+    "linux-arm64": {
+      "triple": "aarch64-unknown-linux-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6408
+    },
+    "linux-x64": {
+      "triple": "x86_64-unknown-linux-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184
+    },
+    "linux-arm": {
+      "triple": "armv7-unknown-linux-gnueabihf",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6536
+    },
+    "android-arm": {
+      "triple": "armv7-unknown-linux-android24",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6472
+    },
+    "linux-mips64le": {
+      "triple": "mips64el-unknown-linux-gnuabi64",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 9336
+    },
+    "linux-mips64": {
+      "triple": "mips64-unknown-linux-gnuabi64",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 9336
+    },
+    "linux-mipsle": {
+      "triple": "mipsel-unknown-linux-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "unsupported",
+      "reason": "error[E_TARGET]: MIPS O32 packed functions support only the bigint, blob, list and float runtimes"
+    },
+    "linux-mips": {
+      "triple": "mips-unknown-linux-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "unsupported",
+      "reason": "error[E_TARGET]: MIPS O32 packed functions support only the bigint, blob, list and float runtimes"
+    },
+    "riscv64-none": {
+      "triple": "riscv64-unknown-none-elf",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "unsupported",
+      "reason": "error[E_TARGET]: riscv64-unknown-none-elf cannot use runtime blob via trial"
+    },
+    "riscv64-virt": {
+      "triple": "riscv64-virt-none-elf",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "unsupported",
+      "reason": "error[E_TARGET]: riscv64-virt-none-elf cannot use runtime blob via trial"
+    },
+    "linux-riscv64": {
+      "triple": "riscv64-unknown-linux-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6176
+    },
+    "linux-loong64": {
+      "triple": "loongarch64-unknown-linux-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 7064
+    },
+    "aix-ppc64": {
+      "triple": "powerpc64-ibm-aix7.2.0.0",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6488
+    },
+    "linux-ppc64": {
+      "triple": "powerpc64-unknown-linux-musl",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 7128
+    },
+    "linux-ppc64le": {
+      "triple": "powerpc64le-unknown-linux-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6984
+    },
+    "illumos-x64": {
+      "triple": "x86_64-unknown-solaris",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6104
+    },
+    "solaris-x64": {
+      "triple": "x86_64-unknown-solaris2.11",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6104
+    },
+    "dragonfly-x64": {
+      "triple": "x86_64-unknown-dragonfly",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184
+    },
+    "freebsd-386": {
+      "triple": "i686-unknown-freebsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6584
+    },
+    "freebsd-x64": {
+      "triple": "x86_64-unknown-freebsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184
+    },
+    "freebsd-arm64": {
+      "triple": "aarch64-unknown-freebsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6408
+    },
+    "netbsd-386": {
+      "triple": "i686-unknown-netbsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6584
+    },
+    "netbsd-x64": {
+      "triple": "x86_64-unknown-netbsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184
+    },
+    "netbsd-arm64": {
+      "triple": "aarch64-unknown-netbsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6408
+    },
+    "openbsd-386": {
+      "triple": "i686-unknown-openbsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6584
+    },
+    "openbsd-x64": {
+      "triple": "x86_64-unknown-openbsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184
+    },
+    "openbsd-arm64": {
+      "triple": "aarch64-unknown-openbsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6408
+    },
+    "freebsd-arm": {
+      "triple": "armv7-unknown-freebsd-gnueabihf",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6536
+    },
+    "netbsd-arm": {
+      "triple": "armv7-unknown-netbsd-eabihf",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6640
+    },
+    "openbsd-arm": {
+      "triple": "armv7-unknown-openbsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6532
+    },
+    "openbsd-ppc64": {
+      "triple": "powerpc64-unknown-openbsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 7128
+    },
+    "openbsd-riscv64": {
+      "triple": "riscv64-unknown-openbsd",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6176
+    },
+    "windows-arm64": {
+      "triple": "aarch64-pc-windows-msvc",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5326
+    },
+    "windows-x64": {
+      "triple": "x86_64-pc-windows-msvc",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5295
+    },
+    "windows-386": {
+      "triple": "i686-w64-windows-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6286
+    },
+    "windows-arm64-gnu": {
+      "triple": "aarch64-w64-windows-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5326
+    },
+    "windows-x64-gnu": {
+      "triple": "x86_64-w64-windows-gnu",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5308
+    },
+    "android-386": {
+      "triple": "i686-linux-android24",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 7144
+    },
+    "android-arm64": {
+      "triple": "aarch64-linux-android24",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6408
+    },
+    "android-x64": {
+      "triple": "x86_64-linux-android24",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184
+    },
+    "ios-arm64": {
+      "triple": "arm64-apple-ios15.0",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5552
+    },
+    "ios-simulator-arm64": {
+      "triple": "arm64-apple-ios15.0-simulator",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5552
+    },
+    "ios-simulator-x64": {
+      "triple": "x86_64-apple-ios15.0-simulator",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5056
+    }
+  }
+}

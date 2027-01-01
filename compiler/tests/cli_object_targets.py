@@ -322,8 +322,10 @@ function boot(x: UInt[64]) -> UInt[64]:
         board = source.parents[1] / "kernel/riscv64/pages.lsyn"
         for target in (virt, targets[virt]):
             rows = run("emit-object", board, "boot", obj, target, "--report").splitlines()
+            # frame() shifts UInt[64] by the constant 12, so exactly one
+            # shift check is proved unnecessary. Keep the report exhaustive.
             assert rows == ["target\triscv64-virt-none-elf", "entry\tsyntrel_entry",
-                            f"object_bytes\t{obj.stat().st_size}"], rows
+                            f"object_bytes\t{obj.stat().st_size}", "shift_checks_elided\t1"], rows
             data = obj.read_bytes()
             check_header(virt, data)
             # fence iorw, iorw (0x0ff0000f) on each side of both MMIO operations.

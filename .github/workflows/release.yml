@@ -109,7 +109,7 @@ jobs:
           set -eu
           llvm_bin=$("$LLVM_CONFIG" --bindir)
           export PATH="$llvm_bin:$PATH"
-          python3 compiler/check-sanitizers.py build
+          python3 compiler/check-sanitizers.py build --matrix
 
       # Keep the general suite independent of the safety result (ADR 353, 1340).
       - name: Test
@@ -152,6 +152,7 @@ jobs:
             sdk-version.json
             ctest-results.xml
             build/sanitizers.xml
+            build/safety-matrix.json
             build/Testing/Temporary/LastTest.log
           if-no-files-found: warn
           retention-days: 30
