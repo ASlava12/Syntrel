@@ -1,0 +1,61 @@
+interface Counter:
+    function add(inout self: Self, borrow other: Self) -> Unit
+
+interface Finished extends Counter:
+    function finish(take self: Self) -> Int
+
+struct Box:
+    var n: Int
+
+extend Box:
+    function add(inout self: Self, borrow other: Self) -> Unit:
+        self.n += other.n
+
+    function finish(take self: Self) -> Int:
+        return self.n
+
+function increase[T: Finished](inout dest: T, borrow source: T):
+    dest.add(source)
+
+function extract[T: Finished](take value: T) -> Int:
+    return T.finish(take value)
+
+var a = Box(1)
+var b = Box(2)
+increase(inout a, b)
+assert a.n == 3
+assert b.n == 2
+assert extract(take a) == 3
+
+interface Lookup[Item]:
+    function read(borrow self: Self, share extra: Shared[Int]) -> Item
+
+extend Box:
+    function read(borrow self: Self, share extra: Shared[Int]) -> Int:
+        return self.n + extra.get()
+
+function lookup[Item, S: Lookup[Item]](borrow s: S, share extra: Shared[Int]) -> Item:
+    return s.read(share extra)
+
+val extra = Shared(5)
+assert lookup(b, share extra) == 7
+assert extra.get() == 5
+assert b.n == 2
+
+interface Final[Item]:
+    function finish(take self: Self) -> Item
+
+struct Wrap[A]:
+    data: A
+
+extend[A] Wrap[A]:
+    function finish(take self: Self) -> A:
+        return self.data
+
+function unwrap[Item, T: Final[Item]](take value: T) -> Item:
+    return T.finish(self = take value)
+
+val first = Wrap(42)
+val second = Wrap("hello")
+assert unwrap(take first) == 42
+assert unwrap(take second) == "hello"

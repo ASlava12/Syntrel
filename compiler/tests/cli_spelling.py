@@ -318,8 +318,8 @@ val pack = Pack(1)
     indirect = "val inc: (Int) -> Int effects [] = x => x + 1\n"
     excess(indirect + "val n = inc(1, 300)", "function value expects 1 argument, got 2")
     missing(indirect + "val n = inc()", "function value expects 1 argument, got 0")
-    excess('ignore process.capture("app", [], 10, "", 300)', "'process.capture' accepts at most 4 arguments, got 5")
-    excess('ignore process.pipeline([], 10, "", 300)', "'process.pipeline' accepts at most 3 arguments, got 4")
+    excess('ignore process.capture("app", [], 10, b"", 1024, 300)', "'process.capture' accepts at most 5 arguments, got 6")
+    excess('ignore process.pipeline([], 10, b"", 1024, 300)', "'process.pipeline' accepts at most 4 arguments, got 5")
     for args, label, expected in (
         ("width = 1, 2, 300", "2", "positional argument follows a named argument"),
         ("1, 2, widht = 3", "widht", "unknown parameter or field 'widht'"),

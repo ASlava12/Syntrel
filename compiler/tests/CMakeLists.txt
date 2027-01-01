@@ -724,6 +724,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_task_take COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_task_take.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_task_take PROPERTIES TIMEOUT 180)
+    add_test(NAME cli_interface_ownership COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_interface_ownership.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_interface_ownership PROPERTIES TIMEOUT 90)
     add_test(NAME cli_ownership_conditions COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_ownership_conditions.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_ownership_conditions PROPERTIES TIMEOUT 150)

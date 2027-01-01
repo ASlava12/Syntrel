@@ -6443,6 +6443,37 @@ return match mean(stats):
 
 Когда числа равны `12` и `-4`, результат — `8/2`. Порядок значений в паре здесь важен. Если у компонентов одинаковые типы и легко перепутать порядок, удобно дать им имена в структуре.
 
+### Как передать владение методу интерфейса
+
+Сохраните пример в `finish.lsyn` и выполните `syntrel start finish.lsyn`.
+
+```syntrel
+interface Finished:
+    function finish(take self: Self) -> Int
+
+struct Box:
+    n: Int
+
+extend Box:
+    function finish(take self: Self) -> Int:
+        return self.n
+
+function extract[T: Finished](take value: T) -> Int:
+    return T.finish(take value)
+
+val box = Box(42)
+assert extract(take box) == 42
+```
+
+Вызов `extract(take box)` передаёт значение в функцию. Внутри неё
+`T.finish(take value)` передаёт это значение методу. Для `Box` компилятор
+выбирает `Box.finish`. Обычная запись `value.finish()` не передаёт владение.
+
+Добавьте в конец `assert box.n == 42` и выполните `syntrel check finish.lsyn`.
+Ошибка `E_MOVE` покажет повторное чтение и место передачи. Уберите последнюю
+строку и замените `take self` на `borrow self` только внутри `extend Box`.
+Теперь `E_INTERFACE` укажет на расхождение режимов у `self`.
+
 ### Как скрыть внутренний тип
 
 Предположим, вы пишете модуль истории измерений. Читателю достаточно уметь записать измерение и узнать количество записей. Формат записи можно оставить внутри модуля. Сохраните этот код в `history.lsyn`.

@@ -790,6 +790,32 @@ Type builtin_cursor_type(const Signatures& signatures,const Type& type,Limits li
     }
     return cursor;
 }
+static std::string_view mode_keyword(ParameterMode mode) {
+    switch (mode) {
+    case ParameterMode::Inout:return "inout";
+    case ParameterMode::Take:return "take";
+    case ParameterMode::Share:return "share";
+    case ParameterMode::Borrow:return "borrow";
+    case ParameterMode::Value:return {};
+    }
+    return {};
+}
+// Show the first ownership mismatch only when the parameters line up.
+// An empty modes vector represents an ordinary by-value signature.
+std::string mode_mismatch(const Signature& expected,const Signature& actual,bool inherited=false) {
+    if (expected.parameters.size()!=actual.parameters.size() || expected.names!=actual.names) return {};
+    auto describe=[](ParameterMode mode) {
+        return mode==ParameterMode::Value?std::string("by value"):"'"+std::string(mode_keyword(mode))+"'";
+    };
+    for (std::size_t i=0;i<expected.parameters.size();++i) {
+        if (expected.mode(i)==actual.mode(i)) continue;
+        auto name=i<expected.names.size()?"'"+expected.names[i]+"'":"#"+std::to_string(i+1);
+        auto first=describe(expected.mode(i)),second=describe(actual.mode(i));
+        if (inherited) return ". Parameter "+name+" has conflicting modes "+first+" and "+second;
+        return ". Parameter "+name+" expects "+first+", found "+second;
+    }
+    return {};
+}
 // Type and ownership contract equality is separate from effect-bound
 // subtyping. Absence on a bodyless interface means no constraint; absence
 // on a concrete method requires actual inference before proof publication.
@@ -908,8 +934,11 @@ void check_conformance_step(const Signatures& signatures,const Type& target,cons
             continue;
         }
         if (!actual || actual->signature->type_parameters.size()!=actual->owner_arguments.size() ||
-            !method_contract_compatible(owner_contract(*actual,span),expected))
-            fail("E_INTERFACE","type "+target.display()+" does not satisfy '"+interface.display()+"': missing or incompatible method '"+method+"'",span);
+            !method_contract_compatible(owner_contract(*actual,span),expected)) {
+            auto mismatch=actual?mode_mismatch(expected,*actual->signature):std::string{};
+            auto reason=mismatch.empty()?"missing or incompatible method '":"incompatible method '";
+            fail("E_INTERFACE","type "+target.display()+" does not satisfy '"+interface.display()+"': "+reason+method+"'"+mismatch,span);
+        }
         consult(actual->key,*actual->signature);
         if (expected.effect_upper && effect_proof) effect_proof(*actual,*expected.effect_upper,span);
         for (std::size_t i=0;i<actual->signature->constraints.size();++i) {
@@ -2069,6 +2098,20 @@ class TypeResolver {
         stack_.check();
         if (nesting>expression_capacity_) fail("E_LIMIT","HIR nesting budget exceeded",e.span);
         if (e.target) e.target=type(*e.target,e.span,params);
+        // Carry the owner through the same bounded substitution as casts.
+        // T is a type parameter, not a module or a concrete constructor.
+        else if (e.kind==ExprKind::Call && !params.empty() && !e.args.empty() &&
+                 e.args.front().argument_mode==ParameterMode::Take) {
+            auto dot=e.name.find('.');
+            if (dot!=std::string::npos && dot==e.name.rfind('.')) {
+                auto root=e.name.substr(0,dot);
+                if (params.contains(root)) {
+                    if (!e.owner_specialization.empty())
+                        fail("E_TYPE","a type parameter is not a type constructor",e.span);
+                    e.target=type(Type::named(root,{}),e.span,params);
+                }
+            }
+        }
         for (auto& p:e.lambda_parameters) if (p.annotation) p.annotation=type(*p.annotation,p.span,params);
         // BinaryHeader field widths become literals after constant resolution.
         // No temporary array is materialized to query its length.
@@ -2171,7 +2214,8 @@ class TypeResolver {
             if (added) return true;
             auto& prior=entry->second;
             if (prior.schema!=contract.schema && *prior.schema!=*contract.schema) {
-                auto message="conflicting inherited contracts for method '"+name+"'";
+                auto message="conflicting inherited contracts for method '"+name+"'"+
+                    mode_mismatch(*prior.schema,*contract.schema,true);
                 if (prior.span==contract.span && prior.via && contract.via)
                     fail("E_INTERFACE",message,contract.via->span,
                          {{"other inheritance path",prior.via->span},{"shared method declared here",contract.span}});
@@ -2570,7 +2614,8 @@ class TypeResolver {
                     fail("E_INTERFACE","implementation of '"+interface_type(impl.interface).display()+"' for "+impl.target.display()+" is missing method '"+name+"'",impl.span,{{"required method",contract.span}});
                 if (actual->signature->type_parameters.size()!=actual->owner_arguments.size() ||
                     !method_contract_compatible(owner_contract(*actual,contract.span),expected))
-                    fail("E_INTERFACE","method '"+name+"' does not match interface '"+interface_type(impl.interface).display()+"' for "+impl.target.display(),impl.span,{{"required method",contract.span}});
+                    fail("E_INTERFACE","method '"+name+"' does not match interface '"+interface_type(impl.interface).display()+"' for "+impl.target.display()+
+                         mode_mismatch(expected,*actual->signature),impl.span,{{"required method",contract.span}});
                 if (expected.effect_upper) {
                     if (impl.generics.empty() || actual->owner_arguments.empty())
                         effect_proof(*actual,*expected.effect_upper,contract.span);
@@ -6126,7 +6171,7 @@ private:
                             if (shape && ref.nominal=="Input" && member=="next")
                                 hint=reader_search_hint(callee,concrete.result);
                             fail("E_INTERFACE","method '"+member+"' of "+inferred[i]->display()+
-                                " conflicts with inferred interface "+describe(ref)+hint,span);
+                                " conflicts with inferred interface "+describe(ref)+mode_mismatch(expected,concrete)+hint,span);
                         }
                     }
                     if (cache && std::ranges::all_of(positions,[&](unsigned j){
@@ -6547,16 +6592,6 @@ private:
         if (shortened)
             return forwarding_callback(span,nesting,type,{resolved_name,std::move(forwarded),span,input.name});
         return {ExprKind::FunctionRef,std::move(type),{}, {},std::move(target),{},span};
-    }
-    static std::string_view mode_keyword(ParameterMode mode) {
-        switch (mode) {
-        case ParameterMode::Inout:return "inout";
-        case ParameterMode::Take:return "take";
-        case ParameterMode::Share:return "share";
-        case ParameterMode::Borrow:return "borrow";
-        case ParameterMode::Value:return {};
-        }
-        return {};
     }
     static Span mode_site(const Expr& arg) {
         if (arg.argument_mode_begin==UINT64_MAX || arg.argument_mode==ParameterMode::Value) return arg.span;
@@ -7610,6 +7645,28 @@ private:
     Expression resolve_call(const Expr& input,std::size_t nesting,const Type* expected,bool bare=false,
                             std::optional<Expression> receiver={},std::vector<Type> owner_arguments={},bool acquire=false) {
         const auto& s=input.span;
+        auto consume=[&](BoundMethod& method,const Type& target,std::optional<Expression> object) {
+            if (!input.labels.empty() && !input.labels[0].empty() && input.labels[0]!="self")
+                fail("E_ARGUMENT","consuming receiver must be the first explicit argument",input.args[0].span);
+            if (!object) object=call_argument(input.args[0],nesting+1,&target);
+            expect(object->type,target,object->span);
+            auto call=input;
+            call.name=method.key;
+            call.target.reset();
+            call.owner_specialization.clear();
+            return resolve_call(call,nesting,expected,false,std::move(object),std::move(method.owner_arguments));
+        };
+        if (!receiver && input.target && input.kind==ExprKind::Call) {
+            auto dot=input.name.find('.');
+            if (dot==std::string::npos || input.args.empty() || input.args[0].argument_mode!=ParameterMode::Take)
+                fail("E_HIR","invalid consuming method target",s);
+            auto member=input.name.substr(dot+1);
+            auto method=find_method(signatures_,*input.target,member,s,
+                [&](const auto& key,const auto& sig){consult(key,sig,true);},true,&conformance_work_,limits_.interface_checks);
+            if (!method || method->signature->mode(0)!=ParameterMode::Take)
+                fail("E_ACCESS","type "+input.target->display()+" has no method '"+member+"' with a 'take self' receiver",input.callee_span());
+            return consume(*method,*input.target,{});
+        }
         if (!receiver && !bare) if (auto alias=generic_alias(input.name)) {
             if (!input.owner_specialization.empty()) fail("E_INFER","a function has no owner type arguments",s);
             auto found=signatures_.find(alias->target);
@@ -7684,15 +7741,9 @@ private:
                     auto method=find_method(signatures_,*target,name.substr(dot+1),s,
                         [&](const auto& key,const auto& sig){consult(key,sig,true);},true,&conformance_work_,limits_.interface_checks);
                     if (method && method->signature->mode(0)==ParameterMode::Take) {
-                        if (!input.labels.empty() && !input.labels[0].empty() && input.labels[0]!="self")
-                            fail("E_ARGUMENT","consuming receiver must be the first explicit argument",input.args[0].span);
-                        if (!object) object=call_argument(input.args[0],nesting+1,&*target);
-                        expect(object->type,*target,object->span);
-                        auto call=input;
-                        call.name=method->key;call.owner_specialization.clear();
                         consult(owner->first,owner->second,true);
                         attempt.commit();
-                        return resolve_call(call,nesting,expected,false,std::move(object),std::move(method->owner_arguments));
+                        return consume(*method,*target,std::move(object));
                     }
                 }
             }
@@ -9436,7 +9487,8 @@ private:
             fail("E_HIR","unexpected slice mask",s);
         if (input.kind != ExprKind::Literal && input.literal)
             fail("E_HIR", "unexpected literal payload", s);
-        if (input.kind != ExprKind::Cast && input.kind!=ExprKind::Array && input.kind!=ExprKind::List && input.kind!=ExprKind::ListToArray && input.target)
+        if (input.target && input.kind!=ExprKind::Cast && input.kind!=ExprKind::Array &&
+            input.kind!=ExprKind::List && input.kind!=ExprKind::ListToArray && input.kind!=ExprKind::Call)
             fail("E_HIR", "unexpected conversion target",s);
         if (input.kind != ExprKind::FloatLiteral && input.kind != ExprKind::Name && input.kind != ExprKind::Call && input.kind!=ExprKind::Field && input.kind!=ExprKind::MemberCall && !input.name.empty())
             fail("E_HIR", "unexpected name payload", s);
