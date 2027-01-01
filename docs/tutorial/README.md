@@ -4277,6 +4277,30 @@ function size(n: UInt[64]) -> UInt[64]:
 по-прежнему зависят от одного числа полей. Теперь замените `2 * n`
 на `n + n` в `payload_length` и проверьте, что оценка сохраняется.
 
+### Как проверить длину с учётом свободного места
+
+Сохраните пример в `remaining.lsyn`. Первые `n` байт заняты,
+остальные дополняют пакет до длины массива.
+
+```lsyn
+function remaining(capacity: UInt[64], n: UInt[64]) -> UInt[64]:
+    return capacity - n
+
+function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    return block.to_bytes(n + remaining(block.length(), n))
+
+val block = array.fill(65 as UInt[8], 32)
+assert pack(block, 12).byte_length() == 32
+```
+
+Запустите `syntrel check --data-cost remaining.lsyn`. Отчёт покажет
+`payload copied: 32 bytes`. Когда заняты 12 байт, остаются 20.
+Сумма равна 32 при любом допустимом `n`.
+
+Замените 12 на 33 и выполните `syntrel start remaining.lsyn`.
+Вычитание `32 - 33` завершится с `E_OVERFLOW` ещё до копирования.
+Оценка в отчёте относится к успешному выполнению операции.
+
 ### Как извлечь часть пакета
 
 В заголовке пакета часто указана длина данных. Когда начало уже

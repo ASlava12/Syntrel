@@ -2994,6 +2994,54 @@ assert pack(block, 2, 15, true).byte_length() == 6
             run(mode, "--optimize-data", source, error="E_OVERFLOW")
 
     check_shared_length_calls()
+
+    def check_subtracted_lengths():
+        def sample(formula, expr, n, result, guard=""):
+            return f"""function size(n: UInt[64]) -> UInt[64]:
+    return {formula}
+
+function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    {guard}
+    return block.to_bytes({expr})
+
+val block = array.fill(65 as UInt[8], 32)
+assert pack(block, {n}).byte_length() == {result}
+"""
+
+        for formula, expr, n, result, expected in [
+                ("2 * n - 1", "n + size(n)", 11, 32, "2 to 32 bytes on success | step: 3 bytes"),
+                ("n - 7", "n + size(n)", 7, 7, "7 to 31 bytes on success | step: 2 bytes"),
+                ("32 - n", "n + size(n)", 15, 32, "payload copied: 32 bytes"),
+                ("32 - n", "size(n) - n", 15, 2, "at most 32 bytes on success | step: 2 bytes"),
+                ("32 - n", "size(size(n)) + n", 12, 24, "at most 32 bytes on success | step: 2 bytes"),
+                ("n - 1", "n + 2 * size(n)", 8, 22, "1 to 31 bytes on success | step: 3 bytes")]:
+            code = sample(formula, expr, n, result)
+            report = plan_for(code)
+            assert expected in report, (formula, expr, report)
+            run("start", source)
+        for formula, guard, n, expected in [
+                ("32 - n", "size(n) - n <= 6", 15, "13 to 16 bytes"),
+                ("n - 7", "n + size(n) <= 13", 8, "7 to 10 bytes"),
+                ("2 * n - 1", "n + size(n) <= 32", 10, "1 to 11 bytes")]:
+            report = plan_for(sample(formula, "n", n, n, "requires " + guard))
+            assert expected in report, (formula, guard, report)
+            run("start-jit", source)
+
+        # n + (n-1) fits at 2**63 even though 2*n would overflow.
+        high = sample("n - 1", "n - 9223372036854775807", 2**63, 1,
+                      "requires n + size(n) == 18446744073709551615")
+        plan = plan_for(high, "--optimize-data")
+        assert "payload copied: 1 bytes" in plan, plan
+        for mode in ("start", "start-jit"):
+            source.write_text(high)
+            run(mode, "--optimize-data", source)
+            for code in (sample("32 - n", "n + size(n)", 33, 32),
+                         sample("n - 7", "n + size(n)", 4, 1),
+                         sample("2 * n - 1", "size(n) - n", 2**63, 0)):
+                source.write_text(code)
+                run(mode, "--optimize-data", source, error="E_OVERFLOW")
+
+    check_subtracted_lengths()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:

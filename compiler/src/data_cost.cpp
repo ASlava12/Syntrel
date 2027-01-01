@@ -1211,15 +1211,79 @@ struct PrefixLinear {
     enum Kind { Sum, MinusOffset, Decreasing } kind=Sum;
     bool operator==(const PrefixLinear&) const=default;
 
-    // Substitute the argument of a call into k*x+c. Only publish
-    // representable coefficients, without changing checked evaluation.
+    // Combining two signed magnitudes needs room for a full product and
+    // an offset. This arithmetic is confined to the analysis.
+    llvm::APInt coefficient() const {
+        llvm::APInt n(130,scale);
+        return kind==Decreasing?-n:n;
+    }
+    llvm::APInt constant() const {
+        llvm::APInt n(130,offset);
+        return kind==MinusOffset?-n:n;
+    }
+    static std::optional<PrefixLinear> make(Reg r,llvm::APInt k,llvm::APInt c) {
+        bool decreasing=k.isNegative(),minus=c.isNegative();
+        if (minus && (decreasing || k.isZero())) return {};
+        if (decreasing) k=-k;
+        if (minus) c=-c;
+        if (k.getActiveBits()>64 || c.getActiveBits()>64) return {};
+        return PrefixLinear{r,k.getZExtValue(),c.getZExtValue(),decreasing?Decreasing:minus?MinusOffset:Sum};
+    }
+
     bool substitute(const PrefixLinear& arg) {
-        if (kind!=Sum || arg.kind!=Sum || !scale || !arg.scale ||
-            arg.scale>UINT64_MAX/scale || arg.offset>(UINT64_MAX-offset)/scale) return false;
-        offset+=scale*arg.offset;
-        scale*=arg.scale;
-        root=arg.root;
+        if (!scale || !arg.scale) return false;
+        if (kind==Sum && arg.kind==Sum) {
+            if (arg.scale>UINT64_MAX/scale || arg.offset>(UINT64_MAX-offset)/scale) return false;
+            offset+=scale*arg.offset;
+            scale*=arg.scale;
+            root=arg.root;
+            return true;
+        }
+        auto k=coefficient();
+        auto form=make(arg.root,k*arg.coefficient(),k*arg.constant()+constant());
+        if (!form) return false;
+        *this=*form;
         return true;
+    }
+
+    // k*x-c = k*(x-pivot)+base. For every successful evaluation x is
+    // at least pivot. Computing k*x first could overflow even on that path.
+    auto rebase() const {
+        auto rem=offset%scale;
+        return std::pair{offset/scale+(rem!=0),rem?scale-rem:0};
+    }
+
+    // Intersect the input with the preimage of a successful result.
+    // Consider every part separately before merging the alternatives.
+    bool restrict_input(PrefixRange& input,const PrefixRange& output) const {
+        if (!scale) {
+            auto constant=PrefixRange{offset,offset};
+            return constant.intersect(output);
+        }
+        std::uint64_t pivot=0,base=offset;
+        if (kind==MinusOffset) {
+            auto rebased=rebase();
+            pivot=rebased.first;
+            base=rebased.second;
+        }
+        PrefixRange::Parts intervals;
+        output.each([&](auto lo,auto hi) {
+            if (kind==Decreasing) {
+                if (lo>base) return;
+                std::swap(lo,hi);
+                lo=lo>base?0:base-lo;
+                hi=base-hi;
+            } else {
+                if (hi<base) return;
+                lo=lo<base?0:lo-base;
+                hi-=base;
+            }
+            auto first=lo/scale+(lo%scale!=0),last=hi/scale;
+            if (first<=last && first<=UINT64_MAX-pivot)
+                intervals.emplace_back(first+pivot,last>UINT64_MAX-pivot?UINT64_MAX:last+pivot);
+        });
+        PrefixRange allowed;
+        return allowed.assign(std::move(intervals)) && input.intersect(allowed);
     }
 };
 using LinearFacts=std::unordered_map<Reg,PrefixLinear>;
@@ -1235,47 +1299,40 @@ PrefixLinear linear_term(Reg r,const LinearFacts& terms,const auto& defs,const a
         auto it=defs.find(t.root);
         if (it==defs.end()) break;
         const auto& inst=*it->second;
-        if (inst.op!=Op::Mul && inst.op!=Op::Add) break;
+        if (inst.op!=Op::Mul && inst.op!=Op::Add && inst.op!=Op::Sub) break;
         auto next=origin(inst.operands[0]),constant=origin(inst.operands[1]);
         // A guard may also have fixed the argument (e.g. n == 0).
         // Prefer a literal coefficient so 2*n and n*2 retain the same root.
-        if (!get(constant).single() || (defs.contains(next) && defs.at(next)->op==Op::Constant))
-            std::swap(next,constant);
+        bool reversed=!get(constant).single() || (defs.contains(next) && defs.at(next)->op==Op::Constant);
+        if (reversed) std::swap(next,constant);
         auto value=get(constant);
         if (!value.single()) break;
-        if (inst.op==Op::Mul) {
-            if (!value.lo || t.scale>UINT64_MAX/value.lo) break;
-            t.scale*=value.lo;
-        } else {
-            if (value.lo>(UINT64_MAX-t.offset)/t.scale) break;
-            t.offset+=t.scale*value.lo;
-        }
-        t.root=next;
+        PrefixLinear inner{next,1,value.lo};
+        if (inst.op==Op::Mul) inner={next,value.lo};
+        if (inst.op==Op::Sub)
+            inner.kind=reversed?PrefixLinear::Decreasing:value.lo?PrefixLinear::MinusOffset:PrefixLinear::Sum;
+        if (!t.substitute(inner)) break;
     }
     return t;
 }
 
 std::optional<PrefixLinear> shared_linear(Op op,Reg x,Reg y,const LinearFacts& terms,const auto& defs,
-                                          const auto& origin,const auto& get) {
+                                          const auto& origin,const auto& get,PrefixRange& input) {
     if (op!=Op::Add && op!=Op::Sub) return {};
-    if (x==y) return PrefixLinear{x,op==Op::Add?2u:0u};
-    if (get(x).single() || get(y).single()) return {};
+    if (x==y) {
+        input=get(x);
+        return PrefixLinear{x,op==Op::Add?2u:0u};
+    }
     auto a=linear_term(x,terms,defs,origin,get);
     auto b=linear_term(y,terms,defs,origin,get);
     if (a.root!=b.root) return {};
-    if (op==Op::Sub) {
-        if (a.scale<b.scale) {
-            if (a.offset<b.offset) return {};
-            return PrefixLinear{a.root,b.scale-a.scale,a.offset-b.offset,PrefixLinear::Decreasing};
-        }
-        if (a.offset<b.offset) {
-            if (a.scale==b.scale) return {};
-            return PrefixLinear{a.root,a.scale-b.scale,b.offset-a.offset,PrefixLinear::MinusOffset};
-        }
-        return PrefixLinear{a.root,a.scale-b.scale,a.offset-b.offset};
-    }
-    if (a.scale>UINT64_MAX-b.scale || a.offset>UINT64_MAX-b.offset) return {};
-    return PrefixLinear{a.root,a.scale+b.scale,a.offset+b.offset};
+    // The combined expression alone can hide a failed subtraction:
+    // n+(n-7) requires n>=7 even though 2*n-7 fits from n=4.
+    input=get(a.root);
+    if (!a.restrict_input(input,get(x)) || !b.restrict_input(input,get(y))) return {};
+    if (op==Op::Sub)
+        return PrefixLinear::make(a.root,a.coefficient()-b.coefficient(),a.constant()-b.constant());
+    return PrefixLinear::make(a.root,a.coefficient()+b.coefficient(),a.constant()+b.constant());
 }
 
 PrefixRange prefix_arithmetic(Op op,Reg x,Reg y,Reg result_id,LinearFacts& terms,const auto& defs,const auto& origin,const auto& get) {
@@ -1285,14 +1342,22 @@ PrefixRange prefix_arithmetic(Op op,Reg x,Reg y,Reg result_id,LinearFacts& terms
     }
     if (x==y && op==Op::Sub) return {0,0};
     auto result=get(x).arithmetic(op,get(y));
-    if (auto form=shared_linear(op,x,y,terms,defs,origin,get)) {
-        if (form->kind==PrefixLinear::Sum && form->scale) terms.emplace(result_id,*form);
-        auto [root,k,c,kind]=*form;
-        auto correlated=get(root).arithmetic(Op::Mul,{k,k});
+    PrefixRange input;
+    if (auto form=shared_linear(op,x,y,terms,defs,origin,get,input)) {
+        if (form->scale) terms.emplace(result_id,*form);
+        auto k=form->scale,c=form->offset;
+        auto kind=form->kind;
+        if (kind==PrefixLinear::MinusOffset) {
+            auto [pivot,base]=form->rebase();
+            if (!input.intersect({pivot,UINT64_MAX})) return result;
+            input=input.arithmetic(Op::Sub,{pivot,pivot});
+            c=base;
+        }
+        auto correlated=input.arithmetic(Op::Mul,{k,k});
         if (kind==PrefixLinear::Decreasing)
             correlated=PrefixRange{c,c}.arithmetic(Op::Sub,correlated);
         else if (c)
-            correlated=correlated.arithmetic(kind==PrefixLinear::Sum?Op::Add:Op::Sub,{c,c});
+            correlated=correlated.arithmetic(Op::Add,{c,c});
         // Keep tighter bounds already established on either operand.
         if (correlated.intersect(result)) return correlated;
     }
@@ -1513,30 +1578,9 @@ bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const LinearFact
             inst.op!=Op::FloorDiv && inst.op!=Op::Mod) continue;
         const auto x=origin(inst.operands[0]),y=origin(inst.operands[1]);
         const auto a=read(x),b=read(y),z=read(r);
-        if (auto form=shared_linear(inst.op,x,y,terms,defs,origin,read);form && form->scale) {
-            auto [root,k,c,kind]=*form;
-            PrefixRange::Parts intervals;
-            z.each([&](auto lo,auto hi) {
-                // Invert the offset first, reversing endpoints for c-k*n.
-                if (kind==PrefixLinear::Decreasing) {
-                    if (lo>c) return;
-                    std::swap(lo,hi);
-                    lo=minus(c,lo);
-                    hi=c-hi;
-                } else if (kind==PrefixLinear::MinusOffset) {
-                    if (lo>UINT64_MAX-c) return;
-                    lo+=c;
-                    hi=plus(hi,c);
-                } else {
-                    if (hi<c) return;
-                    lo=minus(lo,c);
-                    hi-=c;
-                }
-                auto first=lo/k+(lo%k!=0),last=hi/k;
-                if (first<=last) intervals.emplace_back(first,last);
-            });
-            PrefixRange allowed;
-            if (!allowed.assign(std::move(intervals)) || !restrict_range(root,allowed)) return false;
+        PrefixRange input;
+        if (auto form=shared_linear(inst.op,x,y,terms,defs,origin,read,input)) {
+            if (!form->restrict_input(input,z) || !restrict_range(form->root,input)) return false;
         }
         if (inst.op==Op::Mod) {
             // A known remainder fixes the residue of the dividend.
