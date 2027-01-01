@@ -2405,11 +2405,13 @@ struct ProofTarget {
         initial=reason;
     }
 
-    bool run(const PackageGraph* packages,std::size_t budget,ProofChanges* changes) {
+    bool run(const PackageGraph* packages,std::size_t budget,ProofChanges* changes,CheckCache* disk=nullptr) {
         SourceProject project;
         try {
             ProofRequest request(snapshot,budget,changes,initial);
+            request.disk=disk;
             run_proof(project,project.load(path,frontend::local_input,packages),name,request);
+            if (disk) std::cout<<request.reused<<(request.reused==1?" proof reused, ":" proofs reused, ")<<request.checked<<" checked\n";
             snapshot=request.next.results.empty()?ProofSnapshot{}:std::move(request.next);
             initial={};
             if (changes)
@@ -2627,8 +2629,8 @@ int test_session(std::span<char*> files,std::span<ProofTarget> proofs,std::optio
     }
 }
 
-int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimits limits,TestMode mode) {
-    std::size_t passed=0,failed=0,invalid=0;
+int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimits limits,TestMode mode,CheckCache* disk) {
+    std::size_t passed=0,failed=0,invalid=0,reused=0;
     for (const auto& path:test_sources(files,packages)) {
         SourceProject project;
         try {
@@ -2652,6 +2654,16 @@ int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimit
             }
             for (const auto& name:project.tests()) {
                 try {
+                    std::string key;
+                    if (disk) {
+                        key=disk->key(module,{project.name_for_command(name)},false);
+                        if (disk->hit(key)) {
+                            ++reused;
+                            disk->passed(key);
+                            std::cout<<"REUSED "<<path<<" "<<name<<'\n';
+                            continue;
+                        }
+                    }
                     if (mode==TestMode::Aot) {
                         const auto& fn=module.function(project.name_for_command(name));
                         if (fn.inferred_effects & effect_io)
@@ -2662,6 +2674,7 @@ int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimit
                             continue;
                         }
                     } else run_test(project,module,name,limits,mode);
+                    if (disk) disk->passed(key);
                     ++passed;
                     std::cout<<"PASS "<<path<<" "<<name<<'\n';
                 } catch (const Diagnostic& d) {
@@ -2676,7 +2689,9 @@ int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimit
             show_project_diagnostic(d,project,limits.trace_calls);
         }
     }
-    std::cout<<passed<<" passed, "<<failed<<" failed, "<<invalid<<" invalid files\n";
+    std::cout<<passed<<" passed, "<<failed<<" failed, "<<invalid<<" invalid files";
+    if (disk) std::cout<<", "<<reused<<" reused";
+    std::cout<<'\n';
     return failed || invalid ? 1 : 0;
 }
 
@@ -3146,7 +3161,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
              <<"  syntrel test --session [--jit | --both] [--cache-bytes N] [--steps N] [--trace] [--prove <file> <function|type>]... [file|directory]...\n"
-             <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [--prove <file> <function|type>]... [file|directory]...\n"
+             <<"  syntrel test [--cached] [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [--prove <file> <function|type>]... [file|directory]...\n"
              <<"  syntrel check --no-list-copy <function> [file|directory]  Check copying or shifting old list slots\n"
              <<"  syntrel check --no-list-buffer <function> [file|directory]  Check list slot allocation\n"
              <<"  syntrel check --no-blob-copy <function> [file|directory]  Check native Text/Bytes payload copies\n"
@@ -3462,12 +3477,18 @@ int main(int argc,char** argv) {
         std::optional<std::string_view> sample_type;
         std::optional<std::size_t> cache_budget;
         std::vector<ProofTarget> proofs;
+        bool cached=false;
         if (emit_process || command=="shrink" || command=="prove" || command=="test" || command=="check" || command=="start" || command=="start-jit" || command=="run" || command=="jit" || command=="build") {
             // Consume only driver options before the source. Everything
             // after the path belongs to the invoked program or function.
             int first=2;
             for (;first<argc;++first) {
                 std::string_view option=argv[first];
+                if (command=="test" && option=="--cached") {
+                    if (cached) throw Diagnostic("E_ARGUMENT","duplicate --cached");
+                    cached=true;
+                    continue;
+                }
                 if (command=="test" && option=="--prove") {
                     if (first+2>=argc || !*argv[first+1] || !*argv[first+2] ||
                         std::string_view(argv[first+1]).starts_with("--") ||
@@ -3600,6 +3621,8 @@ int main(int argc,char** argv) {
         process_options.process_limits=execution;
         if (data_cost && command=="build") process_options.process_limits.trace_calls=true;
         if (optimization) process_options.optimization=*optimization;
+        if (cached && (session || test_mode==TestMode::Aot))
+            throw Diagnostic("E_ARGUMENT","use test --cached without --session or --aot");
         if (cache_budget && !session)
             throw Diagnostic("E_ARGUMENT","--cache-bytes requires test --session, check --session, prove --session or build --session");
         if (session) {
@@ -3622,11 +3645,15 @@ int main(int argc,char** argv) {
             throw Diagnostic("E_ARGUMENT","test --wall-ms requires --aot");
         if (command=="test") {
             const auto* graph=packages?&*packages:nullptr;
-            int status=run_tests({argv+2,static_cast<std::size_t>(argc-2)},graph,execution,test_mode);
+            std::optional<CheckCache> cache;
+            if (cached) cache.emplace(execution,static_cast<unsigned>(test_mode));
+            auto* disk=cache?&*cache:nullptr;
+            int status=run_tests({argv+2,static_cast<std::size_t>(argc-2)},graph,execution,test_mode,disk);
             for (auto& proof:proofs) {
                 std::cout<<"PROOF "<<proof.path<<" "<<proof.name<<'\n';
-                if (!proof.run(graph,0,nullptr)) status=1;
+                if (!proof.run(graph,0,nullptr,disk)) status=1;
             }
+            if (disk) disk->save();
             return status;
         }
         bool specialize=false;

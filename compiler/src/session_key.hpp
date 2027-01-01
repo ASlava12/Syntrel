@@ -12,7 +12,8 @@ struct ArgumentEncodings {
     std::size_t remaining;
     std::map<Storage,std::string,std::owner_less<Storage>> entries{};
 };
-// These keys live only in one compiler process and are never decoded. Encode
+// Keys are never decoded. Only digests bound to the compiler binary can
+// survive the process in the optional check cache. Encode
 // every field in schema order, including empty containers and optionals. A
 // new aggregate member must break its structured binding at compile time.
 class QueryKeyWriter {

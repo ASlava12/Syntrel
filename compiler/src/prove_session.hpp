@@ -1,5 +1,6 @@
 #pragma once
 #include "prove.hpp"
+#include "check_cache.hpp"
 #include "session_key.hpp"
 #include "symbol_display.hpp"
 #include <set>
@@ -86,6 +87,7 @@ class ProofRequest {
         return it->second;
     }
 public:
+    CheckCache* disk{};
     ProofSnapshot next;
     std::size_t reused{},checked{};
     ProofRequest(const ProofSnapshot& prior,std::size_t limit,ProofChanges* report=nullptr,
@@ -104,17 +106,28 @@ public:
             prove_header_calls(module,root,*plan,trace);
             return {};
         };
-        if (!budget) {
-            auto result=check();
-            explain("cache disabled");
-            return result;
-        }
         // Keep order and duplicates in the call plan. The descriptions
         // supply facts to the parent even without direct MIR call edges.
         ProofSnapshot::Roots roots{root.name};
         if (plan) {
             roots.push_back(plan->child->name);
             for (auto f:plan->descriptions) roots.push_back(f->name);
+        }
+        if (disk) {
+            auto key=disk->key(module,roots,true);
+            if (disk->hit(key)) {
+                ++reused;
+                disk->passed(key);
+                return "REUSED: proof";
+            }
+            auto result=check();
+            disk->passed(key);
+            return result;
+        }
+        if (!budget) {
+            auto result=check();
+            explain("cache disabled");
+            return result;
         }
         auto old=previous.results.find(roots);
         bool same=old!=previous.results.end();

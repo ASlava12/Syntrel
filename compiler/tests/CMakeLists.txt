@@ -661,6 +661,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_test_proofs COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_test_proofs.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_test_proofs PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_check_cache COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_check_cache.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_check_cache PROPERTIES TIMEOUT 90)
     add_test(NAME cli_project_entry COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_project_entry.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_project_entry PROPERTIES TIMEOUT 90)

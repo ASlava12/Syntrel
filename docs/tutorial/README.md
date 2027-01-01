@@ -2859,6 +2859,11 @@ syntrel test --session --prove numbers.lsyn clamp numbers.lsyn
 последнем запросе. Проверьте исправленную версию отдельной командой
 `syntrel test --prove numbers.lsyn clamp numbers.lsyn`.
 
+Теперь выполните дважды `syntrel test --cached --prove numbers.lsyn clamp numbers.lsyn`.
+Во втором процессе найдите `REUSED numbers.lsyn middle` и `1 proof reused, 0 checked`.
+Добавьте `--both` сразу после `--cached`. Тест снова выполнится, поскольку
+теперь результат нужно подтвердить и в интерпретаторе, и в JIT.
+
 **Найдите переполнение.** Сохраните эту функцию в `next.lsyn`.
 
 ```text
