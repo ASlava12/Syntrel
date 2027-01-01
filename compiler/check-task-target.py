@@ -26,6 +26,14 @@ QEMU = {
 }
 
 
+# Match Syntrel's O32 soft-float and big-endian ELFv2 profiles with musl.
+ZIG_QEMU = {
+    "mips": ("mips-linux-musleabi", "qemu-mips"),
+    "mipsle": ("mipsel-linux-musleabi", "qemu-mipsel"),
+    "ppc64": ("powerpc64-linux-musl", "qemu-ppc64"),
+}
+
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -49,22 +57,33 @@ def execute(obj, arch, image):
     data = None
     emulator = []
     compilers = {}
-    if arch:
+    script = ["sh", ROOT / "run-task-check.sh", obj]
+    if arch in ZIG_QEMU:
+        triple, binary = ZIG_QEMU[arch]
+        emulator.append(binary)
+        script.extend(["--zig", triple])
+    elif arch:
         prefix, binary = QEMU[arch]
         emulator.append(binary)
         compilers = {"CC": prefix + "-gcc", "CXX": prefix + "-g++"}
     if image:
-        data = container_input(obj)
+        if arch in ZIG_QEMU:
+            # Zig runs on the build host. Only the emulator is needed in the image.
+            data = subprocess.check_output([*script, "--archive"], timeout=300)
+            argument = "--run-prebuilt"
+        else:
+            data = container_input(obj)
+            argument = "trial.o"
         command = ["docker", "run", "--rm", "--pull=never", "--platform=linux/arm64",
                    "--network=none", "--read-only", "--tmpfs", "/tmp:exec,size=384m"]
         for key, value in compilers.items():
             command.extend(["--env", f"{key}={value}"])
         command.extend(["--entrypoint", "/bin/sh", "-i", image, "-ec",
-                        'cd /tmp; test "$(uname -m)" = aarch64; tar xf -; sh run-task-check.sh trial.o "$@"',
-                        "task-check", *emulator])
+                        'cd /tmp; test "$(uname -m)" = aarch64; tar xf -; sh run-task-check.sh "$@"',
+                        "task-check", argument, *emulator])
     else:
         env.update(compilers)
-        command = ["sh", ROOT / "run-task-check.sh", obj, *emulator]
+        command = [*script, *emulator]
     return subprocess.run(command, env=env, input=data, stdout=subprocess.PIPE, timeout=300)
 
 
@@ -82,12 +101,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--qemu", choices=QEMU, help="use Linux cross tools and QEMU user mode")
+    group.add_argument("--qemu", choices=sorted({**QEMU, **ZIG_QEMU}),
+                       help="use QEMU with Zig on the host for mips, mipsle and ppc64, GNU cross tools otherwise")
     group.add_argument("--qemu-arm", dest="qemu", action="store_const", const="arm", help="alias for --qemu arm")
     parser.add_argument("--linux-arm64-image", help="run tools in an existing local Linux ARM64 Docker image")
     args = parser.parse_args()
     if args.qemu:
-        target, runner = "linux-" + args.qemu, QEMU[args.qemu][1]
+        profiles = ZIG_QEMU if args.qemu in ZIG_QEMU else QEMU
+        target, runner = "linux-" + args.qemu, profiles[args.qemu][1]
         if args.linux_arm64_image:
             runner = "container/" + runner
     elif args.linux_arm64_image:

@@ -284,7 +284,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         COMPONENT SDK FILES_MATCHING PATTERN "*.lsyn")
     # Standalone target-side sources for Syntrel::Values. No host LLVM required.
     set(kit share/syntrel/compiler)
-    install(FILES portable/CMakeLists.txt portable/check_frame.c portable/check_float.c portable/mips.cmake DESTINATION ${kit}/portable COMPONENT SDK)
+    install(FILES portable/CMakeLists.txt portable/check_frame.c portable/check_float.c portable/check_task_borrow.c portable/mips.cmake DESTINATION ${kit}/portable COMPONENT SDK)
     install(FILES runtime/bigint.cpp runtime/blob.cpp runtime/list.cpp runtime/list_wire.cpp
         runtime/blob_cache.hpp runtime/blob_storage.hpp runtime/list_context.hpp
         runtime/task_memory.hpp runtime/task_cancellation.hpp DESTINATION ${kit}/runtime COMPONENT SDK)
@@ -306,7 +306,7 @@ if(APPLE OR CMAKE_SYSTEM_NAME STREQUAL "Linux")
         include/lang/process_host.hpp include/lang/process_output.hpp include/lang/stack_bounds.hpp
         DESTINATION ${kit}/include/lang COMPONENT SDK)
     install(FILES "${PROJECT_SOURCE_DIR}/examples/working/file_copy.lsyn" tests/fixtures/tcp_echo.lsyn
-        "${PROJECT_SOURCE_DIR}/examples/working/join_args.lsyn" tests/fixtures/portable_tasks.lsyn
+        "${PROJECT_SOURCE_DIR}/examples/working/join_args.lsyn" tests/fixtures/portable_tasks.lsyn tests/fixtures/task_borrow.lsyn
         "${PROJECT_SOURCE_DIR}/examples/working/stream_count.lsyn"
         DESTINATION share/syntrel/examples/portable COMPONENT SDK)
     include("${CMAKE_CURRENT_SOURCE_DIR}/sdk-tutorial.cmake")

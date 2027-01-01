@@ -5676,8 +5676,8 @@ public:
                 throw Diagnostic("E_LIMIT","32-bit process blob limit exceeds 2147483646 bytes");
         } else if (module_.getTargetTriple().isMIPS32() &&
                    (entry_.io_runtime || entry_.files_runtime ||
-                    entry_.capture_runtime || entry_.task_runtime))
-            throw Diagnostic("E_TARGET","MIPS O32 packed functions support only the bigint, blob, list and float runtimes");
+                    entry_.capture_runtime))
+            throw Diagnostic("E_TARGET","MIPS O32 packed functions support only the bigint, blob, list, float and task runtimes");
         if (process_ || entry_.bigint_runtime || entry_.blob_runtime || entry_.list_runtime) big_wrapper(mode);
         else wrapper(mode);
         return finish_entry();

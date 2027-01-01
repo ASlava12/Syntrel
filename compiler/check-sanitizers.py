@@ -49,9 +49,7 @@ def probe(cli, obj, name, triple):
         # Only known runtime restrictions count as unsupported. Compiler
         # crashes, other E_TARGET errors and unexpected files fail the audit.
         expected = None
-        if name in ("linux-mips", "linux-mipsle"):
-            expected = "MIPS O32 packed functions support only the bigint, blob, list and float runtimes"
-        elif name in ("riscv64-none", "riscv64-virt"):
+        if name in ("riscv64-none", "riscv64-virt"):
             expected = f"{triple} cannot use runtime blob via trial"
         if (result.returncode == 1 and not obj.exists() and expected
                 and reason == "error[E_TARGET]: " + expected):

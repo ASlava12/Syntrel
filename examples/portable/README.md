@@ -1143,7 +1143,10 @@ xcrun simctl spawn booted "$out/check-sim"
 `compiler/portable` через `add_subdirectory` и связать приложение с
 `Syntrel::Values`. Перед этим проверьте строки runtime в отчёте. В комплект
 входят bigint, blob и list. Отдельная цель `Syntrel::Float` подключает
-операции над Float по требованию. Ввод-вывод и задачи собираются отдельно.
+операции над Float по требованию. Если в отчёте есть `runtime tasks`, для
+вычислительных задач подключите `Syntrel::Tasks`. Эта цель включает
+`Syntrel::Values` и библиотеку потоков. Для своего приложения задайте
+`-DSYNTREL_TASKS=ON` при конфигурации CMake. Ввод-вывод собирается отдельно.
 
 Из корня репозитория задайте `base=.`. Для установленного SDK задайте
 `base="$SDK/share/syntrel"`. Используйте переменные syn и out из шагов 1 и 2.
@@ -1200,6 +1203,35 @@ sh examples/portable/mips/check.sh "$syn"
 Для Keenetic проверьте архитектуру конкретного устройства, набор инструкций,
 порядок байтов, ABI и возможность запуска собственных программ в прошивке.
 Проверка в QEMU не подтверждает совместимость с конкретной моделью.
+
+### Проверьте передачу данных в задачи на MIPS
+
+Используйте переменные `syn`, `out` и `base` из предыдущих шагов.
+Для примера нужны Zig, CMake и QEMU. Параметр `SYNTREL_TASK_OBJECT`
+подключает поддержку потоков для этого примера автоматически.
+
+```sh
+kit="$base/compiler/portable"
+trial="$base/compiler/tests/fixtures/task_borrow.lsyn"
+if [ ! -f "$trial" ]; then trial="$base/examples/portable/task_borrow.lsyn"; fi
+for target in linux-mips linux-mipsle; do
+    "$syn" emit-object "$trial" trial "$out/$target-trial.o" "$target" --report
+    cmake -S "$kit" -B "$out/$target-tasks" \
+        -DCMAKE_TOOLCHAIN_FILE="$(cd "$kit" && pwd)/mips.cmake" \
+        -DSYNTREL_TARGET="$target" -DCMAKE_BUILD_TYPE=MinSizeRel \
+        -DCMAKE_EXE_LINKER_FLAGS_MINSIZEREL=-s \
+        -DSYNTREL_TASK_OBJECT="$out/$target-trial.o"
+    cmake --build "$out/$target-tasks"
+    case "$target" in
+        linux-mips) qemu-mips "$out/$target-tasks/check_task_borrow" ;;
+        linux-mipsle) qemu-mipsel "$out/$target-tasks/check_task_borrow" ;;
+    esac
+done
+```
+
+Драйвер вызывает функцию `trial` из C, проверяет успешный и досрочный
+выход из группы задач, нехватку памяти и повторный вызов после ошибки.
+При успехе программа завершается с кодом 0 без вывода.
 
 ### Соберите парсер Edge для MIPS
 

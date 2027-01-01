@@ -458,6 +458,13 @@ function boot(x: UInt[64]) -> UInt[64]:
         rows = run("emit-object", fixture, "size", obj, name, "--report").splitlines()
         assert "entry\tsyntrel_entry_values" in rows and "runtime\tblob" in rows
         assert f"undefined\t{prefix}syntrel_blob_context_create_v2" in rows
+    # Packed tasks must retain O32 soft float and the correct byte order.
+    trial = Path(__file__).parent / "fixtures/task_borrow.lsyn"
+    for name in mips:
+        rows = run("emit-object", trial, "trial", obj, name, "--report").splitlines()
+        assert {"entry\tsyntrel_entry_values", "runtime\tblob", "runtime\ttasks",
+                "undefined\tsyntrel_tasks_managed"} <= set(rows)
+        check_header(name, obj.read_bytes())
     fixture.write_text("function pass_float(x: Float[64]) -> Float[64]:\n    return x\n")
     for name in mips:
         rows = run("emit-object", fixture, "pass_float", obj, name, "--report").splitlines()

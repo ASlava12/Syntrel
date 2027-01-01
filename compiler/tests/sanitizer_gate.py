@@ -90,6 +90,14 @@ with tempfile.TemporaryDirectory() as work:
             else:
                 raise AssertionError(bad)
 
+    # The former O32 restriction must now fail the matrix if it returns.
+    old_limit = "MIPS O32 packed functions support only the bigint, blob, list and float runtimes"
+    rejection = subprocess.CompletedProcess([], 1, "", f"error[E_TARGET]: {old_limit}\n")
+    with patch.object(subprocess, "run", return_value=rejection):
+        for arch, cpu in (("mips", "mips"), ("mipsle", "mipsel")):
+            result = api["probe"](gate, root / "trial.o", "linux-" + arch, cpu + "-unknown-linux-gnu")
+            assert result["object"] == "failed", result
+
     # A linked object or a successful runtime test alone does not establish
     # that the compiled Syntrel program ran to completion.
     target = runpy.run_path(str(gate.with_name("check-task-target.py")))
@@ -128,6 +136,23 @@ with tempfile.TemporaryDirectory() as work:
         assert "CXX=loongarch64-linux-gnu-g++" in command
         assert command[-1] == "qemu-loongarch64"
         assert "--network=none" in command and "--read-only" in command
+
+    # Zig builds on the host. A GNU hard-float compiler in the image
+    # would not match O32, nor would the big-endian GNU ELFv1 default.
+    for arch, triple, emulator in [
+        ("mips", "mips-linux-musleabi", "qemu-mips"),
+        ("mipsle", "mipsel-linux-musleabi", "qemu-mipsel"),
+        ("ppc64", "powerpc64-linux-musl", "qemu-ppc64"),
+    ]:
+        with patch.object(subprocess, "check_output", return_value=b"archive") as build, \
+                patch.object(subprocess, "run") as invoke:
+            target["execute"](obj, arch, "local-image")
+            assert build.call_args.args[0][-3:] == ["--zig", triple, "--archive"]
+            assert invoke.call_args.kwargs["input"] == b"archive"
+            assert invoke.call_args.args[0][-2:] == ["--run-prebuilt", emulator]
+        with patch.object(subprocess, "run") as invoke:
+            target["execute"](obj, arch, None)
+            assert invoke.call_args.args[0][-3:] == ["--zig", triple, emulator]
 
     # A container's host architecture must never receive the guest result.
     cli = root / "compiler/syntrel"
