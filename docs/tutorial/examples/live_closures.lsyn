@@ -1,0 +1,7 @@
+function apply(borrow f: (Text) -> Text effects [], text: Text) -> Text:
+    return f(text)
+
+val prefix = "ID:"
+val label: (Text) -> Text effects [] = (name) => prefix + name
+val result = apply(label, "Ada")
+assert result.byte_length() == 6

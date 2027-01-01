@@ -2996,6 +2996,7 @@ struct LiveFact {
     LiveBytes bytes{};
     std::shared_ptr<const Value> scalar{}; // Bounded integer or Bool.
     std::shared_ptr<const std::vector<LiveFact>> fields{};
+    const Function* target=nullptr; // Callable identity travels with the captured fields.
     std::optional<unsigned> tag{};
     std::optional<LiveBytes> uniform{};
     std::optional<std::size_t> count{},length{}; // List elements or raw blob bytes.
@@ -3008,7 +3009,9 @@ bool add_live(LiveBytes& a,const LiveBytes& b) {
     return true;
 }
 using LiveFacts=std::unordered_map<Reg,LiveFact>;
-std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& facts,const Conversions& conversions) {
+using LiveFunctions=std::unordered_map<std::string_view,const Function*>;
+std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& facts,
+                                    const Conversions& conversions,const LiveFunctions& functions) {
     const auto& type=inst.result.type;
     const auto& args=inst.operands;
     auto input=[&](std::size_t i)->const LiveFact& {return facts.at(args[i]);};
@@ -3022,7 +3025,17 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
         if (type.is_list()) value.count=inst.literal->items().size();
         return value;
     }
-    if (inst.op==Op::Product || inst.op==Op::Tuple || inst.op==Op::MakeVariant) {
+    if (inst.op==Op::FunctionWiden) return input(0);
+    if (inst.op==Op::FunctionRef || inst.op==Op::ClosureCreate) {
+        auto found=functions.find(inst.callee);
+        if (found==functions.end()) return {};
+        value.target=found->second;
+        if (inst.op==Op::FunctionRef) return value;
+        // A closure owns a shared box containing one tuple of captures.
+        value.bytes[2]=list_base_charge(value.target->capture_type(),1);
+    }
+    if (inst.op==Op::Product || inst.op==Op::Tuple || inst.op==Op::MakeVariant ||
+        inst.op==Op::ClosureCreate) {
         auto fields=std::make_shared<std::vector<LiveFact>>();
         for (auto r:args) {
             if (!add_live(value.bytes,facts.at(r).bytes)) return {};
@@ -3164,7 +3177,7 @@ void live_drop(LiveBytes& used,const LiveBytes& bytes) {
 // A suspended caller still owns loans. Value parameters acquire a copy,
 // transfers retain their charge, and a return replaces the entire frame.
 struct LiveCalls {
-    std::unordered_map<std::string_view,const Function*> functions;
+    LiveFunctions functions;
     std::unordered_map<const Function*,Conversions> conversions;
     std::vector<const Span*> sites;
     std::size_t work=65536;
@@ -3173,10 +3186,17 @@ struct LiveCalls {
 template<class Charge>
 std::optional<LiveFact> live_call(LiveCalls& calls,const Instruction& call,const LiveFacts& caller,
                                   LiveBytes suspended,Charge& charge) {
-    auto found=calls.functions.find(call.callee);
-    if (found==calls.functions.end() || calls.sites.size()>32) return {};
-    const auto& fn=*found->second;
-    if (fn.blocks.empty() || fn.parameters.size()!=call.operands.size()) return {};
+    if (calls.sites.size()>32) return {};
+    const auto offset=call_argument_offset(call.op);
+    const LiveFact* callback=offset?&caller.at(call.operands.front()):nullptr;
+    const Function* target=nullptr;
+    if (callback) target=callback->target;
+    else if (auto it=calls.functions.find(call.callee);it!=calls.functions.end()) target=it->second;
+    if (!target || target->blocks.empty()) return {};
+    const auto& fn=*target;
+    const auto visible=call.operands.size()-offset;
+    if (visible!=fn.visible_parameter_count() || (fn.capture_count &&
+        (!callback || !callback->fields || callback->fields->size()!=fn.capture_count))) return {};
     auto& work=calls.work;
     if (fn.parameters.size()>work) return {};
     work-=fn.parameters.size();
@@ -3187,10 +3207,12 @@ std::optional<LiveFact> live_call(LiveCalls& calls,const Instruction& call,const
     std::unordered_set<Reg> loans;
     LiveBytes permanent=suspended,copied{},before=suspended;
     std::vector<bool> transfers(fn.parameters.size());
-    for (auto pos:call.transferred) transfers[pos]=true;
+    for (auto pos:call.transferred) transfers[pos-offset]=true;
     for (std::size_t i=0;i<fn.parameters.size();++i) {
         auto r=fn.parameters[i].id;
-        const auto& input=caller.at(call.operands[i]);
+        // The callback register is not an argument. Hidden parameters
+        // borrow the environment, already charged in the suspended caller.
+        const auto& input=i<visible?caller.at(call.operands[i+offset]):callback->fields->at(i-visible);
         facts.emplace(r,input);
         if (!fn.entry_local(i)) params.emplace(r,input);
         if (fn.borrowed(i)) {loans.insert(r);continue;}
@@ -3215,7 +3237,7 @@ std::optional<LiveFact> live_call(LiveCalls& calls,const Instruction& call,const
         for (const auto& inst:block.instructions) {
             while (release<block.releases.size() && block.releases[release].first==pc)
                 drop(block.releases[release++].second);
-            const bool replace=inst.op==Op::Project || inst.op==Op::VariantProject || inst.op==Op::Call;
+            const bool replace=inst.op==Op::Project || inst.op==Op::VariantProject || is_call(inst.op);
             LiveBytes moved{};
             for (auto pos:inst.transferred) {
                 auto r=inst.operands[pos];
@@ -3226,15 +3248,15 @@ std::optional<LiveFact> live_call(LiveCalls& calls,const Instruction& call,const
                 }
             }
             std::optional<LiveFact> out;
-            if (inst.op==Op::Call) {
+            if (is_call(inst.op)) {
                 calls.sites.push_back(&inst.span);
                 out=live_call(calls,inst,facts,used,charge);
                 calls.sites.pop_back();
-            } else out=live_result(inst,facts,conversions);
+            } else out=live_result(inst,facts,conversions,calls.functions);
             if (!out) return {};
             auto request=out->bytes;
             live_drop(request,moved);
-            if ((inst.op!=Op::Call && !charge(used,request,inst.span)) || !add_live(used,request)) return {};
+            if ((!is_call(inst.op) && !charge(used,request,inst.span)) || !add_live(used,request)) return {};
             facts.emplace(inst.result.id,std::move(*out));
             ++pc;
         }
@@ -3361,7 +3383,7 @@ EntryEstimate live_paths(const Module& module,const Function& fn,const Execution
             std::optional<LiveFact> out;
             LiveBytes moved{};
             for (auto pos:inst.transferred) add_live(moved,facts.at(inst.operands[pos]).bytes);
-            if (inst.op==Op::Call) {
+            if (is_call(inst.op)) {
                 auto suspended=used;
                 live_drop(suspended,moved);
                 auto nested=[&](const LiveBytes& current,const LiveBytes& request,const Span& at) {
@@ -3373,10 +3395,10 @@ EntryEstimate live_paths(const Module& module,const Function& fn,const Execution
                 calls.sites.pop_back();
                 if (!result.notes.empty()) return result;
                 used=suspended;
-            } else out=live_result(inst,facts,conversions);
+            } else out=live_result(inst,facts,conversions,calls.functions);
             if (!out) {incomplete(inst.span);break;}
             auto request=out->bytes;
-            if (inst.op==Op::Call) {
+            if (is_call(inst.op)) {
                 // live_call already checked the return against the suspended caller.
                 if (!add_live(used,request)) {incomplete(inst.span);break;}
                 facts.emplace(inst.result.id,std::move(*out));

@@ -178,6 +178,40 @@ assert a.length() == 2
 val a = "abcd"
 assert grow(a,3).byte_length() == 7
 """, "List 0, Text/Bytes 18, Int 0")
+    # The environment owns its captures. Hidden arguments borrow them on invocation.
+    closure = lesson.with_name("live_closures.lsyn").read_text()
+    exact(closure, "List 96, Text/Bytes 12, Int 0")
+    trace = denied(11, "needs 6 logical bytes, 6 charged", "main.lsyn:5:57")
+    assert trace.count("live data call site") == 2, trace
+    for mode in ("check", "start", "start-jit"):
+        report = run(mode, "--data-cost", "--list-live-bytes", "95", source, fail=mode != "check")
+        assert "needs 96 logical bytes, 0 charged" in report and "main.lsyn:5:40" in report, report
+    copied = closure.replace("borrow f:", "f:").replace("assert result", 'assert label("Ada").byte_length() == 6\nassert result')
+    exact(copied, "List 192, Text/Bytes 18, Int 0")
+    exact("""function make(prefix: Text) -> (Text) -> Text effects []:
+    return name => prefix + name
+
+val label = make("ID:")
+val decorated: (Text) -> Text effects [] = name => label(name) + "!"
+assert decorated("Ada").byte_length() == 7
+""", "List 288, Text/Bytes 17, Int 0")
+    exact("""function twice(take a: Text) -> Text:
+    return a + a
+val f: (take Text) -> Text effects [] = twice
+val a = "abcd"
+assert f(take a).byte_length() == 8
+""", "List 0, Text/Bytes 12, Int 0")
+    exact("""val items = [1,2,3]
+val text = "abc"
+val f: () -> UInt[64] effects [] = () => items.length() + text.byte_length()
+assert f() == 6
+""", "List 384, Text/Bytes 6, Int 48")
+    exact("""function mark(a: Text) -> Text:
+    return a + "!"
+val f: (Text) -> Text effects [mutate] = mark
+assert f("Ada").byte_length() == 4
+""", "List 0, Text/Bytes 8, Int 0")
+
     recursive = """function nest(borrow a: Text, n: UInt[64]) -> Text:
     if n == 0:
         return a

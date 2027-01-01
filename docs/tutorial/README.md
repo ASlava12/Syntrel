@@ -926,6 +926,23 @@ syntrel check --data-cost --blob-live-bytes 12 live_calls.lsyn
 Пройдите по двум отметкам `live data call site` от места ошибки до вызова
 `label(name)`. Подробнее об [учёте аргументов и возвращаемого значения](../implementation.md#живые-данные-при-вызове-функции-adr-1337).
 
+### Сколько памяти занимает замыкание
+
+В [live_closures.lsyn](examples/live_closures.lsyn) функция `label`
+запоминает строку `prefix`. Функция `apply` заимствует `label` и вызывает
+её для имени `"Ada"`. В каталоге `examples` сравните прогноз с запуском.
+
+```sh
+syntrel check --data-cost live_closures.lsyn
+syntrel start --data-cost live_closures.lsyn
+syntrel check --data-cost --list-live-bytes 95 live_closures.lsyn
+```
+
+Во время сложения строк нужны 3 байта префикса, 3 байта имени и 6 байт
+результата. Откуда ещё 96 логических байт в `List`? Этот бюджет учитывает
+и хранилище захваченных значений. При лимите 95 план укажет на создание
+замыкания. Подробнее об [учёте окружения](../implementation.md#живые-данные-замыкания-adr-1338).
+
 ### Как различить бюджеты списка и чисел
 
 Откройте [live_data.lsyn](examples/live_data.lsyn). Переменная
