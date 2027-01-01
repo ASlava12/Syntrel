@@ -2343,7 +2343,11 @@ std::vector<std::string> test_sources(std::span<char*> inputs,const PackageGraph
     std::vector<std::string> paths;
     std::set<fs::path> seen;
     auto add=[&](const fs::path& path) {
-        if (seen.insert(fs::absolute(path).lexically_normal()).second) paths.push_back(path.string());
+        // Use the physical source identity used by SourceProject, but preserve
+        // the first spelling in diagnostics. Missing files still reach load().
+        std::error_code ec;
+        auto physical=fs::canonical(path,ec);
+        if (seen.insert(ec?fs::absolute(path):physical).second) paths.push_back(path.string());
     };
     auto discover=[&](const fs::path& directory,bool recursive=true) {
         std::vector<fs::path> matches;
@@ -2386,19 +2390,43 @@ std::vector<std::string> test_sources(std::span<char*> inputs,const PackageGraph
     return paths;
 }
 
+struct TestChanges {
+    std::string lines;
+    std::size_t omitted{};
+    void add(const std::string& path,std::string_view reason,std::string_view name={}) {
+        constexpr std::size_t limit=64*1024;
+        if (omitted || path.size()+reason.size()+name.size()+7>limit-lines.size()) {
+            ++omitted;
+            return;
+        }
+        lines+=path;
+        lines+=" — ";
+        lines+=reason;
+        if (!name.empty()) {lines+=' ';lines+=name;}
+        lines+='\n';
+    }
+};
+
 // A query hit may refer to a specialization dormant for several rounds.
 // Require residency in the immediately preceding successful round as well.
 struct TestBaseline {
     DirectCalls::Names retained,passed;
 
-    DirectCalls::Names select(const Compilation& checked,const SourceProject& project) const {
-        if (passed.empty()) return {};
+    DirectCalls::Names select(const Compilation& checked,const SourceProject& project,
+                              const std::string& path,TestChanges& changes) const {
+        if (passed.empty()) {
+            changes.add(path,"no retained test results");
+            return {};
+        }
         DirectCalls graph(checked.module);
         // An unrelated imported callback does not make the test graph open.
         if (!graph.indirect.empty()) {
             auto open=graph.affected(std::move(graph.indirect));
             for (const auto& test:project.tests())
-                if (open.contains(project.name_for_command(test))) return {};
+                if (open.contains(project.name_for_command(test))) {
+                    changes.add(path,"full file, indirect call reachable from",test);
+                    return {};
+                }
         }
         DirectCalls::Names stable,changed;
         for (const auto& query:checked.report.functions)
@@ -2409,68 +2437,132 @@ struct TestBaseline {
         auto affected=graph.affected(std::move(changed));
         auto reusable=passed;
         for (const auto& name:affected) reusable.erase(name);
+        for (const auto& test:project.tests()) {
+            const auto symbol=project.name_for_command(test);
+            if (reusable.contains(symbol)) continue;
+            if (!passed.contains(symbol)) changes.add(path,"no retained result for",test);
+            else if (!stable.contains(symbol)) changes.add(path,"test recompiled",test);
+            else changes.add(path,"dependency recompiled for",test);
+        }
         return reusable;
     }
 };
 
-int test_session(const char* path,std::size_t budget,const std::string& manifest,
-                 PackageGraph::Lock lock_mode,ExecutionLimits limits,TestMode mode) {
-    const auto input=frontend::local_input;
-    CompilerSession compiler(SessionLimits{{input.numeric,input.nesting},budget});
+struct TestRound {
+    std::size_t passed{},failed{},invalid{},reused{};
+};
+
+struct TestRoot {
+    static constexpr auto input=frontend::local_input;
+    CompilerSession compiler;
     TestBaseline baseline;
-    bool failed=false;
-    if (terminal_input()) std::cout<<"Press Enter to test changes, :reset to run all, :quit to exit.\n";
-    for (;;) {
-        bool ok=false;
-        {
-            SourceProject project;
-            try {
-                std::optional<PackageGraph> packages;
-                if (!manifest.empty()) packages.emplace(manifest,lock_mode);
-                auto checked=compiler.compile(project.load(path,input,packages?&*packages:nullptr));
-                if (project.tests().empty()) throw Diagnostic("E_TEST","no @test functions in '"+std::string(path)+"'");
-                auto reusable=baseline.select(checked,project);
-                TestBaseline next;
-                for (const auto& query:checked.report.functions)
-                    if (query.retained) next.retained.insert(query.function);
-                std::size_t ran=0,errors=0;
-                for (const auto& name:project.tests()) {
-                    auto symbol=project.name_for_command(name);
-                    if (!reusable.contains(symbol)) {
-                        try {
-                            run_test(project,checked.module,name,limits,mode);
-                            ++ran;
-                            std::cout<<"PASS "<<path<<" "<<name<<'\n';
-                        } catch (const Diagnostic& d) {
-                            ++errors;
-                            std::cerr<<"FAIL "<<path<<" "<<name<<'\n';
-                            show_project_diagnostic(d,project,limits.trace_calls);
-                            continue;
-                        }
+
+    explicit TestRoot(std::size_t budget):compiler(SessionLimits{{input.numeric,input.nesting},budget}) {}
+
+    bool run(const std::string& path,const PackageGraph* packages,ExecutionLimits limits,TestMode mode,TestRound& totals,TestChanges& changes) {
+        SourceProject project;
+        try {
+            auto checked=compiler.compile(project.load(path,input,packages));
+            if (project.tests().empty()) throw Diagnostic("E_TEST","no @test functions in '"+path+"'");
+            auto reusable=baseline.select(checked,project,path,changes);
+            TestBaseline next;
+            for (const auto& query:checked.report.functions)
+                if (query.retained) next.retained.insert(query.function);
+            bool ok=true;
+            for (const auto& name:project.tests()) {
+                auto symbol=project.name_for_command(name);
+                if (reusable.contains(symbol)) ++totals.reused;
+                else {
+                    try {
+                        run_test(project,checked.module,name,limits,mode);
+                        ++totals.passed;
+                        std::cout<<"PASS "<<path<<" "<<name<<'\n';
+                    } catch (const Diagnostic& d) {
+                        ++totals.failed;
+                        ok=false;
+                        std::cerr<<"FAIL "<<path<<" "<<name<<'\n';
+                        show_project_diagnostic(d,project,limits.trace_calls);
+                        continue;
                     }
-                    if (next.retained.contains(symbol)) next.passed.insert(symbol);
                 }
-                std::cout<<ran<<" passed, "<<errors<<" failed, "<<project.tests().size()-ran-errors<<" reused\n";
-                ok=!errors;
-                if (ok) baseline=std::move(next);
-            } catch (const Diagnostic& d) {
-                std::cerr<<"ERROR "<<path<<'\n';
-                show_project_diagnostic(d,project,limits.trace_calls);
+                if (next.retained.contains(symbol)) next.passed.insert(symbol);
             }
+            if (ok) baseline=std::move(next);
+            return ok;
+        } catch (const Diagnostic& d) {
+            changes.add(path,"invalid test file");
+            ++totals.invalid;
+            std::cerr<<"ERROR "<<path<<'\n';
+            show_project_diagnostic(d,project,limits.trace_calls);
+            return false;
+        }
+    }
+};
+
+int test_session(std::span<char*> files,std::optional<std::size_t> budget,const std::string& manifest,
+                 PackageGraph::Lock lock_mode,ExecutionLimits limits,TestMode mode) {
+    std::map<std::string,TestRoot> roots;
+    std::size_t requests=0;
+    bool failed=false;
+    if (terminal_input()) std::cout<<"Press Enter to test changes, :changes for reasons, :resources for usage, :reset to run all, :quit to exit.\n";
+    for (;;) {
+        ++requests;
+        TestChanges changes;
+        bool ok=false;
+        try {
+            std::optional<PackageGraph> packages;
+            if (!manifest.empty()) packages.emplace(manifest,lock_mode);
+            const auto* graph=packages?&*packages:nullptr;
+            const auto paths=test_sources(files,graph);
+            // Discovery rejects empty sets. Shrink every resident before allocating
+            // new caches so a growing suite cannot transiently exceed the budget.
+            const auto count=paths.size();
+            const auto share=budget.value_or(SessionLimits{}.cache_bytes*std::min<std::size_t>(count,8))/count;
+            std::set<std::string> active(paths.begin(),paths.end());
+            std::erase_if(roots,[&](const auto& item){return !active.contains(item.first);});
+            for (auto& [_,root]:roots) root.compiler.set_cache_budget(share);
+            TestRound totals;
+            for (const auto& path:paths) {
+                auto& root=roots.try_emplace(path,share).first->second;
+                if (!root.run(path,graph,limits,mode,totals,changes)) roots.erase(path);
+            }
+            ok=!totals.failed && !totals.invalid;
+            if (count>1 || !totals.invalid) {
+                std::cout<<totals.passed<<" passed, "<<totals.failed<<" failed, ";
+                if (count>1) std::cout<<totals.invalid<<" invalid files, ";
+                std::cout<<totals.reused<<" reused\n";
+            }
+        } catch (const Diagnostic& d) {
+            roots.clear();
+            show_error_heading(d);
         }
         if (!ok) {
             failed=true;
-            compiler.clear_cache();
-            baseline={};
-            std::cout<<"Test baseline cleared.\n";
+            std::cout<<(roots.empty()?"Test baseline cleared.\n":"Failed test files cleared from cache.\n");
         }
         std::cout.flush();
         for (;;) {
             auto line=read_line(64);
             if (line.eof || (!line.overflow && line.command()==":quit")) return failed?1:0;
             if (!line.overflow && line.command().empty()) break;
-            if (!line.overflow && line.command()==":reset") {compiler.clear_cache();baseline={};break;}
-            std::cerr<<"Use Enter to test changes, :reset or :quit.\n";
+            if (!line.overflow && line.command()==":reset") {roots.clear();break;}
+            if (!line.overflow && line.command()==":changes") {
+                if (changes.lines.empty() && !changes.omitted)
+                    std::cout<<(ok?"All test results reused.\n":"Test discovery failed.\n");
+                else {
+                    std::cout<<changes.lines;
+                    if (changes.omitted) std::cout<<changes.omitted<<" reasons omitted.\n";
+                }
+                std::cout.flush();
+                continue;
+            }
+            if (!line.overflow && line.command()==":resources") {
+                std::size_t bytes=0;
+                for (const auto& [_,root]:roots) bytes+=root.compiler.cache_bytes();
+                print_session_resources(requests,ok,bytes,0,{});
+                continue;
+            }
+            std::cerr<<"Use Enter to test changes, :changes, :resources, :reset or :quit.\n";
         }
     }
 }
@@ -3003,7 +3095,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  Source commands accept --package <manifest> [--locked] immediately after the command (except check-api)\n"
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
-             <<"  syntrel test --session [--jit | --both] [--cache-bytes N] [--steps N] [--trace] <file>\n"
+             <<"  syntrel test --session [--jit | --both] [--cache-bytes N] [--steps N] [--trace] [file|directory]...\n"
              <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
              <<"  syntrel check --no-list-copy <function> [file|directory]  Check copying or shifting old list slots\n"
              <<"  syntrel check --no-list-buffer <function> [file|directory]  Check list slot allocation\n"
@@ -3454,9 +3546,9 @@ int main(int argc,char** argv) {
             if (data_cost && command=="check") throw Diagnostic("E_ARGUMENT","--data-cost requires a single check without --session");
             auto budget=cache_budget.value_or(SessionLimits{}.cache_bytes);
             if (command=="test") {
-                if (argc!=3 || test_mode==TestMode::Aot || execution.wall_ms)
-                    throw Diagnostic("E_ARGUMENT","test --session expects one file without --aot or --wall-ms");
-                return test_session(argv[2],budget,manifest,lock_mode,execution,test_mode);
+                if (test_mode==TestMode::Aot || execution.wall_ms)
+                    throw Diagnostic("E_ARGUMENT","use test --session without --aot or --wall-ms");
+                return test_session({argv+2,static_cast<std::size_t>(argc-2)},cache_budget,manifest,lock_mode,execution,test_mode);
             }
             if (command=="prove" && argc==4) return proof_session(argv[2],argv[3],budget,manifest,lock_mode);
             if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options,false,false,optimize_lengths);
