@@ -564,6 +564,19 @@ exercise(0)
     guarded = triple.replace("var c: Int", "var c: Int\n    invariant a == b and b == c")
     for field in "abc":
         src.write_text(guarded.replace("xs[i]", "xs[0]").replace(f"xs[0].{field}", f"xs[i].{field}", 1))
-        run(cli, "check", src, error="E_ACCESS")
+        run(cli, "start", src)
     src.write_text(guarded.replace("xs[i]", "xs[0]"))
     run(cli, "start", src)
+
+    grouped = fixture.with_name("grouped_writeback.lsyn")
+    # Four row selectors exercise all 15 partitions, including two pairs.
+    # Split the equal triple across two inner rows to break its invariant.
+    src.write_text(grouped.read_text().replace("nested(1, 1, 1)", "nested(1, 1, 0)"))
+    for mode in ("start", "start-jit"):
+        run(cli, mode, grouped)
+        run(cli, mode, src, error="E_INVARIANT")
+    for level in ("-O0", "-O2"):
+        run(cli, "build", level, src, app)
+        run(app, error="E_INVARIANT")
+    src.write_text(grouped.read_text().replace("inout rows[k].c", "inout rows[k].a"))
+    run(cli, "check", src, error="E_ACCESS")

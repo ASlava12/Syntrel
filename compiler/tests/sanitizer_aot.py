@@ -16,7 +16,8 @@ if mode == "asan":
     flags = "address,undefined"
     program, events = resource_cases()
     cases["resource_exits"] = "".join(line + "\n" for line, _ in events).encode()
-    cases.update(joint_writeback=b"", nested_access=b"", closure_ownership=b"", ownership_conditions=b"", result_reachability=b"")
+    cases.update(grouped_writeback=b"", joint_writeback=b"", nested_access=b"",
+                 closure_ownership=b"", ownership_conditions=b"", result_reachability=b"")
     cases["resource_arguments"] = (b"attempt\nouter\nattempt\nacquire\ninner\nouter\n"
                                    + b"acquire\ninner\nattempt\nouter\n" * 2)
     options = {"ASAN_OPTIONS": "halt_on_error=1:detect_stack_use_after_return=1",
@@ -101,6 +102,8 @@ def run_case(root, name, level, *, control=False, probe=False):
 # Each source below also runs as a valid instrumented program at O0 and O2.
 # The two vertical bars mark the exact diagnostic span in the edited source.
 rejections = [
+    ("grouped_writeback", "inout rows[k].c", "inout rows[k].a",
+     "E_ACCESS", "inout rows[k].|a|"),
     ("joint_writeback", "inout rows[j].high", "inout rows[j].low",
      "E_ACCESS", "inout rows[j].|low|"),
     ("nested_access", "copy(inout xs[i].pair.a, xs[j].pair.b)", "copy(inout xs[i].pair.a, xs[j].pair.a)",

@@ -1,0 +1,61 @@
+struct Quad:
+    var a: Int
+    var b: Int
+    var c: Int
+    var d: Int
+    invariant a <= b and b <= c and c <= d
+
+function shift(inout a: Int, inout b: Int, inout c: Int, inout d: Int):
+    a += 1
+    b += 2
+    c += 3
+    d += 4
+
+function check_rows(i: Int, j: Int, k: Int, l: Int):
+    var rows = [Quad(0, 10, 20, 30), Quad(0, 10, 20, 30), Quad(0, 10, 20, 30), Quad(0, 10, 20, 30)]
+    val original = rows
+    shift(inout rows[i].a, inout rows[j].b, inout rows[k].c, inout rows[l].d)
+    var expected = original
+    expected[i].a += 1
+    expected[j].b += 2
+    expected[k].c += 3
+    expected[l].d += 4
+    for r in range(4):
+        assert rows[r].a == expected[r].a
+        assert rows[r].b == expected[r].b
+        assert rows[r].c == expected[r].c
+        assert rows[r].d == expected[r].d
+
+for i in range(4):
+    for j in range(4):
+        for k in range(4):
+            for l in range(4):
+                check_rows(i, j, k, l)
+
+struct Triple:
+    var x: Int
+    var y: Int
+    var z: Int
+    invariant x == y and y == z
+
+function raise_all(inout x: Int, inout y: Int, inout z: Int):
+    x += 1
+    y += 1
+    z += 1
+
+function nested(i: Int, j: Int, k: Int):
+    var grid = [[Triple(3, 3, 3)], [Triple(4, 4, 4), Triple(5, 5, 5)]]
+    raise_all(inout grid[i][j].x, inout grid[i][k].y, inout grid[i][j].z)
+    assert grid[i][j].x == 4 + i + j
+    assert grid[i][j].y == grid[i][j].z
+
+function ragged(i: Int, j: Int):
+    var grid = [[Quad(0, 10, 20, 30)], [Quad(1, 11, 21, 31), Quad(2, 12, 22, 32)]]
+    shift(inout grid[i][0].a, inout grid[j][1].b, inout grid[j][0].c, inout grid[i][0].d)
+    assert grid[i][0].a == 1 and grid[i][0].d == 34
+    assert grid[j][1].b == 14 and grid[j][0].c == 24
+    assert grid[j][0].b == 11 and grid[j][1].c == 22
+
+nested(0, 0, 0)
+nested(1, 1, 1)
+ragged(0, 1)

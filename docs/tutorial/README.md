@@ -6341,6 +6341,35 @@ example(0, 1)
 поле. Компилятор покажет оба места. Если нужно прочитать значение до
 изменения, сначала сохраните его в отдельной переменной.
 
+**Как изменить сразу несколько полей?** Сохраните этот пример в
+`triple.lsyn` и запустите `syntrel start triple.lsyn`.
+
+```syntrel
+struct Triple:
+    var a: Int
+    var b: Int
+    var c: Int
+    invariant a == b and b == c
+
+function advance(inout a: Int, inout b: Int, inout c: Int):
+    a += 1
+    b += 1
+    c += 1
+
+function example(i: Int, j: Int):
+    var rows = [Triple(0, 0, 0), Triple(1, 1, 1)]
+    advance(inout rows[i].a, inout rows[j].b, inout rows[i].c)
+    assert rows[i].a == 1
+
+example(0, 0)
+```
+
+Условие `invariant` требует равенства трёх полей. При вызове `example(0, 0)`
+все изменения попадают в одну строку. Проверка выполняется после всех
+трёх изменений, поэтому равенство сохраняется. Замените последнюю строку
+на `example(0, 1)`. Теперь поле `b` изменится в другой строке и программа
+остановится с ошибкой `E_INVARIANT`.
+
 **Если компилятор предлагает убрать `inout`**, сверьте вызов с объявлением
 функции. Например, сохраните этот код в `double.lsyn`.
 

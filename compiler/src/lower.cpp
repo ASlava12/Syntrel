@@ -1838,6 +1838,85 @@ private:
         return prepared;
     }
     struct Update {PreparedPlace place;Slot value;};
+    struct PendingWrite {Update* update;Slot active;};
+    // Emit one loop per collection in the path tree, not one branch per
+    // partition of the indices. Each iteration consumes all pending writes
+    // to the first remaining row. Nested loops see only that row's writes,
+    // so an index checked on one ragged list is never used on another.
+    Slot grouped_writeback(Slot source,const Type& type,const std::vector<PendingWrite>& writes,
+                           std::size_t depth,const Span& at) {
+        auto copy=[&](Slot slot){return temporary(state_.values.at(slot));};
+        auto set=[&](Slot slot,Slot value) {
+            state_.values.insert_or_assign(slot,state_.values.at(value));
+            remove(value);
+        };
+        auto flag=[&](bool value){return literal(Value::boolean(value),at);};
+        auto when=[&](Slot active,auto body) {
+            auto yes=block_like(state_,at),join=block_like(state_,at);
+            branch(reg(active),yes,join,at);
+            state_=std::move(yes);
+            body();
+            jump(join,at);
+            state_=std::move(join);
+        };
+        std::vector<PendingWrite> children;
+        for (auto write:writes) {
+            if (write.update->place.path.size()==depth)
+                when(write.active,[&]{set(source,copy(write.update->value));});
+            else children.push_back(write);
+        }
+        if (children.empty()) return source;
+        if (type.is_collection()) {
+            auto index=[&](PendingWrite w){return *w.update->place.path[depth].index;};
+            for (auto& w:children) w.active=copy(w.active);
+            auto header=block_like(state_,at);
+            jump(header,at);
+            state_=header;
+            auto found=flag(false);
+            auto row=copy(index(children.front()));
+            for (auto it=children.rbegin();it!=children.rend();++it) {
+                when(it->active,[&]{
+                    set(row,copy(index(*it)));
+                    set(found,flag(true));
+                });
+            }
+            auto cond=reg(found);
+            remove(found);
+            auto body=block_like(state_,at);
+            auto done=state_;
+            done.values.erase(row);
+            for (auto w:children) done.values.erase(w.active);
+            auto exit=block_like(done,at);
+            branch(cond,body,exit,at);
+            state_=std::move(body);
+            std::vector<PendingWrite> selected;
+            for (auto w:children) {
+                auto match=flag(false);
+                when(w.active,[&]{
+                    set(match,operation(Op::Equal,Type::boolean(),{copy(row),copy(index(w))},at));
+                    set(w.active,operation(Op::Not,Type::boolean(),{copy(match)},at));
+                });
+                selected.push_back({w.update,match});
+            }
+            auto child=operation(Op::Index,type.sequence_element(),{copy(source),copy(row)},at);
+            auto value=grouped_writeback(child,type.elements[0],selected,depth+1,at);
+            set(source,operation(Op::ReplaceIndex,type,{source,row,value},at));
+            jump(header,at);
+            state_=std::move(exit);
+            return source;
+        }
+        std::map<std::uint32_t,std::vector<PendingWrite>> fields;
+        for (auto w:children) fields[*w.update->place.path[depth].field].push_back(w);
+        std::vector<Slot> values;
+        for (std::uint32_t field=0;field<type.elements.size();++field) {
+            auto value=operation(Op::Project,type.elements[field],{copy(source)},at,{},field);
+            if (auto it=fields.find(field);it!=fields.end())
+                value=grouped_writeback(value,type.elements[field],it->second,depth+1,at);
+            values.push_back(value);
+        }
+        remove(source);
+        return operation(Op::Product,type,values,at);
+    }
     // Reconstruct from the *current* root, not a frozen pre-RHS parent.
     // A nested call may have modified a proven disjoint sibling. Group
     // sibling writes before validating the enclosing nominal invariant.
@@ -1867,7 +1946,22 @@ private:
                 for (std::size_t i=1;i<group.size();++i) remove(*group[i]->place.path[depth].index);
                 return source;
             };
-            // Only a pair can require runtime grouping (see access.cpp).
+            if (changes.size()>2 && groups.size()>1 &&
+                std::any_of(changes.begin(),changes.end(),[&](auto* c){return !c->place.path[depth].constant;}) &&
+                needs_joint_writeback(type)) {
+                auto active=literal(Value::boolean(true),span);
+                std::vector<PendingWrite> writes;
+                for (auto* change:changes) writes.push_back({change,active});
+                auto result=grouped_writeback(source,type,writes,depth,span);
+                remove(active);
+                for (auto* change:changes) {
+                    remove(change->value);
+                    for (auto i=depth;i<change->place.path.size();++i)
+                        if (auto index=change->place.path[i].index) remove(*index);
+                }
+                return result;
+            }
+            // Keep the small two-write case loop-free.
             // Compare captured, bounds-checked indices, never their expressions.
             if (groups.size()==2 && changes.size()==2 &&
                 (!changes[0]->place.path[depth].constant || !changes[1]->place.path[depth].constant) &&
