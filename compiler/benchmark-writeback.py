@@ -8,11 +8,13 @@ import tempfile
 import time
 
 
-def program(n, iterations):
+def program(n, iterations, case="checked"):
     fields = range(n)
     lines = ["struct Row:"]
     lines += [f"    var f{i}: UInt[64]" for i in fields]
-    lines += ["    invariant f0 <= f1", ""]
+    # Retain joint writeback in the control. LLVM folds the reflexive
+    # comparison, whereas removing the invariant changes the lowering.
+    lines += ["    invariant f0 <= f0" if case == "control" else "    invariant f0 <= f1", ""]
     params = ", ".join(f"inout v{i}: UInt[64]" for i in fields)
     lines.append(f"function bump({params}):")
     lines += [f"    v{i} += 1" for i in fields]
@@ -23,14 +25,20 @@ def program(n, iterations):
               f"    val initial = Row({values})", f"    var rows = [{rows}]",
               f"    var indices: List[UInt[64]] = [{', '.join(map(str, fields))}]",
               "    var i: UInt[64] = 0", f"    while i < {n}:", "        indices[i] = i % args.length()", "        i += 1",
-              f"    for step in range({iterations}):", f"        bump({args})"]
+              f"    for step in range({iterations}):"]
+    if case in ("scalar", "snapshot"):
+        lines.append("        val before = rows" if case == "snapshot" else "        val before = rows[0].f0")
+    lines.append(f"        bump({args})")
+    if case in ("scalar", "snapshot"):
+        old = "before[0].f0" if case == "snapshot" else "before"
+        lines.append(f"        assert {old} + 1 == rows[0].f0")
     lines += [f"    assert rows[indices[{i}]].f{i} == {(i + 1) * iterations}" for i in fields]
     return "\n".join(lines) + "\n"
 
 
 def measure(options, root, n):
     src = root / "probe.lsyn"
-    src.write_text(program(n, options.iterations))
+    src.write_text(program(n, options.iterations, options.case))
     commands = {}
     sizes = {}
     for name, cli in (("current", options.cli), ("baseline", options.baseline)):
@@ -40,22 +48,34 @@ def measure(options, root, n):
             commands[name] = [cli.resolve(), "start", src]
         else:
             app = root / name
-            subprocess.run([cli.resolve(), "build", "-O2", src, app], check=True)
+            flags = ["--data-cost"] if options.mode == "cost" else []
+            subprocess.run([cli.resolve(), "build", "-O2", *flags, src, app], check=True)
             sizes[name] = app.stat().st_size
             commands[name] = [app]
     for distinct in sorted({1, n // 2, n}):
+        args = ["x"] * distinct
+        if options.mode == "cost":
+            # Keep instrumented runs out of the timing samples.
+            reports = {name: subprocess.run(cmd + args, check=True, stderr=subprocess.PIPE,
+                                            text=True).stderr for name, cmd in commands.items()}
+            report = reports["current"]
+            if "index update" not in report or reports.get("baseline", report) != report:
+                raise RuntimeError(f"missing or divergent cost reports for {n} fields, {distinct} rows: {reports}")
+            print(f"{options.case}, {n} fields, {distinct} rows", flush=True)
+            print(report, end="", flush=True)
+            continue
         samples = {name: [] for name in commands}
         for trial in range(options.repeats + 1):
             # Warm both paths once, then alternate to limit ordering bias.
             for name in reversed(commands) if trial % 2 else commands:
-                command = commands[name] + ["x"] * distinct
+                command = commands[name] + args
                 start = time.perf_counter_ns()
                 subprocess.run(command, check=True)
                 elapsed = time.perf_counter_ns() - start
                 if trial:
                     samples[name].append(elapsed)
         medians = {k: statistics.median(v) for k, v in samples.items()}
-        result = dict(fields=n, rows=distinct, iterations=options.iterations, mode=options.mode,
+        result = dict(case=options.case, fields=n, rows=distinct, iterations=options.iterations, mode=options.mode,
                       median_ms={k: round(v / 1e6, 3) for k, v in medians.items()})
         if sizes:
             result["executable_bytes"] = sizes
@@ -68,13 +88,16 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("cli", type=Path)
     parser.add_argument("--baseline", type=Path, help="another syntrel compiler for paired runs")
-    parser.add_argument("--mode", choices=["start", "aot"], default="aot")
+    parser.add_argument("--mode", choices=["start", "aot", "cost"], default="aot",
+                        help="time start or a compiled program, or compare AOT data-cost reports")
+    parser.add_argument("--case", choices=["checked", "control", "scalar", "snapshot"], default="checked",
+                        help="compare a live invariant with a folded control, or retain one scalar vs a list")
     parser.add_argument("--fields", type=int, nargs="+", default=[4, 8, 16])
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--repeats", type=int, default=5)
     options = parser.parse_args()
     if options.iterations is None:
-        options.iterations = 30 if options.mode == "start" else 150000
+        options.iterations = {"start": 30, "aot": 150000, "cost": 10}[options.mode]
     if min(options.fields) < 2 or min(options.iterations, options.repeats) < 1:
         parser.error("need at least two fields and positive iterations and repeats")
     with tempfile.TemporaryDirectory() as work:

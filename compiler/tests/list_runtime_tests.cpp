@@ -248,6 +248,26 @@ void cow_insert() {
 void cow_updates() {
     const syntrel_list_descriptor d{1,33,0,nullptr,[](const uint8_t* v)->uint64_t{return *v==255?UINT64_MAX:*v;}};
     uint8_t one=1,two=2;
+    {
+        // No owned leaves, but the encoded length depends on the slot.
+        // Borrow the replacement from this same array at an exact work cap.
+        auto plain=context(2,98,164);
+        const uint8_t input[]{1,2};
+        auto* list=syntrel_list_create(plain.get(),&d,input,2,1);
+        check(list && syntrel_list_encoded_size(list)==11,"plain initial wire length");
+        const auto* source=syntrel_list_at(list,1);
+        check(syntrel_list_replace_cow(plain.get(),list,0,source,1)==list &&
+              load<uint8_t>(list,0)==2 && syntrel_list_encoded_size(list)==12,"plain aliased replacement");
+        check(syntrel_list_replace_cow(plain.get(),list,1,source,1)==list &&
+              syntrel_list_work(plain.get())==164,"plain self replacement charges one slot");
+        check(!syntrel_list_replace_cow(plain.get(),list,1,&one,1) &&
+              syntrel_list_status(plain.get())==SYNTREL_LIST_WORK &&
+              syntrel_list_encoded_size(list)==12 && load<uint8_t>(list,1)==2,"plain rejection preserves slot");
+        check(syntrel_list_live(plain.get())==98 && syntrel_list_peak(plain.get())==98 &&
+              syntrel_list_physical(plain.get())==2,"plain replacement keeps live charges");
+        release(plain.get(),ref(list));
+        check(!syntrel_list_live(plain.get()) && !syntrel_list_physical(plain.get()),"plain release");
+    }
     std::vector<uint8_t> data(65,1);
     data[33]=255;
     auto c=context(512,65536,65536);

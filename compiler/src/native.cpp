@@ -2270,7 +2270,7 @@ class Generator {
     }
     llvm::Value* list_operation(const Instruction& inst,const std::vector<llvm::Value*>& args,
                           const std::unordered_map<Reg,Type>& types,llvm::Value* error_site,uint32_t location,const Type& result,
-                          const Instruction* projection=nullptr) {
+                          const Instruction* projection=nullptr,llvm::Value* checked_slot=nullptr) {
         const auto& source=types.at(inst.operands[0]);
         const auto& element=source.elements[0];
         auto* list=args[0];
@@ -2307,13 +2307,13 @@ class Generator {
                 {list_context_,list,index,element_slot(element,args[2])}),error_site,location,result,inst.op);
         }
         case Op::Index:case Op::GetIndex: {
-            auto* index=normalized_index(args[1],types.at(inst.operands[1]));
-            auto* address=list_address(list,index);
+            auto* address=checked_slot?checked_slot:list_address(list,normalized_index(args[1],types.at(inst.operands[1])));
             auto* valid=b_.CreateIsNotNull(address);
             llvm::Value* selected;
             if (inst.op==Op::Index) {
-                guard_index(valid,error_site,location,result,args[1],&types.at(inst.operands[1]),
-                            [&]{return list_length(list);});
+                if (!checked_slot)
+                    guard_index(valid,error_site,location,result,args[1],&types.at(inst.operands[1]),
+                                [&]{return list_length(list);});
                 selected=load_slot(element,address);
             } else {
                 auto* fn=b_.GetInsertBlock()->getParent();
@@ -3942,6 +3942,7 @@ class Generator {
             for (const auto& p:block.parameters) own(p.id,p.type,regs.at(p.id));
             bool finish_division=false;
             const Instruction* projected=nullptr;
+            llvm::Value* checked_slot=nullptr;
             std::size_t paid_until=0;
             llvm::SmallDenseMap<Reg,uint32_t,8> calculations;
             // The lookahead needs operand types before emitting their definitions.
@@ -4237,7 +4238,21 @@ class Generator {
                           inst.op==Op::GetIndex || inst.op==Op::Slice || inst.op==Op::TrySlice)) {
                     projected=pos+1<block.instructions.size() && can_project_slot(inst,block.instructions[pos+1])
                         ?&block.instructions[pos+1]:nullptr;
-                    value=list_operation(inst,args,types,error_site,location,f.result,projected);
+                    // CheckIndex immediately followed by Index on the same live
+                    // list can share a bounds-checked address. Keep both step
+                    // charges and defer the load/ownership transfer to Index.
+                    const auto* next=pos+1<block.instructions.size()?&block.instructions[pos+1]:nullptr;
+                    if (inst.op==Op::CheckIndex && next && next->op==Op::Index &&
+                        next->operands[0]==inst.operands[0] && next->operands[1]==inst.result.id) {
+                        auto& raw=types.at(inst.operands[1]);
+                        value=normalized_index(args[1],raw);
+                        checked_slot=list_address(args[0],value);
+                        guard_index(b_.CreateIsNotNull(checked_slot),error_site,location,f.result,args[1],&raw,
+                                    [&]{return list_length(args[0]);});
+                    } else {
+                        value=list_operation(inst,args,types,error_site,location,f.result,projected,checked_slot);
+                        checked_slot=nullptr;
+                    }
                 }
                 else if (inst.op==Op::TryConvert)
                     value=try_convert(inst,args[0],types.at(inst.operands[0]),error_site,location,f.result);

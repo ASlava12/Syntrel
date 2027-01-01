@@ -189,6 +189,20 @@ with tempfile.TemporaryDirectory() as work:
     subprocess.run([cli, "build", source, app], check=True, timeout=30)
     for command in ([cli, "start", source], [cli, "start-jit", source], [app]):
         subprocess.run(command, check=True, timeout=30)
+    # The native checked address must report the original input and
+    # CheckIndex site, even when the subsequent load reuses that address.
+    update = """function change(inout n: Int):
+    n += 1
+
+function trial(i: Int):
+    var xs = [4, 5]
+    change(inout xs[i])
+
+trial(-1)
+"""
+    check_bounds(update, ["6:20"], "(index -1, length 2)", origin="8:7")
+    check_bounds(update.replace("trial(-1)", "trial(5)"), ["6:20", "8:1"], "(index 5, length 2)",
+                 ["--trace", "--steps", "10000"], origin="8:7")
     column = example.read_text().replace("column = 0", "column = 1")
     # Identical row and column values cannot be distinguished by comparing values.
     for flags in ([], ["--trace"], ["--data-cost"], ["--trace", "--steps", "10000"]):

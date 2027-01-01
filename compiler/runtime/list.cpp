@@ -684,9 +684,13 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     auto* old=a->slots.data()+pos*d->stride;
     Charge before{},after{},post;
     uint64_t work=0;
-    if (!measure_slot(c,d,slot,after) || !measure_slot(c,d,old,before))
-        return fail(c,SYNTREL_INTERNAL);
-    if (auto code=preflight(c,after,before,post);code!=SYNTREL_OK) return fail(c,code);
+    // A reference-free slot cannot change any live payload charge. Its
+    // encoded size can still depend on the value (e.g. a variant tag).
+    if (d->leaf_count) {
+        if (!measure_slot(c,d,slot,after) || !measure_slot(c,d,old,before))
+            return fail(c,SYNTREL_INTERNAL);
+        if (auto code=preflight(c,after,before,post);code!=SYNTREL_OK) return fail(c,code);
+    }
     auto cost=after;
     add(cost,Charge{0,0,d->logical_slot});
     if (!work_fits(c,cost,work,CostKind::Reuse)) return fail(c,SYNTREL_LIST_WORK);
@@ -708,15 +712,18 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     } else {
         a->wire_bytes=sat_add(a->wire_bytes-d->encoded_size(old),d->encoded_size(slot));
     }
-    // Pin first: the incoming element may reference the outgoing one.
-    each_leaf(d,slot,[&](Ref r){pin(c,r);});
-    each_leaf(d,old,[&](Ref r){unpin(c,r);});
+    if (d->leaf_count) {
+        // Pin first: the incoming element may reference the outgoing one.
+        each_leaf(d,slot,[&](Ref r){pin(c,r);});
+        each_leaf(d,old,[&](Ref r){unpin(c,r);});
+        a->charge.bigint-=before.bigint;a->charge.blob-=before.blob;a->charge.list-=before.list;
+        add(a->charge,after);
+        commit(c,post);
+    }
     std::memmove(old,slot,d->stride);
-    a->charge.bigint-=before.bigint;a->charge.blob-=before.blob;a->charge.list-=before.list;
-    add(a->charge,after);
     a->written=true;
     c->work+=work;
-    commit(c,post);c->status=SYNTREL_OK;
+    c->status=SYNTREL_OK;
     return a;
 }
 syntrel_list* syntrel_list_append_reserved(syntrel_list_context* c,syntrel_list* a,const uint8_t* slot,uint64_t capacity) {
