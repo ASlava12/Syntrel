@@ -67,7 +67,7 @@ def probe(cli, obj, name, triple):
     if not size or not required.issubset(lines) or not any(
             f"undefined\t{symbol}" in lines for symbol in symbols):
         return dict(object="failed", reason="missing object or inconsistent task ABI report")
-    return dict(object="emitted", object_bytes=size)
+    return dict(object="emitted", object_bytes=size, object_sha256=hashlib.sha256(obj.read_bytes()).hexdigest())
 
 
 def write_matrix(cli, path, host, exit_code):

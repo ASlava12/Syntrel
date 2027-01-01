@@ -110,6 +110,7 @@ jobs:
           llvm_bin=$("$LLVM_CONFIG" --bindir)
           export PATH="$llvm_bin:$PATH"
           python3 compiler/check-sanitizers.py build --matrix
+          python3 compiler/check-task-target.py build
 
       # Keep the general suite independent of the safety result (ADR 353, 1340).
       - name: Test

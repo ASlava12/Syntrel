@@ -88,3 +88,23 @@ with tempfile.TemporaryDirectory() as work:
                 assert all(row["object"] == "failed" for row in json.loads(matrix.read_text())["targets"].values())
             else:
                 raise AssertionError(bad)
+
+    # A linked object or a successful runtime test alone does not establish
+    # that the compiled Syntrel program ran to completion.
+    target = runpy.run_path(str(gate.with_name("check-task-target.py")))
+    runtime = b"task_memory passed\n"
+    both = runtime + b"task_borrow:trial passed\n"
+    for status, output, memory, aot in [
+        (0, b"", "unconfirmed", "unconfirmed"),
+        (0, runtime, "passed", "unconfirmed"),
+        (1, both, "passed", "unconfirmed"),
+        (0, both, "passed", "passed"),
+    ]:
+        row = dict(runtime="passed", aot="passed")
+        try:
+            target["record"](row, subprocess.CompletedProcess([], status, output))
+        except RuntimeError:
+            assert aot != "passed"
+        else:
+            assert aot == "passed"
+        assert row == dict(runtime=memory, aot=aot)

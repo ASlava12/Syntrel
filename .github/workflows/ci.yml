@@ -85,6 +85,17 @@ jobs:
           llvm_bin=$("$LLVM_CONFIG" --bindir)
           export PATH="$llvm_bin:$PATH"
           python3 compiler/check-sanitizers.py build --matrix
+          python3 compiler/check-task-target.py build
+
+      - name: ARMv7 task memory and ABI under QEMU
+        id: arm_tasks
+        if: runner.os == 'Linux' && steps.safety.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 6
+        run: |
+          set -eu
+          sudo apt-get install -y --no-install-recommends g++-arm-linux-gnueabihf qemu-user
+          python3 compiler/check-task-target.py build --qemu-arm
 
       # Keep the general suite independent of the safety result (ADR 353, 1340).
       - name: Test
@@ -103,7 +114,9 @@ jobs:
         timeout-minutes: 10
         run: |
           set -eu
-          sudo apt-get install -y --no-install-recommends g++-arm-linux-gnueabihf qemu-user
+          if ! command -v qemu-arm || ! command -v arm-linux-gnueabihf-g++; then
+            sudo apt-get install -y --no-install-recommends g++-arm-linux-gnueabihf qemu-user
+          fi
           build/compiler/syntrel emit-object examples/edge/http/websocket/portable.lsyn \
             inspect build/frame-arm.o linux-arm --report
           sh compiler/run-arm-check.sh build/frame-arm.o
@@ -119,6 +132,7 @@ jobs:
             echo "Runtime and AOT safety: ${{ steps.safety.outcome }}"
             echo "Tests: ${{ steps.tests.outcome }} (non-blocking)"
             echo "ARMv7 and MIPS under QEMU: ${{ steps.routers.outcome }} (non-blocking)"
+            echo "ARMv7 task memory and ABI: ${{ steps.arm_tasks.outcome }} (non-blocking)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test log

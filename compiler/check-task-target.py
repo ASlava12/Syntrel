@@ -1,0 +1,103 @@
+"""Run task memory and packed ABI tests against a freshly audited object."""
+import argparse
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import platform
+import subprocess
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parent
+
+
+def digest(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def container_input(obj):
+    # No workspace mount. Send just the driver, runtime sources and object.
+    files = [ROOT / "run-task-check.sh", ROOT / "portable/check_task_borrow.c",
+             ROOT / "tests/task_memory_tests.cpp", ROOT / "include"]
+    files.extend((ROOT / "runtime").glob("*.hpp"))
+    files.extend(ROOT / "runtime" / (unit + ".cpp") for unit in ("bigint", "blob", "list", "list_wire", "tasks"))
+    data = io.BytesIO()
+    with tarfile.open(fileobj=data, mode="w") as archive:
+        for path in files:
+            archive.add(path, arcname=str(path.relative_to(ROOT)))
+        archive.add(obj, arcname="trial.o")
+    return data.getvalue()
+
+
+def execute(obj, runner, image):
+    command = ["sh", ROOT / "run-task-check.sh", obj]
+    env = os.environ.copy()
+    data = None
+    if runner == "qemu-arm":
+        command.append("qemu-arm")
+        env.update(CC="arm-linux-gnueabihf-gcc", CXX="arm-linux-gnueabihf-g++")
+    elif runner == "container":
+        data = container_input(obj)
+        command = ["docker", "run", "--rm", "--pull=never", "--platform=linux/arm64",
+                   "--network=none", "--read-only", "--tmpfs", "/tmp:exec,size=384m",
+                   "--entrypoint", "/bin/sh", "-i", image, "-ec",
+                   'cd /tmp; test "$(uname -m)" = aarch64; tar xf -; sh run-task-check.sh trial.o']
+    return subprocess.run(command, env=env, input=data, stdout=subprocess.PIPE, timeout=300)
+
+
+def record(row, result):
+    lines = result.stdout.splitlines()
+    memory = b"task_memory passed" in lines
+    row["runtime"] = "passed" if memory else "unconfirmed"
+    row["aot"] = "passed" if memory and b"task_borrow:trial passed" in lines and not result.returncode else "unconfirmed"
+    if row["aot"] != "passed":
+        raise RuntimeError(f"task checks incomplete (exit {result.returncode}): {lines!r}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("build", type=Path)
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--qemu-arm", action="store_true", help="use Linux ARMv7 cross tools and QEMU")
+    group.add_argument("--linux-arm64-image", help="use an existing local Docker image with cc and c++")
+    args = parser.parse_args()
+    if args.qemu_arm:
+        target, runner = "linux-arm", "qemu-arm"
+    elif args.linux_arm64_image:
+        target, runner = "linux-arm64", "container"
+    else:
+        system = {"Darwin": "macos", "Linux": "linux"}.get(platform.system())
+        arch = {"aarch64": "arm64", "arm64": "arm64", "x86_64": "x64"}.get(platform.machine())
+        if not system or not arch:
+            parser.error("no native task test profile for this host")
+        target, runner = f"{system}-{arch}", "native"
+
+    build = args.build.resolve()
+    path = build / "safety-matrix.json"
+    matrix = json.loads(path.read_text())
+    cli = build / "compiler/syntrel"
+    if matrix["cli_sha256"] != digest(cli) or matrix["revision"] != os.getenv("GITHUB_SHA"):
+        parser.error("compiler or revision changed, regenerate the safety matrix")
+    row = matrix["targets"][target]
+    if row["object"] != "emitted":
+        parser.error(f"{target}: missing audited object")
+    row.update(runtime="not_run", aot="not_run", runner=runner, sanitized=False)
+    path.write_text(json.dumps(matrix, indent=2) + "\n")
+    with tempfile.TemporaryDirectory(dir=build) as temp:
+        obj = Path(temp) / "trial.o"
+        subprocess.run([cli, "emit-object", ROOT / "tests/fixtures/task_borrow.lsyn", "trial", obj,
+                        target, "--report"], check=True, stdout=subprocess.PIPE, timeout=60)
+        if digest(obj) != row["object_sha256"]:
+            parser.error("object changed, regenerate the safety matrix")
+        result = execute(obj, runner, args.linux_arm64_image)
+        try:
+            record(row, result)
+        finally:
+            path.write_text(json.dumps(matrix, indent=2) + "\n")
+        print(f"{target} ({runner}): task_memory and task_borrow:trial passed")
+
+
+if __name__ == "__main__":
+    main()
