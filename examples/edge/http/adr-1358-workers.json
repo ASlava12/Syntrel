@@ -1,0 +1,138 @@
+{
+  "rounds": 6000,
+  "slots": 4,
+  "fd_limit": 32,
+  "half_closes": 12000,
+  "resets": 12000,
+  "idle_s": 4.964,
+  "expired": 4,
+  "refilled": 4,
+  "samples": [
+    {
+      "round": 0,
+      "rss_kib": 10064,
+      "elapsed_s": 0.02,
+      "workers_kib": [
+        2512,
+        2512,
+        2528,
+        2512
+      ]
+    },
+    {
+      "round": 600,
+      "rss_kib": 10576,
+      "elapsed_s": 16.93,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    },
+    {
+      "round": 1200,
+      "rss_kib": 10576,
+      "elapsed_s": 34.101,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    },
+    {
+      "round": 1800,
+      "rss_kib": 10576,
+      "elapsed_s": 51.286,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    },
+    {
+      "round": 2400,
+      "rss_kib": 10576,
+      "elapsed_s": 68.304,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    },
+    {
+      "round": 3000,
+      "rss_kib": 10576,
+      "elapsed_s": 85.353,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    },
+    {
+      "round": 3600,
+      "rss_kib": 10576,
+      "elapsed_s": 102.39,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    },
+    {
+      "round": 4200,
+      "rss_kib": 10576,
+      "elapsed_s": 119.54,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    },
+    {
+      "round": 4800,
+      "rss_kib": 10576,
+      "elapsed_s": 136.448,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    },
+    {
+      "round": 5400,
+      "rss_kib": 10576,
+      "elapsed_s": 153.702,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    },
+    {
+      "round": 6000,
+      "rss_kib": 10576,
+      "elapsed_s": 170.766,
+      "workers_kib": [
+        2656,
+        2640,
+        2640,
+        2640
+      ]
+    }
+  ],
+  "elapsed_s": 175.732,
+  "workers": 4,
+  "failed_workers": 1,
+  "restarted_slots": 4,
+  "recovery_s": 0.052
+}

@@ -116,6 +116,8 @@ def shared_listener(app, cwd):
         check.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         check.bind(addr)
         check.listen()
+    subprocess.run([sys.executable, "-B", Path(__file__).with_name("soak_connections.py"),
+                    app, "--launcher", launcher, "--rounds", "12", "--expire"], check=True, timeout=30)
 
 
 def invalid_startup(app, cwd):
