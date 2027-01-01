@@ -402,15 +402,54 @@ void payload_permutations() {
         release(c.get(),ref(list));
         check(!account.live && !objects[0].pins && !objects[1].pins,"permutation release");
     }
-    // A fifth changed field must fall back without losing any occurrence.
+    // The fifth change can reuse space from matched occurrences.
     using Wide=std::array<Probe*,5>;
     const syntrel_list_descriptor wide{sizeof(Wide),192,5,leaves.data(),[](const uint8_t*)->uint64_t{return 5;}};
     Wide from{objects,objects,objects+1,nullptr,objects+1},to{objects+1,nullptr,objects,objects,objects};
     auto* list=syntrel_list_create(c.get(),&wide,bytes(from),1,1);
+    for (auto& obj:objects) obj.retains=obj.drops=0;
     check(list && syntrel_list_replace_cow(c.get(),list,0,bytes(to),1)==list &&
           load<Wide>(list,0)==to && objects[0].pins==3 && objects[1].pins==1,"wide replacement");
+    check(objects[0].retains==1 && !objects[0].drops && !objects[1].retains &&
+          objects[1].drops==1,"reuse matched occurrences before fifth change");
     release(c.get(),ref(list));
     check(!objects[0].pins && !objects[1].pins && !account.live,"wide release");
+
+    // Fill the pending buffer repeatedly, then exhaust it with unrelated
+    // references after some pairs have already cancelled.
+    using Chain=std::array<Probe*,16>;
+    std::array<Probe,32> pool{};
+    std::array<syntrel_list_leaf,16> fields{};
+    Chain start{},shifted{},other{};
+    for (unsigned i=0;i<16;++i) {
+        fields[i]={i*sizeof(Probe*),SYNTREL_PAYLOAD_BLOB};
+        start[i]=&pool[i];
+        shifted[i]=&pool[(i+1)%16];
+        other[i]=&pool[i+16];
+    }
+    const syntrel_list_descriptor chain{sizeof(Chain),544,16,fields.data(),[](const uint8_t*)->uint64_t{return 16;}};
+    auto wide_context=context(1,1024,UINT64_MAX,nullptr,&blobs);
+    auto* record=syntrel_list_create(wide_context.get(),&chain,bytes(start),1,1);
+    auto store=[&](const Chain& row) {
+        check(record && syntrel_list_replace_cow(wide_context.get(),record,0,bytes(row),1)==record &&
+              load<Chain>(record,0)==row && account.live==16,"wide chain content");
+        for (auto& obj:pool) {
+            int expected=0;
+            for (auto ref:row) expected+=ref==&obj;
+            check(obj.pins==expected,"wide chain multiplicity");
+        }
+    };
+    store(shifted);
+    store(start);
+    for (unsigned i=0;i<16;++i)
+        check(pool[i].retains==1 && !pool[i].drops,"rotation preserves pins in both directions");
+    auto partial=other;
+    for (unsigned i=0;i<7;++i) partial[i]=shifted[i];
+    store(partial);
+    store(start);
+    store(other);
+    release(wide_context.get(),ref(record));
+    for (auto& obj:pool) check(!obj.pins,"wide fallback release");
 
     // Equal opaque handle bits across two domains are not interchangeable.
     syntrel_payload_account big_account{16,0,0};

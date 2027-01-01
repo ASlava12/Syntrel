@@ -15,12 +15,42 @@ PAYLOADS = {
 }
 
 
+def wide_program(n, iterations, case, extras):
+    # Alternate two complete records. Both directions rotate the same
+    # references or replace every reference with an unrelated handle.
+    lines = ["struct Row:"]
+    lines += [f"    field{i}: Text" for i in range(n)]
+    lines += [f"    {field}" for field, _, _ in extras]
+    lines += ["", "@entry", "function main():"]
+    count = n if case == "rotate" else 2 * n
+    lines += [f'    val text{i} = "item{i}"' for i in range(count)]
+    for i, (_, initial, _) in enumerate(extras):
+        lines.append(f"    val extra{i} = {initial}")
+    original = list(range(n))
+    changed = original[1:] + original[:1] if case == "rotate" else list(range(n, 2 * n))
+
+    def row(order):
+        args = [f"text{i}" for i in order] + [f"extra{i}" for i in range(len(extras))]
+        return "Row(" + ", ".join(args) + ")"
+
+    lines += [f"    val first = {row(original)}", f"    val second = {row(changed)}",
+              "    var rows = [first]", "    val choices = [second, first]",
+              "    var next: UInt[64] = 0", f"    for step in range({iterations}):",
+              "        rows[0] = choices[next]", "        next = 1 - next"]
+    expected = changed if iterations % 2 else original
+    lines += [f'    assert rows[0].field{i} == "item{value}"' for i, value in enumerate(expected)]
+    lines += [f"    assert rows[0].{test}" for _, _, test in extras]
+    return "\n".join(lines) + "\n"
+
+
 def program(n, iterations, case="checked", payload="plain"):
     extras = []
     if payload == "mixed":
         extras = list(PAYLOADS.values())
     elif payload != "plain":
         extras = [PAYLOADS[payload]]
+    if case in ("rotate", "replace"):
+        return wide_program(n, iterations, case, extras)
     fields = range(n)
     lines = ["struct Row:"]
     lines += [f"    var f{i}: UInt[64]" for i in fields]
@@ -87,8 +117,9 @@ def measure(options, root, n):
             subprocess.run([cli.resolve(), "build", "-O2", *flags, src, app], check=True)
             sizes[name] = app.stat().st_size
             commands[name] = [app]
-    for distinct in sorted({1, n // 2, n}):
-        args = ["x"] * distinct
+    wide = options.case in ("rotate", "replace")
+    for distinct in ([1] if wide else sorted({1, n // 2, n})):
+        args = [] if wide else ["x"] * distinct
         if options.mode == "cost":
             # Keep instrumented runs out of the timing samples.
             reports = {name: subprocess.run(cmd + args, check=True, stderr=subprocess.PIPE,
@@ -127,8 +158,8 @@ if __name__ == "__main__":
                         help="time start or a compiled program, or compare AOT data-cost reports")
     parser.add_argument("--payload", choices=["plain", *PAYLOADS, "mixed"], default="plain",
                         help="additional unchanged fields kept in every row")
-    parser.add_argument("--case", choices=["checked", "control", "scalar", "snapshot", "swap"], default="checked",
-                        help="compare invariants, retained values or swaps of two text fields")
+    parser.add_argument("--case", choices=["checked", "control", "scalar", "snapshot", "swap", "rotate", "replace"], default="checked",
+                        help="rotate or replace all text fields, swap two, or measure numeric updates")
     parser.add_argument("--fields", type=int, nargs="+", default=[4, 8, 16])
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--repeats", type=int, default=5)

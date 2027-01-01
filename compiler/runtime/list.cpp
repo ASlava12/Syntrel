@@ -692,6 +692,28 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     constexpr unsigned capacity=4;
     Ref acquire[capacity],release[capacity];
     uint64_t changed=0;
+    // Remove one occurrence per side. The two tails are independent after
+    // compaction, so every match must still compare the payload domains.
+    auto compact=[&] {
+        for (unsigned i=0;i<changed;) {
+            unsigned j=0;
+            while (j<changed && (acquire[i].value!=release[j].value ||
+                                 acquire[i].kind!=release[j].kind)) ++j;
+            if (j==changed) {++i;continue;}
+            --changed;
+            acquire[i]=acquire[changed];
+            release[j]=release[changed];
+        }
+    };
+    // A wholly new row needs only the fallback. Check for any candidate
+    // using fixed bounds before doing the exact, domain-aware matching.
+    auto overlaps=[&] {
+        bool found=false;
+        for (unsigned i=0;i<capacity;++i)
+            for (unsigned j=0;j<capacity;++j)
+                found|=acquire[i].value==release[j].value;
+        return found;
+    };
     for (uint64_t i=0;i<d->leaf_count;++i) {
         const auto incoming=slot_ref(slot,d->leaves[i]);
         const auto outgoing=slot_ref(old,d->leaves[i]);
@@ -700,6 +722,9 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
         add(after,charge);
         if (incoming.value==outgoing.value) add(before,charge);
         else {
+            // Once changed exceeds capacity we never consult the buffer
+            // again. No pins have changed, so a full pass is still valid.
+            if (changed==capacity && overlaps()) compact();
             if (changed<capacity) {
                 acquire[changed]=incoming;
                 release[changed]=outgoing;
@@ -708,11 +733,7 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
             add(before,measure(c,outgoing));
         }
     }
-    // A swap preserves both the live charges and the existing pins.
-    // The two positions must belong to the same payload domain.
-    if (changed==2 && acquire[0].kind==acquire[1].kind &&
-        acquire[0].value==release[1].value && acquire[1].value==release[0].value)
-        changed=0;
+    if (changed>=2 && changed<=capacity) compact();
     if (changed) {
         if (auto code=preflight(c,after,before,post);code!=SYNTREL_OK) return fail(c,code);
     }
@@ -738,23 +759,13 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
         a->wire_bytes=sat_add(a->wire_bytes-d->encoded_size(old),d->encoded_size(slot));
     }
     if (changed) {
-        // A moved handle keeps one existing pin per matched occurrence.
-        // Match by domain as well as address, including repeated handles.
         // Acquire every new owner before releasing any previous one.
         if (changed==1) {
             pin(c,acquire[0]);
             unpin(c,release[0]);
         } else if (changed<=capacity) {
-            for (uint64_t i=0;i<changed;++i) {
-                if (!acquire[i].value) continue;
-                for (uint64_t j=0;j<changed;++j) {
-                    if (acquire[i].value!=release[j].value || acquire[i].kind!=release[j].kind) continue;
-                    acquire[i].value=release[j].value=nullptr;
-                    break;
-                }
-            }
-            for (uint64_t i=0;i<changed;++i) pin(c,acquire[i]);
-            for (uint64_t i=0;i<changed;++i) if (release[i].value) unpin(c,release[i]);
+            for (unsigned i=0;i<changed;++i) pin(c,acquire[i]);
+            for (unsigned i=0;i<changed;++i) unpin(c,release[i]);
         } else {
             each_leaf(d,slot,[&](Ref r){pin(c,r);});
             each_leaf(d,old,[&](Ref r){unpin(c,r);});

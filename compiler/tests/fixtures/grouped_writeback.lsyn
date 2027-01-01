@@ -137,3 +137,25 @@ function permute(i: Int):
     assert saved[i].a[0] == "first" and saved[i].b[0] == "second"
 
 permute(0)
+
+struct Stripe:
+    a: List[Text]
+    b: List[Text]
+    c: List[Text]
+    d: List[Text]
+    e: List[Text]
+    f: List[Text]
+
+function wide():
+    val first = Stripe(["a"], ["b"], ["c"], ["d"], ["e"], ["f"])
+    var rows = [first]
+    val saved = rows
+    for step in range(7):
+        val x = rows[0]
+        rows[0] = Stripe(x.b, x.c, x.d, x.e, x.f, x.a)
+    assert rows[0].a[0] == "b" and rows[0].f[0] == "a"
+    rows[0] = Stripe(["1"], ["2"], ["3"], ["4"], ["5"], ["6"])
+    assert rows[0].a[0] == "1" and rows[0].f[0] == "6"
+    assert saved[0].a[0] == "a" and saved[0].f[0] == "f"
+
+wide()
