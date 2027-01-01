@@ -23,6 +23,7 @@
 #include "source_project.hpp"
 #include "release.hpp"
 #include "test_runner.hpp"
+#include "shrink.hpp"
 #include "package.hpp"
 #include "repl_editor.hpp"
 #include "repl_code.hpp"
@@ -2918,6 +2919,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
              <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
              <<"    In prove --session, :changes explains the last recheck.\n"
+             <<"  syntrel shrink [--attempts N] [--steps N] <file> <property> <Bytes>   Reduce a failing test to stdout\n"
              <<"  syntrel samples <file> <type> [test]   Emit BinaryHeader regression tests to stdout\n"
              <<"  syntrel prove <file> <function|type>    Check contracts, array bounds or a fixed BinaryHeader\n"
              <<"  syntrel effects <file> [function]\n"
@@ -3206,13 +3208,19 @@ int main(int argc,char** argv) {
         std::optional<NativeOptimization> optimization;
         bool session=false;
         auto test_mode=TestMode::Interpret;
+        std::optional<std::uint64_t> shrink_attempts;
         std::optional<std::size_t> cache_budget;
-        if (emit_process || command=="prove" || command=="test" || command=="check" || command=="start" || command=="start-jit" || command=="run" || command=="jit" || command=="build") {
+        if (emit_process || command=="shrink" || command=="prove" || command=="test" || command=="check" || command=="start" || command=="start-jit" || command=="run" || command=="jit" || command=="build") {
             // Consume only driver options before the source. Everything
             // after the path belongs to the invoked program or function.
             int first=2;
             for (;first<argc;++first) {
                 std::string_view option=argv[first];
+                if (command=="shrink" && option=="--attempts") {
+                    if (shrink_attempts || ++first>=argc) throw Diagnostic("E_ARGUMENT","expected one --attempts N");
+                    shrink_attempts=positive_budget(argv[first]);
+                    continue;
+                }
                 if (command=="build" && option=="--target") {
                     if (!build_target.empty() || ++first>=argc)
                         throw Diagnostic("E_ARGUMENT","expected one --target name");
@@ -3377,6 +3385,7 @@ int main(int argc,char** argv) {
             || (command=="run-component" && argc<5)
             || (command=="component-session" && argc<6)
             || (command=="check" && argc>3)
+            || (command=="shrink" && argc!=5)
             || (command=="samples" && argc!=4 && argc!=5)
             || (command=="prove" && argc!=4)
             || ((command=="effects" || command=="step-bound") && argc>4)
@@ -3385,7 +3394,7 @@ int main(int argc,char** argv) {
             || (command=="emit-object" && (argc<5 || argc>6))
             || ((emit_process || command=="emit-entry") && (argc<4 || argc>5))
             || (command=="build" && argc!=4)
-            || (!emit_process && !component && command!="samples" && command!="check" && command!="prove" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="step-graph" && command!="step-bound" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
+            || (!emit_process && !component && command!="shrink" && command!="samples" && command!="check" && command!="prove" && command!="effects" && command!="run" && command!="jit" && command!="emit-ir" && command!="step-graph" && command!="step-bound" && command!="emit-object" && command!="emit-entry" && command!="start" && command!="start-jit" && command!="build")) {
             usage(); return 2;
         }
         path=optional_entry || command=="build"
@@ -3502,6 +3511,12 @@ int main(int argc,char** argv) {
         if (f.implicit_script && !entry)
             throw Diagnostic("E_FUNCTION","root script has no named callable entry; use start, start-jit or build",f.span);
         check_entry_identity(f);
+        if (command=="shrink") {
+            auto input=argument(argv[4],Type::bytes(),0);
+            shrink_property(std::cout,std::cerr,module,functions,project.root_module(),f,argv[3],
+                            input.data.bytes(),execution,shrink_attempts.value_or(4096));
+            return 0;
+        }
         if (mobile) {
             project.protect_output(argv[4]);
             build_mobile(command=="build-aar",module,name,argv[4]);

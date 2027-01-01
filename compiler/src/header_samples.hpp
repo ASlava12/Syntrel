@@ -1,15 +1,9 @@
 #pragma once
 #include "binary_bound.hpp"
+#include "test_source.hpp"
 #include <ostream>
 
 namespace lang {
-inline void append_sample_byte(std::string& literal,unsigned byte) {
-    constexpr char hex[]="0123456789abcdef";
-    literal+="\\x";
-    literal+=hex[byte>>4];
-    literal+=hex[byte&15];
-}
-
 // Limit generated literals, not the codec. Invert the expression before
 // multiplying, including when offset + 256 would overflow a UInt[64].
 struct SampleRange {
@@ -125,8 +119,7 @@ inline void emit_payload_test(std::ostream& out,const std::string& name,const st
 // symmetric error in encode and scan cannot turn into a passing round trip.
 inline void header_samples(std::ostream& out,const hir::Program& program,std::string_view module,
                            const std::string& name,std::optional<std::string_view> selected) {
-    if (module.empty() || !program.namespaces || module.find_first_not_of(
-            "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")!=std::string_view::npos)
+    if (!sample_module_name(module) || !program.namespaces)
         throw Diagnostic("E_ARGUMENT","samples needs an importable module");
     const auto& symbols=program.namespaces->modules.at(std::string(module));
     const auto symbol=symbols.find(name);
