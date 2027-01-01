@@ -1095,8 +1095,39 @@ struct PrefixRange {
         return true;
     }
 
-    PrefixRange arithmetic(Op op,const PrefixRange& other,bool same=false) const {
-        if (same && op==Op::Add) return arithmetic(Op::Mul,{2,2});
+    // A progression covers all possible residues after one period. For
+    // shorter inputs retain individual residues within a fixed work bound.
+    std::optional<PrefixRange> remainders(U divisor) const {
+        const U period=divisor/std::gcd(step,divisor);
+        constexpr U limit=64;
+        U count=0;
+        each([&](U a,U b) {
+            if (count>limit) return;
+            U intervals=(b-a)/step;
+            if (intervals>=period-1 || intervals>=limit-count) count=limit+1;
+            else count+=intervals+1;
+        });
+        if (count>limit) return {};
+        Parts values;
+        values.reserve(count);
+        U stride=0,base=lo%divisor;
+        each([&](U a,U b) {
+            for (U v=a;;v+=step) {
+                U r=v%divisor;
+                values.emplace_back(r,r);
+                stride=std::gcd(stride,r>=base?r-base:base-r);
+                if (b-v<step) break;
+            }
+        });
+        PrefixRange result;
+        result.assign(std::move(values));
+        result.step=std::max<U>(1,stride);
+        return result;
+    }
+
+    PrefixRange arithmetic(Op op,const PrefixRange& other) const {
+        if (op==Op::Mod && other.single() && other.lo)
+            if (auto result=remainders(other.lo)) return *result;
         auto result=arithmetic_parts(op,other);
         if (result.single()) return result;
         U stride=1,anchor=result.lo;
@@ -1171,6 +1202,77 @@ struct PrefixRange {
         }
     }
 };
+// Recognize two uses of one SSA value. This is a fact about successful
+// evaluations only. Never rewrite the checked operations or their traps.
+struct PrefixLinear {
+    Reg root;
+    std::uint64_t scale=1,offset=0;
+    // Keep magnitudes unsigned: a coefficient may exceed INT64_MAX.
+    enum Kind { Sum, MinusOffset, Decreasing } kind=Sum;
+};
+
+std::optional<PrefixLinear> shared_linear(Op op,Reg x,Reg y,const auto& defs,
+                                          const auto& origin,const auto& get) {
+    if (op!=Op::Add && op!=Op::Sub) return {};
+    if (x==y) return PrefixLinear{x,op==Op::Add?2u:0u};
+    if (get(x).single() || get(y).single()) return {};
+    auto term=[&](Reg r) {
+        PrefixLinear t{r};
+        // Peel a bounded chain of constant multipliers and offsets.
+        for (unsigned i=0;i<12;++i) {
+            auto it=defs.find(t.root);
+            if (it==defs.end()) break;
+            const auto& inst=*it->second;
+            if (inst.op!=Op::Mul && inst.op!=Op::Add) break;
+            auto next=origin(inst.operands[0]),constant=origin(inst.operands[1]);
+            if (!get(constant).single()) std::swap(next,constant);
+            auto value=get(constant);
+            if (!value.single()) break;
+            if (inst.op==Op::Mul) {
+                if (!value.lo || t.scale>UINT64_MAX/value.lo) break;
+                t.scale*=value.lo;
+            } else {
+                if (value.lo>(UINT64_MAX-t.offset)/t.scale) break;
+                t.offset+=t.scale*value.lo;
+            }
+            t.root=next;
+        }
+        return t;
+    };
+    auto a=term(x),b=term(y);
+    if (a.root!=b.root) return {};
+    if (op==Op::Sub) {
+        if (a.scale<b.scale) {
+            if (a.offset<b.offset) return {};
+            return PrefixLinear{a.root,b.scale-a.scale,a.offset-b.offset,PrefixLinear::Decreasing};
+        }
+        if (a.offset<b.offset) {
+            if (a.scale==b.scale) return {};
+            return PrefixLinear{a.root,a.scale-b.scale,b.offset-a.offset,PrefixLinear::MinusOffset};
+        }
+        return PrefixLinear{a.root,a.scale-b.scale,a.offset-b.offset};
+    }
+    if (a.scale>UINT64_MAX-b.scale || a.offset>UINT64_MAX-b.offset) return {};
+    return PrefixLinear{a.root,a.scale+b.scale,a.offset+b.offset};
+}
+
+PrefixRange prefix_arithmetic(Op op,Reg x,Reg y,const auto& defs,const auto& origin,const auto& get) {
+    if (x==y && op==Op::Add) return get(x).arithmetic(Op::Mul,{2,2});
+    if (x==y && op==Op::Sub) return {0,0};
+    auto result=get(x).arithmetic(op,get(y));
+    if (auto form=shared_linear(op,x,y,defs,origin,get)) {
+        auto [root,k,c,kind]=*form;
+        auto correlated=get(root).arithmetic(Op::Mul,{k,k});
+        if (kind==PrefixLinear::Decreasing)
+            correlated=PrefixRange{c,c}.arithmetic(Op::Sub,correlated);
+        else if (c)
+            correlated=correlated.arithmetic(kind==PrefixLinear::Sum?Op::Add:Op::Sub,{c,c});
+        // Keep tighter bounds already established on either operand.
+        if (correlated.intersect(result)) return correlated;
+    }
+    return result;
+}
+
 // Only a unique extremum identifies an alternative. On a tie neither
 // predecessor is a better explanation, regardless of iteration order.
 void trace_alternative(PrefixRange& range,const PrefixRange& other,
@@ -1383,6 +1485,31 @@ bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const auto& defs
             inst.op!=Op::FloorDiv && inst.op!=Op::Mod) continue;
         const auto x=origin(inst.operands[0]),y=origin(inst.operands[1]);
         const auto a=read(x),b=read(y),z=read(r);
+        if (auto form=shared_linear(inst.op,x,y,defs,origin,read);form && form->scale) {
+            auto [root,k,c,kind]=*form;
+            PrefixRange::Parts intervals;
+            z.each([&](auto lo,auto hi) {
+                // Invert the offset first, reversing endpoints for c-k*n.
+                if (kind==PrefixLinear::Decreasing) {
+                    if (lo>c) return;
+                    std::swap(lo,hi);
+                    lo=minus(c,lo);
+                    hi=c-hi;
+                } else if (kind==PrefixLinear::MinusOffset) {
+                    if (lo>UINT64_MAX-c) return;
+                    lo+=c;
+                    hi=plus(hi,c);
+                } else {
+                    if (hi<c) return;
+                    lo=minus(lo,c);
+                    hi-=c;
+                }
+                auto first=lo/k+(lo%k!=0),last=hi/k;
+                if (first<=last) intervals.emplace_back(first,last);
+            });
+            PrefixRange allowed;
+            if (!allowed.assign(std::move(intervals)) || !restrict_range(root,allowed)) return false;
+        }
         if (inst.op==Op::Mod) {
             // A known remainder fixes the residue of the dividend.
             if (b.single() && b.lo && z.single()) {
@@ -1612,7 +1739,9 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 const auto& input=local.at(args[0]);
                 auto size=inst.op==Op::ByteLength?input.bytes:input.parts;
                 facts[r]={size.lo,size.hi};
-            } else if (args.size()==2) facts[r]=get(args[0]).arithmetic(inst.op,get(args[1]),args[0]==args[1]);
+            } else if (args.size()==2) {
+                facts[r]=prefix_arithmetic(inst.op,args[0],args[1],defs,[](Reg arg){return arg;},get);
+            }
             if (!trace || !facts.contains(r)) continue;
             auto& value=facts.at(r);
             if (inst.op==Op::Call) {
@@ -2096,7 +2225,9 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                        (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul ||
                         inst.op==Op::FloorDiv || inst.op==Op::Mod)) {
                 auto x=path.origin(inst.operands[0]),y=path.origin(inst.operands[1]);
-                path.ranges[inst.result.id]=path.ranges[x].arithmetic(inst.op,path.ranges[y],x==y);
+                path.ranges[inst.result.id]=prefix_arithmetic(inst.op,x,y,defs,
+                    [&](Reg arg){return path.origin(arg);},
+                    [&](Reg arg){return path.ranges.contains(arg)?path.ranges.at(arg):PrefixRange{};});
             }
         }
         if (!feasible) continue;

@@ -2836,6 +2836,72 @@ ignore pack(block, 3)
                 run(mode, source, error=error)
 
     check_prefix_steps()
+
+    def check_shared_lengths():
+        packet = """function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    return block.to_bytes(n + 2 * n)
+
+val block = array.fill(65 as UInt[8], 32)
+ignore pack(block, 3)
+"""
+        expr = "n + 2 * n"
+        for formula, expected in [
+                (expr, "at most 30 bytes on success | step: 3 bytes"),
+                ("n * 2 + n", "at most 30 bytes on success | step: 3 bytes"),
+                ("4 * n - n", "at most 30 bytes on success | step: 3 bytes"),
+                ("4 * n - (n + 2)", "1 to 31 bytes on success | step: 3 bytes"),
+                ("(n + 7) - 3 * n", "1 to 7 bytes on success | step: 2 bytes"),
+                ("(2 * n + 1) * 2 + n", "2 to 32 bytes on success | step: 5 bytes"),
+                ("n - n", "payload copied: 0 bytes")]:
+            code = packet.replace(expr, formula)
+            report = plan_for(code)
+            assert expected in report, (formula, report)
+            run("start", source)
+        # Identical intervals do not establish that the arguments are equal.
+        independent = packet.replace("n: UInt[64]", "n: UInt[64], m: UInt[64]").replace(expr, "m + 2 * n")
+        independent = independent.replace("ignore pack(block, 3)", "assert pack(block, 15, 2).byte_length() == 32")
+        report = plan_for(independent, "--blob-bytes", "30")
+        assert "at most 32 bytes" in report and "may exceed" in report and "step:" not in report, report
+        run("start", source)
+
+        helper = "function size(n: UInt[64]) -> UInt[64]:\n    return n + 2 * n\n\n"
+        for name in (expr, "size(n)"):
+            code = packet.replace(expr, "n").replace("    return block", f"    requires {name} <= 17\n    return block")
+            report = plan_for(helper + code, "--blob-bytes", "5")
+            assert "at most 5 bytes" in report and "may exceed" not in report, report
+            run("start", source)
+        for guard, formula, arg, expected in [
+                ("n >= 5 and n <= 8", "n % 7", 8, "0..1 or 5..6 bytes"),
+                ("n <= 4", "(5 * n + 2) % 8", 4, "1..2 or 4 or 6..7 bytes"),
+                ("n >= 18446744073709551613", "n % 7", 2**64 - 1, "0..1 or 6 bytes"),
+                ("n % 8 == 3", "n % 4", 3, "payload copied: 3 bytes")]:
+            code = packet.replace(expr, formula).replace("    return block", f"    requires {guard}\n    return block")
+            report = plan_for(code.replace("pack(block, 3)", f"pack(block, {arg})"))
+            assert expected in report, (formula, report)
+            run("start", source)
+
+        for formula, bounds, bad in [
+                ("4 * n - (n + 2)", "1 to 3 bytes", 0),
+                ("(n + 7) - 3 * n", "2 to 3 bytes", 4)]:
+            guard = formula + (" <= 7" if bad == 0 else " <= 3")
+            code = packet.replace(expr, "n").replace("    return block", f"    requires {guard}\n    return block")
+            report = plan_for(code)
+            assert bounds in report, report
+            run("start", source)
+            source.write_text(code.replace("pack(block, 3)", f"pack(block, {bad})"))
+            for mode in ("start", "start-jit"):
+                run(mode, source, error="E_OVERFLOW")
+
+        # The sum of the coefficients overflows. Evaluating with n=0 must
+        # succeed, while n=1 still fails at the original checked addition.
+        large = packet.replace(expr, "n * 9223372036854775808 + n * 9223372036854775808")
+        for mode in ("start", "start-jit"):
+            plan_for(large.replace("pack(block, 3)", "pack(block, 0)"), "--optimize-data")
+            run(mode, "--optimize-data", source)
+            source.write_text(large.replace("pack(block, 3)", "pack(block, 1)"))
+            run(mode, "--optimize-data", source, error="E_OVERFLOW")
+
+    check_shared_lengths()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
