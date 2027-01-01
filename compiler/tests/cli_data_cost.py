@@ -2902,6 +2902,98 @@ ignore pack(block, 3)
             run(mode, "--optimize-data", source, error="E_OVERFLOW")
 
     check_shared_lengths()
+
+    def check_shared_length_calls():
+        helper = """function payload(n: UInt[64]) -> UInt[64]:
+    return 2 * n
+
+"""
+        packet = """function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    return block.to_bytes(n + payload(n))
+
+val block = array.fill(65 as UInt[8], 32)
+assert pack(block, 10).byte_length() == 30
+"""
+        variants = [
+            "return 2 * n",
+            "return n + n",
+            "if n == 0:\n        return 2 * n\n    return n + n",
+            "return if n < 8:\n        n + n\n    else:\n        2 * n",
+        ]
+        for body in variants:
+            code = helper.replace("return 2 * n", body) + packet
+            plan = plan_for(code, "--blob-bytes", "30")
+            assert "at most 30 bytes on success | step: 3 bytes" in plan and "may exceed" not in plan, plan
+            run("start", source)
+        nested = """function size(n: UInt[64]) -> UInt[64]:
+    return n + payload(n)
+
+"""
+        code = helper + nested + packet.replace("n + payload(n)", "1 + size(n)").replace("== 30", "== 31")
+        plan = plan_for(code, "--optimize-data", "--blob-bytes", "31")
+        assert "1 to 31 bytes on success | step: 3 bytes" in plan and "may exceed" not in plan, plan
+        run("start-jit", source)
+        # Rebind each formal to the matching operand. Caller and callee
+        # register numbers can overlap without denoting the same value.
+        scale = """function scale(k: UInt[64], value: UInt[64]) -> UInt[64]:
+    return value * k
+
+"""
+        shifted = packet.replace("payload(n)", "scale(2, n + 1)").replace("== 30", "== 32")
+        plan = plan_for(scale + shifted)
+        assert "2 to 32 bytes on success | step: 3 bytes" in plan, plan
+        run("start", source)
+        separate = packet.replace("n: UInt[64]", "n: UInt[64], m: UInt[64]").replace("payload(n)", "payload(m)")
+        separate = separate.replace("block, 10", "block, 2, 15").replace("== 30", "== 32")
+        plan = plan_for(helper + separate, "--blob-bytes", "30")
+        assert "may exceed" in plan and "step:" not in plan, plan
+        run("start", source)
+
+        for body in ("if n < 8:\n        return 2 * n\n    return n",
+                     "return if n < 8:\n        2 * n\n    else:\n        n"):
+            code = helper.replace("return 2 * n", body) + packet.replace("block, 10", "block, 16").replace("== 30", "== 32")
+            plan = plan_for(code, "--blob-bytes", "30")
+            assert "at most 32 bytes" in plan and "may exceed" in plan, plan
+            run("start", source)
+
+        # At a join, different roots invalidate the formula even when both
+        # operands and both branch results have equal bounds.
+        source.with_name("widths.lsyn").write_text("""module widths
+public function width(a: UInt[64], b: UInt[64], flag: Bool) -> UInt[64]:
+    return if flag:
+        2 * a
+    else:
+        2 * b
+""")
+        report = plan_for("""import widths
+function pack(borrow block: Array[UInt[8], 32], n: UInt[64], m: UInt[64], flag: Bool) -> Bytes:
+    requires n <= 16 and m <= 16
+    return block.to_bytes(n + widths.width(n, m, flag))
+
+val block = array.fill(65 as UInt[8], 32)
+assert pack(block, 2, 15, false).byte_length() == 32
+assert pack(block, 2, 15, true).byte_length() == 6
+""", "--blob-bytes", "30")
+        assert "at most 32 bytes" in report and "may exceed" in report and "step:" not in report, report
+        run("start", source)
+        run("start-jit", source)
+
+        guard = "n + payload(n) <= 17"
+        fits = f"function fits(n: UInt[64]) -> Bool:\n    return {guard}\n\n"
+        for condition in (guard, "size(n) <= 17", "fits(n)"):
+            code = packet.replace("n + payload(n)", "n").replace("    return block", f"    requires {condition}\n    return block")
+            code = code.replace("block, 10", "block, 5").replace("== 30", "== 5")
+            report = plan_for(helper + nested + fits + code, "--blob-bytes", "5")
+            assert "at most 5 bytes" in report and "may exceed" not in report, report
+            run("start", source)
+        recursive = helper.replace("return 2 * n", "if n == 0:\n        return 0\n    return payload(n - 1) + 2")
+        assert "at most 32 bytes" in plan_for(recursive + packet)
+        run("start", source)
+        for mode in ("start", "start-jit"):
+            source.write_text(helper + packet.replace("block, 10", "block, 18446744073709551615"))
+            run(mode, "--optimize-data", source, error="E_OVERFLOW")
+
+    check_shared_length_calls()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:

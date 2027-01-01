@@ -1209,37 +1209,59 @@ struct PrefixLinear {
     std::uint64_t scale=1,offset=0;
     // Keep magnitudes unsigned: a coefficient may exceed INT64_MAX.
     enum Kind { Sum, MinusOffset, Decreasing } kind=Sum;
-};
+    bool operator==(const PrefixLinear&) const=default;
 
-std::optional<PrefixLinear> shared_linear(Op op,Reg x,Reg y,const auto& defs,
+    // Substitute the argument of a call into k*x+c. Only publish
+    // representable coefficients, without changing checked evaluation.
+    bool substitute(const PrefixLinear& arg) {
+        if (kind!=Sum || arg.kind!=Sum || !scale || !arg.scale ||
+            arg.scale>UINT64_MAX/scale || arg.offset>(UINT64_MAX-offset)/scale) return false;
+        offset+=scale*arg.offset;
+        scale*=arg.scale;
+        root=arg.root;
+        return true;
+    }
+};
+using LinearFacts=std::unordered_map<Reg,PrefixLinear>;
+
+PrefixLinear linear_term(Reg r,const LinearFacts& terms,const auto& defs,const auto& origin,const auto& get) {
+    PrefixLinear t{r};
+    // Peel a bounded chain of constant multipliers and offsets.
+    for (unsigned i=0;i<12;++i) {
+        if (terms.contains(t.root)) {
+            if (!t.substitute(terms.at(t.root))) break;
+            continue;
+        }
+        auto it=defs.find(t.root);
+        if (it==defs.end()) break;
+        const auto& inst=*it->second;
+        if (inst.op!=Op::Mul && inst.op!=Op::Add) break;
+        auto next=origin(inst.operands[0]),constant=origin(inst.operands[1]);
+        // A guard may also have fixed the argument (e.g. n == 0).
+        // Prefer a literal coefficient so 2*n and n*2 retain the same root.
+        if (!get(constant).single() || (defs.contains(next) && defs.at(next)->op==Op::Constant))
+            std::swap(next,constant);
+        auto value=get(constant);
+        if (!value.single()) break;
+        if (inst.op==Op::Mul) {
+            if (!value.lo || t.scale>UINT64_MAX/value.lo) break;
+            t.scale*=value.lo;
+        } else {
+            if (value.lo>(UINT64_MAX-t.offset)/t.scale) break;
+            t.offset+=t.scale*value.lo;
+        }
+        t.root=next;
+    }
+    return t;
+}
+
+std::optional<PrefixLinear> shared_linear(Op op,Reg x,Reg y,const LinearFacts& terms,const auto& defs,
                                           const auto& origin,const auto& get) {
     if (op!=Op::Add && op!=Op::Sub) return {};
     if (x==y) return PrefixLinear{x,op==Op::Add?2u:0u};
     if (get(x).single() || get(y).single()) return {};
-    auto term=[&](Reg r) {
-        PrefixLinear t{r};
-        // Peel a bounded chain of constant multipliers and offsets.
-        for (unsigned i=0;i<12;++i) {
-            auto it=defs.find(t.root);
-            if (it==defs.end()) break;
-            const auto& inst=*it->second;
-            if (inst.op!=Op::Mul && inst.op!=Op::Add) break;
-            auto next=origin(inst.operands[0]),constant=origin(inst.operands[1]);
-            if (!get(constant).single()) std::swap(next,constant);
-            auto value=get(constant);
-            if (!value.single()) break;
-            if (inst.op==Op::Mul) {
-                if (!value.lo || t.scale>UINT64_MAX/value.lo) break;
-                t.scale*=value.lo;
-            } else {
-                if (value.lo>(UINT64_MAX-t.offset)/t.scale) break;
-                t.offset+=t.scale*value.lo;
-            }
-            t.root=next;
-        }
-        return t;
-    };
-    auto a=term(x),b=term(y);
+    auto a=linear_term(x,terms,defs,origin,get);
+    auto b=linear_term(y,terms,defs,origin,get);
     if (a.root!=b.root) return {};
     if (op==Op::Sub) {
         if (a.scale<b.scale) {
@@ -1256,11 +1278,15 @@ std::optional<PrefixLinear> shared_linear(Op op,Reg x,Reg y,const auto& defs,
     return PrefixLinear{a.root,a.scale+b.scale,a.offset+b.offset};
 }
 
-PrefixRange prefix_arithmetic(Op op,Reg x,Reg y,const auto& defs,const auto& origin,const auto& get) {
-    if (x==y && op==Op::Add) return get(x).arithmetic(Op::Mul,{2,2});
+PrefixRange prefix_arithmetic(Op op,Reg x,Reg y,Reg result_id,LinearFacts& terms,const auto& defs,const auto& origin,const auto& get) {
+    if (x==y && op==Op::Add) {
+        terms.emplace(result_id,PrefixLinear{x,2});
+        return get(x).arithmetic(Op::Mul,{2,2});
+    }
     if (x==y && op==Op::Sub) return {0,0};
     auto result=get(x).arithmetic(op,get(y));
-    if (auto form=shared_linear(op,x,y,defs,origin,get)) {
+    if (auto form=shared_linear(op,x,y,terms,defs,origin,get)) {
+        if (form->kind==PrefixLinear::Sum && form->scale) terms.emplace(result_id,*form);
         auto [root,k,c,kind]=*form;
         auto correlated=get(root).arithmetic(Op::Mul,{k,k});
         if (kind==PrefixLinear::Decreasing)
@@ -1374,6 +1400,7 @@ struct CallTrace {
 struct CallResult {
     std::optional<BlobSize> blob{};
     PrefixRange number{};
+    std::optional<PrefixLinear> linear{};
 };
 // Size facts are specific to one call site. Only the shape of the control
 // flow is reusable across invocations with different argument lengths.
@@ -1438,7 +1465,8 @@ bool refine_comparison(Op op,Reg x,Reg y,bool truth,const auto& get,PrefixFacts&
 // Project a bound on a checked UInt[64] expression back to its operands.
 // Work on a private set of changes: an impossible guard must not leave
 // partially updated facts in a block that continues to be inspected.
-bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const auto& defs,const auto& origin,const auto& get) {
+bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const LinearFacts& terms,
+                    const auto& defs,const auto& origin,const auto& get) {
     std::vector<Reg> pending;
     for (const auto& [r,range]:changes) pending.push_back(r);
     std::unordered_set<Reg> expanded;
@@ -1485,7 +1513,7 @@ bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const auto& defs
             inst.op!=Op::FloorDiv && inst.op!=Op::Mod) continue;
         const auto x=origin(inst.operands[0]),y=origin(inst.operands[1]);
         const auto a=read(x),b=read(y),z=read(r);
-        if (auto form=shared_linear(inst.op,x,y,defs,origin,read);form && form->scale) {
+        if (auto form=shared_linear(inst.op,x,y,terms,defs,origin,read);form && form->scale) {
             auto [root,k,c,kind]=*form;
             PrefixRange::Parts intervals;
             z.each([&](auto lo,auto hi) {
@@ -1592,6 +1620,7 @@ std::optional<BlobSize> blob_result(const Instruction&,const BlobFacts&);
 struct PrefixSummary {
     PrefixFacts conversions;
     PrefixRange returned;
+    std::optional<PrefixLinear> linear;
 };
 struct CallLengths {
     bool trace_calls;
@@ -1608,6 +1637,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
     struct Incoming {
         PrefixFacts values;
         BlobFacts payloads;
+        LinearFacts bindings;
         bool single_path{};
         const Span* guard{};
         unsigned visits{};
@@ -1629,6 +1659,9 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
     // arrival. Never schedule an extra dataflow visit for diagnostic detail.
     std::unordered_map<Reg,Alternative> first_arm;
     inputs[0].single_path=trace;
+    const bool summarize=analysis && !calls && fn.result==u64;
+    if (summarize) for (const auto& param:fn.parameters)
+        if (param.type==u64) inputs[0].bindings.emplace(param.id,PrefixLinear{param.id});
     inputs[0].values=numbers;
     inputs[0].payloads=blobs;
     // Resolve only blob calls feeding a length query. The normal payload
@@ -1652,6 +1685,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
     std::deque<BlockId> pending{0};
     PrefixSummary summary;
     std::unordered_map<BlockId,PrefixRange> exits;
+    std::unordered_map<BlockId,std::optional<PrefixLinear>> formulas;
     while (!pending.empty()) {
         auto id=pending.front();
         pending.pop_front();
@@ -1661,6 +1695,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
         ++in.visits;
         auto facts=in.values;
         auto local=in.payloads;
+        LinearFacts terms;
         std::unordered_map<Reg,const Instruction*> defs;
         auto get=[&](Reg r) {
             auto it=facts.find(r);
@@ -1690,7 +1725,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 if (test.operands.size()!=2 || !tracked(*types.at(test.operands[0]))) return true;
                 if (!refine_comparison(test.op,test.operands[0],test.operands[1],truth,get,changes)) return false;
             }
-            if (!project_bounds(analysis,changes,defs,[](Reg r){return r;},get)) return false;
+            if (!project_bounds(analysis,changes,terms,defs,[](Reg r){return r;},get)) return false;
             if (trace) trace_bounds(test,changes,get);
             for (const auto& [r,v]:changes) out[r]=v;
             return true;
@@ -1734,13 +1769,15 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 const auto n=inst.op==Op::Constant?inst.literal->bits.getZExtValue():types.at(args[0])->extent;
                 facts[r]={n,n};
             } else if (inst.op==Op::Call && analysis) {
-                facts[r]=analysis->call(inst,local,facts).number;
+                auto result=analysis->call(inst,local,facts);
+                facts[r]=std::move(result.number);
+                if (result.linear) terms.emplace(r,*result.linear);
             } else if ((inst.op==Op::ByteLength || inst.op==Op::ListLength) && local.contains(args[0])) {
                 const auto& input=local.at(args[0]);
                 auto size=inst.op==Op::ByteLength?input.bytes:input.parts;
                 facts[r]={size.lo,size.hi};
             } else if (args.size()==2) {
-                facts[r]=prefix_arithmetic(inst.op,args[0],args[1],defs,[](Reg arg){return arg;},get);
+                facts[r]=prefix_arithmetic(inst.op,args[0],args[1],r,terms,defs,[](Reg arg){return arg;},get);
             }
             if (!trace || !facts.contains(r)) continue;
             auto& value=facts.at(r);
@@ -1772,9 +1809,18 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 value.path=a==b?length_step(inst):length_step(inst,a?left.path:right.path);
             } else value.path=length_step(inst);
         }
+        // Convert block-local identities to original function parameters.
+        auto binding=[&](Reg r)->std::optional<PrefixLinear> {
+            auto term=linear_term(r,terms,defs,[](Reg arg){return arg;},get);
+            auto it=in.bindings.find(term.root);
+            if (it==in.bindings.end() || !term.substitute(it->second)) return {};
+            return term;
+        };
         // Replace provisional exit facts if a later predecessor widens them.
-        if (tracked(fn.result) && block.exit.kind==ExitKind::Return)
+        if (tracked(fn.result) && block.exit.kind==ExitKind::Return) {
             exits[id]=get(*block.exit.value);
+            if (summarize) formulas[id]=binding(*block.exit.value);
+        }
         const Edge* selected=nullptr;
         for (std::size_t k=0;k<block.exit.edges.size();++k) {
             const auto& edge=block.exit.edges[k];
@@ -1822,6 +1868,18 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                     continue;
                 }
                 if (!tracked(params[i].type)) continue;
+                if (summarize && params[i].type==u64) {
+                    // A join may invalidate a formula even if both arms
+                    // produce identical numeric intervals.
+                    auto key=params[i].id;
+                    if (!target.queued && !target.visits) {
+                        if (auto term=binding(arg)) target.bindings.emplace(key,*term);
+                    } else if (auto it=target.bindings.find(key);it!=target.bindings.end() &&
+                               binding(arg)!=it->second) {
+                        target.bindings.erase(it);
+                        changed=true;
+                    }
+                }
                 auto next=adjusted.contains(arg)?adjusted.at(arg):get(arg);
                 if (trace && predecessors[edge.target]>1) {
                     next.path.clear();
@@ -1873,6 +1931,11 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
             first={};
         }
         summary.returned=result;
+        if (!formulas.empty()) {
+            summary.linear=formulas.begin()->second;
+            for (const auto& [id,form]:formulas)
+                if (form!=summary.linear) {summary.linear.reset();break;}
+        }
     }
     return summary;
 }
@@ -2106,6 +2169,7 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
     struct Path {
         BlockId id{};
         PrefixFacts ranges;
+        LinearFacts terms;
         std::unordered_map<Reg,Reg> origins;
         std::unordered_set<BlockId> seen;
         std::vector<std::pair<Reg,std::uint64_t>> exclusions;
@@ -2145,7 +2209,7 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
         paths.pop_back();
         const auto& block=fn->blocks[path.id];
         if (!path.seen.insert(path.id).second ||
-            !spend(1+block.instructions.size()+path.ranges.size()+path.origins.size()+path.seen.size()+path.exclusions.size())) {
+            !spend(1+block.instructions.size()+path.ranges.size()+path.terms.size()+path.origins.size()+path.seen.size()+path.exclusions.size())) {
             active.pop_back();
             return true; // Discard all provisional exits on a cycle or cutoff.
         }
@@ -2157,7 +2221,7 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                 return *types.at(arg)==Type::boolean()?PrefixRange{0,1}:PrefixRange{};
             };
             auto apply=[&](PrefixFacts changes,const Instruction* test=nullptr) {
-                if (!project_bounds(this,changes,defs,[&](Reg arg){return state.origin(arg);},get)) return false;
+                if (!project_bounds(this,changes,state.terms,defs,[&](Reg arg){return state.origin(arg);},get)) return false;
                 if (notes && test) trace_bounds(*test,changes,[&](Reg arg){return get(state.origin(arg));});
                 for (const auto& [arg,bound]:changes) ranges[arg]=bound;
                 return true;
@@ -2220,12 +2284,17 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                     auto source=path.origin(arg);
                     if (path.ranges.contains(source)) args[arg]=path.ranges.at(source);
                 }
-                path.ranges[inst.result.id]=this->call(inst,{},args).number;
+                auto result=this->call(inst,{},args);
+                path.ranges[inst.result.id]=std::move(result.number);
+                if (result.linear) {
+                    result.linear->root=path.origin(result.linear->root);
+                    path.terms.emplace(inst.result.id,*result.linear);
+                }
             } else if (inst.result.type==u64 && inst.operands.size()==2 &&
                        (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul ||
                         inst.op==Op::FloorDiv || inst.op==Op::Mod)) {
                 auto x=path.origin(inst.operands[0]),y=path.origin(inst.operands[1]);
-                path.ranges[inst.result.id]=prefix_arithmetic(inst.op,x,y,defs,
+                path.ranges[inst.result.id]=prefix_arithmetic(inst.op,x,y,inst.result.id,path.terms,defs,
                     [&](Reg arg){return path.origin(arg);},
                     [&](Reg arg){return path.ranges.contains(arg)?path.ranges.at(arg):PrefixRange{};});
             }
@@ -2306,7 +2375,15 @@ CallResult BlobAnalysis::call(const Instruction& inst,const BlobFacts& facts,con
         active.push_back(child);
         auto result=prefix_sizes(*child,register_types(*child),numbers,inputs,nullptr,this);
         active.pop_back();
-        return {{},result.returned};
+        // Callee register numbers must never escape into the caller.
+        if (result.linear) {
+            for (std::size_t i=0;i<inst.operands.size();++i) {
+                if (child->parameters[i].id!=result.linear->root) continue;
+                result.linear->root=inst.operands[i];
+                return {{},std::move(result.returned),result.linear};
+            }
+        }
+        return {{},std::move(result.returned)};
     }
     auto [it,fresh]=loops.try_emplace(child);
     if (fresh && child->blocks.size()>=3) {
