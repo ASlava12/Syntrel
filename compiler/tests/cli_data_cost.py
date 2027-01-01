@@ -2142,11 +2142,17 @@ for i in range(4):
     packet = b"!" + packet
 assert packet.byte_length() == 13
 """
+        def check_order(report, first, second):
+            # The live peak can point to the same site before the growth report.
+            sites = [line for line in report.splitlines() if "concat: output is the sum" in line]
+            assert report.count(marker) == 1 and marker in sites[0], report
+            assert first in sites[0] and second in sites[1], report
+
+        marker = "first estimated limit crossing in loop"
         # At the second operation, the input is exactly at the limit.
         for flags in ((), ("--optimize-data",)):
             report = plan_for(packet, "--blob-bytes", "6", *flags)
-            marker = "first estimated limit crossing in loop"
-            assert report.count(marker) == 1 and report.index(marker) < report.index("main.lsyn:4:19") < report.index("main.lsyn:3:21"), report
+            check_order(report, "main.lsyn:4:19", "main.lsyn:3:21")
             assert ("iteration 2 | needs 7 bytes, limit 6 | iteration start 4 bytes | "
                     "added earlier this iteration 2 bytes | this operation adds 1 byte") in report, report
             assert "iteration start 7 bytes | this operation adds 2 bytes | input already above limit" in report, report
@@ -2159,7 +2165,7 @@ assert packet.byte_length() == 13
             assert "limit crossing in loop" not in quiet, quiet
         # Both sites cross on iteration two. The first instruction wins.
         tied = plan_for(packet, "--blob-bytes", "5")
-        assert tied.count(marker) == 1 and tied.index(marker) < tied.index("main.lsyn:3:21") < tied.index("main.lsyn:4:19"), tied
+        check_order(tied, "main.lsyn:3:21", "main.lsyn:4:19")
         # Each loop is ranked separately, even with many unrelated sites.
         extra = packet.replace("packet", "second")
         crowded = plan_for('ignore b"x" + b"y"\n' * 24 + packet + extra, "--blob-bytes", "6")
@@ -2170,7 +2176,7 @@ assert packet.byte_length() == 13
 for i in range(4):
     out = b"!" + (out + b"bb")
 """, "--blob-bytes", "5")
-        assert nested.count(marker) == 1 and nested.index(marker) < nested.index("main.lsyn:3:23") < nested.index("main.lsyn:3:16"), nested
+        check_order(nested, "main.lsyn:3:23", "main.lsyn:3:16")
         # A conversion may precede the accumulator, even for an unknown count.
         prefix = plan_for("""function pack(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
     requires n <= 6

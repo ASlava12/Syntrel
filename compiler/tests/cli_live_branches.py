@@ -1,4 +1,4 @@
-"""Static live charges across joins match the execution engines."""
+"""Static live charges across joins and loops match the execution engines."""
 from itertools import product
 from pathlib import Path
 import re
@@ -76,7 +76,7 @@ else:
 assert items.length() == 2
 """, "List 96, Text/Bytes 0, Int 32")
 
-    # Unsupported operations, back edges and large path trees retain a prefix only.
+    # Repeated block entries use the current payload and counter.
     cycle = """var n: UInt[64] = 0
 var text = "a"
 while n < 3:
@@ -84,6 +84,30 @@ while n < 3:
     n += 1
 assert text.byte_length() == 4
 """
+    exact(cycle, "List 0, Text/Bytes 8, Int 0")
+    assert "block visit 3" in denied(7, "needs 4 logical bytes, 4 charged", "main.lsyn:4:17")
+    loop = lesson.with_name("live_loops.lsyn").read_text()
+    exact(loop, "List 0, Text/Bytes 10, Int 64")
+    assert "block visit 4" in denied(9, "needs 5 logical bytes, 5 charged", "main.lsyn:3:17")
+    for cap in (31, 39, 47, 55, 63):
+        args = ("--bigint-live-bytes", str(cap), source)
+        plan = run("check", "--data-cost", *args)
+        detail = re.search(r"needs .*? logical bytes, .*? charged, .*? remaining", plan)
+        assert detail, plan
+        assert detail[0] in run("start", *args, fail=True), plan
+        run("start-jit", *args, fail=True)
+    for bounds, count, peak in [("0", 0, 48), ("1", 1, 64), ("1, 10, 3", 3, 88), ("7, 0, -2", 4, 88)]:
+        exact(loop.replace("range(4)", f"range({bounds})").replace("== 5", f"== {count + 1}"),
+              f"List 0, Text/Bytes {2 * (count + 1) if count else 1}, Int {peak}")
+    exact("""var xs = [1]
+for i in range(3):
+    xs.append(i)
+assert xs.length() == 4
+""", "List 160, Text/Bytes 0, Int 88")
+
+    # Unsupported calls, repeated unknown choices and long paths retain a prefix only.
+    long_loop = loop.replace("range(4)", "range(10000000)")
+    unknown_loop = cycle.replace("n < 3", "text.scalar_length() < 4")
     diamonds = 'var text = "a"\n' + ('text = if text.scalar_length() == 1:\n    "b"\nelse:\n    "c"\n' * 24)
     call = """function example() -> Text:
     return "a"
@@ -94,7 +118,7 @@ else:
     "b"
 assert text.byte_length() == 1
 """
-    for text in [cycle, diamonds, call]:
+    for text in [long_loop, unknown_loop, diamonds, call]:
         source.write_text(text)
         plan = run("check", "--data-cost", "--blob-live-bytes", "256", source)
         assert "live estimate stops here" in plan and "if completed" not in plan, plan

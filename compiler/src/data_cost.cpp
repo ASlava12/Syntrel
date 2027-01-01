@@ -1,4 +1,6 @@
 #include "data_cost.hpp"
+#include "lang/numeric.hpp"
+#include <memory>
 #include "lang/list_runtime.h"
 #include "lang/blob_runtime.h"
 #include "loop_visits.hpp"
@@ -2992,7 +2994,9 @@ namespace {
 using LiveBytes=std::array<std::size_t,3>; // Same priority as Budget::ensure.
 struct LiveFact {
     LiveBytes bytes{};
-    std::optional<std::uint64_t> scalar{}; // UInt[64] and Bool only
+    std::shared_ptr<const Value> scalar{}; // Bounded integer or Bool.
+    std::shared_ptr<const std::vector<LiveFact>> fields{};
+    std::optional<unsigned> tag{};
     std::optional<LiveBytes> uniform{};
     std::optional<std::size_t> count{},length{}; // List elements or raw blob bytes.
 };
@@ -3012,9 +3016,30 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
     if (inst.op==Op::Constant) {
         auto r=inst.literal->resources();
         value.bytes={r.bigint,r.blob,r.list};
-        if (type==Type::natural(64) || type==Type::boolean()) value.scalar=inst.literal->bits.getZExtValue();
+        if ((type.is_integer() || type==Type::boolean()) && inst.literal->bits.getBitWidth()<=256)
+            value.scalar=std::make_shared<Value>(*inst.literal);
         if (type.is_blob()) value.length=inst.literal->data.size();
         if (type.is_list()) value.count=inst.literal->items().size();
+        return value;
+    }
+    if (inst.op==Op::Product || inst.op==Op::Tuple || inst.op==Op::MakeVariant) {
+        auto fields=std::make_shared<std::vector<LiveFact>>();
+        for (auto r:args) {
+            if (!add_live(value.bytes,facts.at(r).bytes)) return {};
+            fields->push_back(facts.at(r));
+        }
+        value.fields=std::move(fields);
+        if (inst.op==Op::MakeVariant) value.tag=inst.index;
+        return value;
+    }
+    if (inst.op==Op::Project || inst.op==Op::VariantProject) {
+        const auto& base=input(0);
+        if (!base.fields || *inst.index>=base.fields->size() ||
+            (inst.op==Op::VariantProject && base.tag!=inst.variant)) return {};
+        return base.fields->at(*inst.index);
+    }
+    if (inst.op==Op::IsVariant && input(0).tag) {
+        value.scalar=std::make_shared<Value>(Value::boolean(input(0).tag==inst.index));
         return value;
     }
     bool append=inst.op==Op::ListAppend || inst.op==Op::ListAppendCow;
@@ -3034,8 +3059,34 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
         value.bytes[1]=std::max<std::size_t>(1,*value.length);
         return value;
     }
-    if (type==Type::natural(64) && (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul ||
-        inst.op==Op::FloorDiv || inst.op==Op::Mod || inst.op==Op::BitAnd)) return value;
+    const auto op=inst.op;
+    if ((type.is_integer() || type==Type::boolean()) &&
+        (op==Op::Add || op==Op::Sub || op==Op::Mul || op==Op::Neg || op==Op::FloorDiv ||
+         op==Op::Mod || op==Op::BitAnd || op==Op::RangeAdvance || op==Op::Not ||
+         op==Op::Equal || op==Op::NotEqual || is_ordering(op))) {
+        // Use the same checked arithmetic and clamped range step as execution.
+        // Unknown fixed-width results cost no logical bytes. Int needs its width.
+        std::vector<const Value*> operands;
+        for (auto r:args) {
+            if (!facts.at(r).scalar) {
+                if (type.is_big_integer()) return {};
+                return value;
+            }
+            operands.push_back(facts.at(r).scalar.get());
+        }
+        if (inst.literal) {
+            if (!inst.literal->type.is_integer() || inst.literal->bits.getBitWidth()>256) return {};
+            operands.push_back(&*inst.literal);
+        }
+        try {
+            auto out=numeric::evaluate(op,type,operands,inst.span,256);
+            value.bytes[0]=out.resources().bigint;
+            value.scalar=std::make_shared<Value>(std::move(out));
+            return value;
+        } catch (const Diagnostic&) {
+            return {};
+        }
+    }
     if (inst.op==Op::List && inst.index) return {}; // mixed runs
     if (inst.op==Op::List || append) {
         auto first=append?1u:0u;
@@ -3069,20 +3120,14 @@ std::optional<LiveFact> live_result(const Instruction& inst,const LiveFacts& fac
         value.bytes[1]=std::max<std::size_t>(1,size);
         return value;
     }
-    if (inst.op==Op::ByteLength) value.scalar=input(0).length;
-    if (inst.op==Op::ListLength || inst.op==Op::ArrayLength) value.scalar=input(0).count;
-    if (inst.op==Op::Not && input(0).scalar) value.scalar=!*input(0).scalar;
-    if ((inst.op==Op::Equal || inst.op==Op::NotEqual || is_ordering(inst.op)) &&
-        input(0).scalar && input(1).scalar) {
-        auto x=*input(0).scalar,y=*input(1).scalar;
-        value.scalar=inst.op==Op::Equal?x==y:inst.op==Op::NotEqual?x!=y:inst.op==Op::Less?x<y:
-                     inst.op==Op::LessEqual?x<=y:inst.op==Op::Greater?x>y:x>=y;
+    if (op==Op::ByteLength || op==Op::ListLength || op==Op::ArrayLength) {
+        auto n=op==Op::ByteLength?input(0).length:input(0).count;
+        if (n) value.scalar=std::make_shared<Value>(Value::integer(type,llvm::APInt(64,*n)));
+        return value;
     }
     switch (inst.op) {
-    case Op::Assert:case Op::Require:case Op::Ensure:case Op::Not:
-    case Op::Equal:case Op::NotEqual:case Op::Less:case Op::LessEqual:
-    case Op::Greater:case Op::GreaterEqual:case Op::ListLength:case Op::ArrayLength:
-    case Op::ByteLength:case Op::ScalarLength:case Op::CheckIndex:
+    case Op::Assert:case Op::Require:case Op::Ensure:
+    case Op::ScalarLength:case Op::CheckIndex:
         return value;
     default:return {};
     }
@@ -3112,6 +3157,85 @@ void live_retained(std::vector<RelatedSpan>& notes,const Block& block,const Live
         std::to_string(largest)+" logical bytes), next read",*next});
 }
 
+void live_drop(LiveBytes& used,const LiveBytes& bytes) {
+    for (unsigned k=0;k<3;++k) used[k]-=bytes[k];
+}
+
+// Follow the verified range factory and next method. Their internal
+// temporaries coexist with the suspended caller. Only owned inputs are supported.
+template<class Charge>
+std::optional<LiveFact> live_cursor(const Function& fn,const Instruction& call,
+                                    const LiveFacts& caller,std::size_t& work,Charge charge) {
+    if (!iteration_core(fn) || (call.result.type.nominal!="Range" &&
+        !(call.result.type.nominal=="Option" && fn.parameters.size()==1 &&
+          fn.parameters[0].type.nominal=="Range"))) return {};
+    LiveFacts params;
+    LiveBytes permanent{},copied{},moved{};
+    for (std::size_t i=0;i<fn.parameters.size();++i) {
+        if (fn.borrowed(i) || fn.entry_local(i)) return {};
+        const auto& input=caller.at(call.operands.at(i));
+        const bool transfer=std::ranges::find(call.transferred,i)!=call.transferred.end();
+        if (!add_live(permanent,input.bytes) || !add_live(transfer?moved:copied,input.bytes)) return {};
+        params.emplace(fn.parameters[i].id,input);
+    }
+    if (!charge(moved,copied)) return {};
+    LiveFacts facts=params;
+    LiveBytes used=permanent;
+    auto drop=[&](Reg r) {
+        const auto& bytes=facts.at(r).bytes;
+        if (params.erase(r)) live_drop(permanent,bytes);
+        live_drop(used,bytes);
+    };
+    BlockId id=0;
+    for (;;) {
+        const auto& block=fn.blocks[id];
+        if (block.instructions.size()>=work) return {};
+        work-=block.instructions.size()+1;
+        std::size_t release=0,pc=0;
+        for (const auto& inst:block.instructions) {
+            while (release<block.releases.size() && block.releases[release].first==pc) {
+                auto r=block.releases[release++].second;
+                drop(r);
+            }
+            auto out=live_result(inst,facts,{});
+            if (!out) return {};
+            auto request=out->bytes;
+            for (auto pos:inst.transferred) {
+                auto r=inst.operands[pos];
+                if (inst.op==Op::Project || inst.op==Op::VariantProject) drop(r);
+                else {
+                    if (params.erase(r)) live_drop(permanent,facts.at(r).bytes);
+                    live_drop(request,facts.at(r).bytes);
+                }
+            }
+            if (!charge(used,request) || !add_live(used,request)) return {};
+            facts.emplace(inst.result.id,std::move(*out));
+            ++pc;
+        }
+        const auto& exit=block.exit;
+        if (exit.kind==ExitKind::Return) return facts.at(*exit.value);
+        if (exit.edges.empty()) return {};
+        unsigned index=0;
+        if (exit.kind==ExitKind::Branch) {
+            const auto& cond=facts.at(*exit.value).scalar;
+            if (!cond) return {};
+            index=cond->bits.isZero();
+        }
+        const auto& edge=exit.edges[index];
+        id=edge.target;
+        LiveBytes acquired{};
+        auto next=params;
+        for (std::size_t j=0;j<edge.arguments.size();++j) {
+            const auto& input=facts.at(edge.arguments[j]);
+            if (!add_live(acquired,input.bytes)) return {};
+            next.emplace(fn.blocks[id].parameters[j].id,input);
+        }
+        used=permanent;
+        if (!charge(used,acquired) || !add_live(used,acquired)) return {};
+        facts=std::move(next);
+    }
+}
+
 struct LivePath {
     BlockId id{};
     LiveFacts facts;
@@ -3121,12 +3245,16 @@ struct LivePath {
 };
 
 void live_choices(std::vector<RelatedSpan>& notes,const Function& fn,const LivePath& path) {
+    auto prior=std::ranges::count(path.ancestors,path.id);
+    if (prior) notes.push_back({"block visit "+std::to_string(prior+1),fn.blocks[path.id].exit.span});
     for (auto [id,taken]:path.choices)
         notes.push_back({taken?"possible path through true branch":"possible path through false branch",
                          fn.blocks[id].exit.span});
 }
 
-EntryEstimate live_paths(const Function& fn,const ExecutionLimits& limits) {
+EntryEstimate live_paths(const Module& module,const Function& fn,const ExecutionLimits& limits) {
+    std::unordered_map<std::string_view,const Function*> functions;
+    for (const auto& f:module.functions) if (iteration_core(f)) functions.emplace(f.name,&f);
     const auto conversions=conversion_sizes(fn);
     LiveBytes peak{},caps{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes};
     std::array<std::vector<RelatedSpan>,3> witnesses;
@@ -3182,13 +3310,26 @@ EntryEstimate live_paths(const Function& fn,const ExecutionLimits& limits) {
                 for (unsigned k=0;k<3;++k) used[k]-=bytes[k];
             }
             const auto& inst=code[pc];
-            auto out=live_result(inst,facts,conversions);
+            std::optional<LiveFact> out;
+            LiveBytes moved{};
+            for (auto pos:inst.transferred) add_live(moved,facts.at(inst.operands[pos]).bytes);
+            if (inst.op==Op::Call && functions.contains(inst.callee)) {
+                auto suspended=used;
+                live_drop(suspended,moved);
+                auto nested=[&](const LiveBytes& locals,const LiveBytes& request) {
+                    used=suspended;
+                    return add_live(used,locals) && charge(request,inst.span,pc);
+                };
+                out=live_cursor(*functions.at(inst.callee),inst,facts,work,nested);
+                if (!result.notes.empty()) return result;
+                used=suspended;
+            } else out=live_result(inst,facts,conversions);
             if (!out) {incomplete(inst.span);break;}
-            LiveBytes request=out->bytes;
-            if (!inst.transferred.empty()) {
-                const auto& moved=facts.at(inst.operands.front()).bytes;
-                for (unsigned k=0;k<3;++k) request[k]-=moved[k];
-            }
+            auto request=out->bytes;
+            if (inst.op==Op::Project || inst.op==Op::VariantProject) {
+                // A moved projection drops the unselected fields.
+                live_drop(used,moved);
+            } else if (inst.op!=Op::Call) live_drop(request,moved);
             if (!charge(request,inst.span,pc)) {
                 if (!result.notes.empty()) return result;
                 break;
@@ -3208,12 +3349,14 @@ EntryEstimate live_paths(const Function& fn,const ExecutionLimits& limits) {
         if (exit.edges.empty()) {incomplete(exit.span);continue;}
         path.ancestors.push_back(path.id);
         const bool branch=exit.kind==ExitKind::Branch;
-        auto condition=branch?facts.at(*exit.value).scalar:std::nullopt;
+        const auto* condition=branch?facts.at(*exit.value).scalar.get():nullptr;
         for (auto i=exit.edges.size();i--;) {
-            if (condition && (*condition!=0)!=(i==0)) continue;
+            if (condition && (!condition->bits.isZero())!=(i==0)) continue;
             const auto& edge=exit.edges[i];
             const auto& target=fn.blocks[edge.target];
-            if (!visits || path.ancestors.size()>128 || std::ranges::find(path.ancestors,edge.target)!=path.ancestors.end()
+            // Repeated unknown conditions would multiply speculative paths.
+            if ((branch && !condition && std::ranges::count(path.ancestors,path.id)>1) ||
+                !visits || path.ancestors.size()>128
                 || edge.arguments.size()>work || target.instructions.size()>work-edge.arguments.size()) {
                 incomplete(exit.span);
                 continue;
@@ -3231,7 +3374,7 @@ EntryEstimate live_paths(const Function& fn,const ExecutionLimits& limits) {
             for (std::size_t j=0;j<edge.arguments.size();++j) {
                 auto value=facts.at(edge.arguments[j]);
                 if (!add_live(next.incoming,value.bytes)) {incomplete(exit.span);break;}
-                if (branch && edge.arguments[j]==*exit.value) value.scalar=i==0;
+                if (branch && edge.arguments[j]==*exit.value) value.scalar=std::make_shared<Value>(Value::boolean(i==0));
                 next.facts.emplace(target.parameters[j].id,std::move(value));
             }
             if (next.facts.size()==edge.arguments.size()) pending.push_back(std::move(next));
@@ -3256,7 +3399,7 @@ EntryEstimate entry_live(const VerifiedModule& module,const ExecutionLimits& lim
     for (const auto& fn:module.get().functions)
         if ((fn.entry_attribute || fn.implicit_script) && !fn.imported_entry &&
             fn.parameters.empty() && !fn.blocks.empty() && fn.blocks.front().parameters.empty())
-            return live_paths(fn,limits);
+            return live_paths(module.get(),fn,limits);
     return {};
 }
 
