@@ -61,40 +61,7 @@
 namespace lang {
 namespace {
 unsigned width(const Type& t) { return t==Type::unit() || (t.is_storage_product() && !t.storage_count())?1:t.bits; }
-std::uint64_t byte_count(const Type& t) {
-    if (t.is_list()) return 8;
-    if (t.is_array()) {
-        if (!t.extent) return 1;
-        auto stride=byte_count(t.elements[0]);
-        if (stride>PTRDIFF_MAX/t.extent) throw Diagnostic("E_LIMIT","array wire size exceeds address space");
-        return stride*t.extent;
-    }
-    if (t.is_shared() || t.is_callable()) throw Diagnostic("E_ABI","identity/callable has no packed encoding");
-    if (t.is_sum()) {
-        std::uint64_t smallest=std::numeric_limits<std::uint64_t>::max();
-        for (const auto& payload:t.elements) {
-            std::uint64_t size=0;
-            for (const auto& field:payload.elements) {
-                auto bytes=byte_count(field);
-                if (bytes>PTRDIFF_MAX-4-size) throw Diagnostic("E_LIMIT","variant wire size exceeds address space");
-                size+=bytes;
-            }
-            smallest=std::min(smallest,size);
-        }
-        return 4+smallest;
-    }
-    if (t.is_storage_product()) {
-        std::uint64_t total=0;
-        for (const auto& field:t.elements) {
-            auto bytes=byte_count(field);
-            if (bytes>PTRDIFF_MAX-total) throw Diagnostic("E_LIMIT","product wire size exceeds address space");
-            total+=bytes;
-        }
-        return total?total:1; // empty nominal product has a canonical zero-byte value marker
-    }
-    if (t.is_blob()) return 8;
-    return t.is_big_integer()?5:(static_cast<std::uint64_t>(width(t))+7)/8;
-}
+std::uint64_t byte_count(const Type& t) { return detail::minimum_wire_bytes(t); }
 [[noreturn]] void codegen_error(std::string message) { throw Diagnostic("E_CODEGEN",std::move(message)); }
 
 void initialize_targets() {

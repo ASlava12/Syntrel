@@ -17,7 +17,7 @@ bool stored_kind(const Type& t,TypeKind kind) {
     for (const auto& e:t.elements) if (stored_kind(e,kind)) return true;
     return false;
 }
-unsigned value_bits(Type t) { return t==Type::unit()?1:t.bits; }
+unsigned value_bits(const Type& t) { return t==Type::unit()?1:t.bits; }
 std::size_t bytes_for(unsigned width) { return (static_cast<std::size_t>(width)+7)/8; }
 void append_bits(std::vector<std::uint8_t>& out,const llvm::APInt& bits) {
     auto width=bits.getBitWidth();
@@ -89,19 +89,30 @@ std::uint64_t capacity(const Type& t,unsigned bigint_bits,std::uint64_t blob_byt
     if (t.is_big_integer()) return 4+(static_cast<std::uint64_t>(std::max(1u,bigint_bits))+7)/8;
     return bytes_for(value_bits(t));
 }
-Value decode_value(const compiler_stack::Guard& stack,const Type& t,std::span<const std::uint8_t> bytes,std::size_t& offset) {
+// Results cross a trust boundary even after the callee reports success.
+// Account for the returned tree before allocating each dynamic payload.
+void charge_result(std::size_t& remaining,std::size_t amount,const char* message) {
+    if (amount==SIZE_MAX || amount>remaining) throw Diagnostic("E_LIMIT",message);
+    remaining-=amount;
+}
+Value decode_value(const compiler_stack::Guard& stack,const Type& t,std::span<const std::uint8_t> bytes,
+                   std::size_t& offset,ExecutionLimits& limits) {
     stack.check();
     if (t.is_list()) {
         if (offset>bytes.size() || bytes.size()-offset<8) throw Diagnostic("E_INTERNAL","truncated List length");
         std::uint64_t count=0;
         for (unsigned i=0;i<8;++i) count|=static_cast<std::uint64_t>(bytes[offset+i])<<(8*i);
         offset+=8;
-        // Every canonical element has at least one wire byte, including
-        // Unit, empty products and empty nested lists. Check before reserve.
-        if (count>maximum_list_elements || count>bytes.size()-offset) throw Diagnostic("E_INTERNAL","invalid native List result length");
+        // Use the smallest possible active variant and divide to avoid
+        // overflow. A length alone must never trigger a large reservation.
+        if (count>maximum_list_elements || (count && detail::minimum_wire_bytes(t.elements[0])>(bytes.size()-offset)/count))
+            throw Diagnostic("E_INTERNAL","invalid native List result length");
+        if (count>limits.list_elements) throw Diagnostic("E_LIMIT","native List result exceeds element budget");
+        charge_result(limits.list_live_bytes,list_base_charge(t.elements[0],static_cast<std::size_t>(count)),
+                      "native result exceeds List live payload budget");
         std::vector<Value> values;
         values.reserve(static_cast<std::size_t>(count));
-        for (std::uint64_t i=0;i<count;++i) values.push_back(decode_value(stack,t.elements[0],bytes,offset));
+        for (std::uint64_t i=0;i<count;++i) values.push_back(decode_value(stack,t.elements[0],bytes,offset,limits));
         return Value::list(t,std::move(values));
     }
     if (t.is_sum()) {
@@ -110,7 +121,7 @@ Value decode_value(const compiler_stack::Guard& stack,const Type& t,std::span<co
         offset+=4;
         if (tag>=t.elements.size()) throw Diagnostic("E_INTERNAL","invalid native enum tag");
         std::vector<Value> elements;
-        for (const auto& e:t.elements[tag].elements) elements.push_back(decode_value(stack,e,bytes,offset));
+        for (const auto& e:t.elements[tag].elements) elements.push_back(decode_value(stack,e,bytes,offset,limits));
         return Value::variant(t,static_cast<std::uint32_t>(tag),std::move(elements));
     }
     if (t.is_storage_product()) {
@@ -120,8 +131,11 @@ Value decode_value(const compiler_stack::Guard& stack,const Type& t,std::span<co
         }
         std::vector<Value> elements;
         if (t.storage_count()>bytes.size()-offset) throw Diagnostic("E_INTERNAL","truncated native aggregate");
+        if (t.indirect_array())
+            charge_result(limits.list_live_bytes,list_base_charge(t.elements[0],t.extent),
+                          "native result exceeds List live payload budget");
         elements.reserve(t.storage_count());
-        for (std::size_t i=0;i<t.storage_count();++i) elements.push_back(decode_value(stack,t.storage_element(i),bytes,offset));
+        for (std::size_t i=0;i<t.storage_count();++i) elements.push_back(decode_value(stack,t.storage_element(i),bytes,offset,limits));
         if (t.is_distinct()) {
             if (!t.accepts_range(elements[0].bits)) throw Diagnostic("E_INTERNAL","native result violates distinct type constraint");
             return Value::distinct(t,std::move(elements[0]));
@@ -140,6 +154,9 @@ Value decode_value(const compiler_stack::Guard& stack,const Type& t,std::span<co
         for (unsigned i=0;i<8;++i) count|=static_cast<std::uint64_t>(bytes[offset+i])<<(8*i);
         offset+=8;
         if (count>maximum_blob_bytes || count>bytes.size()-offset) throw Diagnostic("E_INTERNAL","invalid native Text/Bytes result size");
+        if (count>limits.blob_bytes) throw Diagnostic("E_LIMIT","native Text/Bytes result exceeds byte budget");
+        charge_result(limits.blob_live_bytes,std::max<std::size_t>(1,static_cast<std::size_t>(count)),
+                      "native result exceeds Text/Bytes live payload budget");
         std::string data(reinterpret_cast<const char*>(bytes.data()+offset),static_cast<std::size_t>(count));
         offset+=static_cast<std::size_t>(count);
         if (t.is_text() && !utf8::valid(data)) throw Diagnostic("E_INTERNAL","native result is not valid UTF-8");
@@ -155,6 +172,11 @@ Value decode_value(const compiler_stack::Guard& stack,const Type& t,std::span<co
     }
     auto count=bytes_for(width);
     if (count>bytes.size()-offset) throw Diagnostic("E_INTERNAL","truncated native result");
+    if (t.is_big_integer()) {
+        if (width>limits.bigint_bits) throw Diagnostic("E_LIMIT","native Int result exceeds bit budget");
+        charge_result(limits.bigint_live_bytes,((static_cast<std::size_t>(width)-1)/64+1)*8,
+                      "native result exceeds Int live payload budget");
+    }
     auto bits=decode_bits(bytes.subspan(offset,count),width);
     offset+=count;
     Value value{t,std::move(bits)};
@@ -228,7 +250,8 @@ std::uint64_t native_result_capacity(const NativeEntry& entry,unsigned bigint_bi
     auto blob_payload=sat_mul(entry.result.blob_leaves(),blob_bytes);
     return std::min(maximum,sat_add(sat_add(baseline,std::min(big_payload,bigint_live_bytes)),std::min(blob_payload,blob_live_bytes)));
 }
-Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes) {
+static Value decode_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes,
+                           const ExecutionLimits& limits,bool exact) {
     check_identity_abi(entry);
     if (!entry.result.variable_encoding() && bytes.size()!=entry.result_bytes)
         throw Diagnostic("E_INTERNAL","native result layout mismatch");
@@ -236,11 +259,16 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
     // finished and its result buffer stays immutable across attempts.
     return compiler_stack::run([&] {
         std::size_t offset=0;
-        auto value=decode_value(compiler_stack::Guard{},entry.result,bytes,offset);
-        if (!entry.result.variable_encoding() && offset!=bytes.size())
+        auto remaining=limits;
+        auto value=decode_value(compiler_stack::Guard{},entry.result,bytes,offset,remaining);
+        if ((exact || !entry.result.variable_encoding()) && offset!=bytes.size())
             throw Diagnostic("E_INTERNAL","native result layout mismatch");
         return value;
     });
+}
+Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes) {
+    // The public C ABI accepts a capacity buffer with unused tail space.
+    return decode_result(entry,bytes,ExecutionLimits::application(),false);
 }
 [[noreturn]] void native_failure(const NativeEntry& entry,std::int32_t status,std::uint32_t site) {
     if (site>entry.sites.size()) throw Diagnostic("E_INTERNAL","invalid native diagnostic site");
@@ -287,6 +315,40 @@ Value unpack_result(const NativeEntry& entry,std::span<const std::uint8_t> bytes
     throw Diagnostic(text.code,std::move(text.message),std::move(span),std::move(related));
 }
 namespace detail {
+std::uint64_t minimum_wire_bytes(const Type& t) {
+    if (t.is_list()) return 8;
+    if (t.is_array()) {
+        if (!t.extent) return 1;
+        auto stride=minimum_wire_bytes(t.elements[0]);
+        if (stride>PTRDIFF_MAX/t.extent) throw Diagnostic("E_LIMIT","array wire size exceeds address space");
+        return stride*t.extent;
+    }
+    if (t.is_shared() || t.is_callable()) throw Diagnostic("E_ABI","identity/callable has no packed encoding");
+    if (t.is_sum()) {
+        std::uint64_t smallest=std::numeric_limits<std::uint64_t>::max();
+        for (const auto& payload:t.elements) {
+            std::uint64_t size=0;
+            for (const auto& field:payload.elements) {
+                auto bytes=minimum_wire_bytes(field);
+                if (bytes>PTRDIFF_MAX-4-size) throw Diagnostic("E_LIMIT","variant wire size exceeds address space");
+                size+=bytes;
+            }
+            smallest=std::min(smallest,size);
+        }
+        return 4+smallest;
+    }
+    if (t.is_storage_product()) {
+        std::uint64_t total=0;
+        for (const auto& field:t.elements) {
+            auto bytes=minimum_wire_bytes(field);
+            if (bytes>PTRDIFF_MAX-total) throw Diagnostic("E_LIMIT","product wire size exceeds address space");
+            total+=bytes;
+        }
+        return total?total:1; // empty nominal product has a canonical zero-byte value marker
+    }
+    if (t.is_blob()) return 8;
+    return t.is_big_integer()?5:(static_cast<std::uint64_t>(value_bits(t))+7)/8;
+}
 const char* native_entry_symbol(const NativeEntry& entry) {
     if (entry.io_runtime) return "syntrel_entry_io";
     if (entry.list_runtime) return "syntrel_entry_lists";
@@ -402,6 +464,8 @@ Value execute_native(const NativeEntry& info,void* address,const std::vector<Val
         native_failure(info,code,site);
     }
     if (site) throw Diagnostic("E_INTERNAL","successful native entry returned an error site");
-    return unpack_result(info,output);
+    // The JIT requested exactly the encoded length. Only the caller-owned
+    // variable-size ABI permits a suffix beyond the active result.
+    return decode_result(info,output,limits,deferred);
 }}
 } // namespace lang

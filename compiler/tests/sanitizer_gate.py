@@ -5,7 +5,7 @@ import sys
 import tempfile
 
 gate = Path(__file__).resolve().parents[1] / "check-sanitizers.py"
-names = ("runtime_asan_ubsan", "runtime_tsan", "aot_asan", "aot_tsan")
+names = ("runtime_asan_ubsan", "runtime_tsan", "aot_asan", "native_result_asan", "aot_tsan")
 
 
 with tempfile.TemporaryDirectory() as work:

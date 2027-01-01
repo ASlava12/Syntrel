@@ -93,7 +93,7 @@ jobs:
         continue-on-error: true
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error \
-            -E '^(runtime_asan_ubsan|runtime_tsan|aot_asan|aot_tsan)$' \
+            -E '^(runtime_asan_ubsan|runtime_tsan|aot_asan|native_result_asan|aot_tsan)$' \
             --output-junit "$GITHUB_WORKSPACE/ctest-results.xml"
 
       - name: ARMv7 and MIPS under QEMU

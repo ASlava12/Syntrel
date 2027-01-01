@@ -6,7 +6,7 @@ import sys
 import tempfile
 import xml.etree.ElementTree as ET
 
-REQUIRED = ("runtime_asan_ubsan", "runtime_tsan", "aot_asan", "aot_tsan")
+REQUIRED = ("runtime_asan_ubsan", "runtime_tsan", "aot_asan", "native_result_asan", "aot_tsan")
 
 
 def verify(report):

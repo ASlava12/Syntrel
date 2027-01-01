@@ -22914,6 +22914,7 @@ syntrel test --cached --both --prove http/http2/check.lsyn checked_frame --prove
 | `runtime_asan_ubsan` | Обращения к памяти и неопределённое поведение в компонентах runtime |
 | `runtime_tsan` | Конкурентный доступ в TCP, задачах и файловых операциях |
 | `aot_asan` | Инструментирование, владение и освобождение ресурсов в нативных программах |
+| `native_result_asan` | Декодирование нативных результатов и проверку лимитов принимающей стороны под ASan и UBSan (ADR 1346) |
 | `aot_tsan` | Запуск и отмену задач, включая контрольное обнаружение гонки в сгенерированном коде и C++ |
 
 Для локальной проверки компилятора с Clang и LLVM выполните из корня проекта
@@ -22922,7 +22923,7 @@ syntrel test --cached --both --prove http/http2/check.lsyn checked_frame --prove
 cmake -S . -B build-safety -DCMAKE_CXX_COMPILER=clang++ \
   -DLANG_ASAN_RUNTIME=ON -DLANG_TSAN_RUNTIME=ON \
   -DLANG_ASAN_AOT=ON -DLANG_TSAN_AOT=ON
-cmake --build build-safety --target lang-sanitizer-emit lang-asan-runtime lang-tsan-runtime
+cmake --build build-safety --target lang-sanitizer-emit lang-asan-runtime lang-tsan-runtime lang-native-result-tests
 python3 compiler/check-sanitizers.py build-safety
 ```
 
