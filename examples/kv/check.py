@@ -27,11 +27,16 @@ def pack(entry):
     return str(zlib.adler32(body)).encode() + b"\t" + body + b"\n"
 
 
-def check_journal(root, app):
+def batch_fixture():
     changes = [dict(op="put", key="a", value="1"), dict(op="delete", key="a"),
                dict(op="put", key="a", value=""), dict(op="put", key="b", value="雪\nB1:")]
     payload = json.dumps(changes).encode()
     answer = ["", None, "雪\nB1:", ""]
+    return changes, payload, answer
+
+
+def check_batches(root, app):
+    changes, payload, answer = batch_fixture()
     for i, cmd in enumerate(([cli, "start", source], [cli, "start-jit", source], [app])):
         batch = root / f"batch{i}"
         run(*cmd, batch, "batch", data=b"[]", status=64, error=b"invalid batch")
@@ -54,6 +59,10 @@ def check_journal(root, app):
         clean = root / f"clean{i}"
         run(*cmd, batch, "recover", clean)
         run(*cmd, clean, "get-many", "a", "missing", "b", "a", out=answer)
+
+
+def check_records(root, app):
+    for i, cmd in enumerate(([cli, "start", source], [cli, "start-jit", source], [app])):
         db = root / f"data{i}"
         dest = root / f"recovered{i}"
         run(*cmd, db, "put", "a", "old")
@@ -80,6 +89,10 @@ def check_journal(root, app):
         run(*cmd, db, "recover", root / "bad", status=1, error=b"invalid record at byte 0")
         assert not (root / "bad").exists()
 
+
+def check_replay(root, app):
+    _, payload, answer = batch_fixture()
+    db = root / "torn"
     # Full-document binding spent more than 600 KiB of list budget on
     # either operation. Replay now only retains the draft and one change.
     group = [dict(op="put", key=f"k{i:05}", value=f"v{i}") for i in range(64)]
@@ -278,10 +291,15 @@ def check_index(root, app):
 
 
 if __name__ == "__main__":
-    sections = {"journal": check_journal, "index": check_index}
+    sections = {"batches": check_batches, "records": check_records,
+                "replay": check_replay, "index": check_index}
     with tempfile.TemporaryDirectory() as work:
         root = Path(work)
         app = root / "kv"
         run(cli, "build", source, app)
         for section in sys.argv[2:] or sections:
-            sections[section](root, app)
+            if section == "journal":
+                for check in (check_batches, check_records, check_replay):
+                    check(root, app)
+            else:
+                sections[section](root, app)

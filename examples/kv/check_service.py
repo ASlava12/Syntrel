@@ -7,6 +7,7 @@ import resource
 import json
 from pathlib import Path
 import select
+import signal
 import socket
 import subprocess
 import sys
@@ -16,7 +17,7 @@ from bench_blocks import fixture
 
 
 @contextlib.contextmanager
-def serve(app, db, mode=None, file_limit=None, framed=False):
+def serve(app, db, mode=None, file_limit=None, framed=False, *, usage=None):
     cmd = [app] if mode is None else [app, mode, Path(__file__).resolve().parent / "src/main.lsyn"]
     def limit_file():
         resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
@@ -31,7 +32,16 @@ def serve(app, db, mode=None, file_limit=None, framed=False):
             assert child.poll() is None
         finally:
             child.kill()
-            child.wait()
+            if usage is not None and child.returncode is None:
+                # Reap this server only. RUSAGE_CHILDREN includes other epochs and check.
+                _, status, stats = os.wait4(child.pid, 0)
+                child.returncode = os.waitstatus_to_exitcode(status)
+                usage.update(max_rss_bytes=stats.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
+                             user_s=stats.ru_utime, system_s=stats.ru_stime)
+                if child.returncode != -signal.SIGKILL:
+                    raise RuntimeError(f"unexpected KV exit: {child.returncode}")
+            else:
+                child.wait()
             assert not (err := child.stderr.read()), err
 
 
@@ -377,7 +387,7 @@ if __name__ == "__main__":
         torn_batch(app, Path(work))
         interrupted_pipeline(app, Path(work))
         subprocess.run([sys.executable, "-B", Path(__file__).with_name("soak_service.py"), app,
-                        "--rounds", "128", "--restarts", "2"], check=True, timeout=30)
+                        "--rounds", "128", "--restarts", "2", "--interrupt"], check=True, timeout=30)
         check(app, Path(work) / "journal")
         check_framed(app, Path(work) / "binary")
         for mode in ("start", "start-jit"):

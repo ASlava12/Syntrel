@@ -1073,15 +1073,19 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_kv_interrupt_aot COMMAND syntrel test --aot tests/interrupt_test.lsyn)
     set_tests_properties(cli_kv_interrupt cli_kv_interrupt_aot PROPERTIES
         WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/examples/kv" TIMEOUT 90)
+    # Keep repeated JIT startups for each journal scenario within its own timeout.
     add_test(NAME cli_kv COMMAND "${Python3_EXECUTABLE}" -B
-        "${PROJECT_SOURCE_DIR}/examples/kv/check.py" "$<TARGET_FILE:syntrel>" journal)
-    add_test(NAME cli_kv_index COMMAND "${Python3_EXECUTABLE}" -B
-        "${PROJECT_SOURCE_DIR}/examples/kv/check.py" "$<TARGET_FILE:syntrel>" index)
+        "${PROJECT_SOURCE_DIR}/examples/kv/check.py" "$<TARGET_FILE:syntrel>" replay)
+    foreach(section IN ITEMS batches records index)
+        add_test(NAME cli_kv_${section} COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/examples/kv/check.py" "$<TARGET_FILE:syntrel>" ${section})
+        set_tests_properties(cli_kv_${section} PROPERTIES TIMEOUT 150)
+    endforeach()
     add_test(NAME cli_kv_checkpoint COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/examples/kv/check_checkpoint.py" "$<TARGET_FILE:syntrel>")
     add_test(NAME cli_kv_service COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/examples/kv/check_service.py" "$<TARGET_FILE:syntrel>")
-    set_tests_properties(cli_tcp cli_edge_http cli_kv_service cli_kv cli_kv_index cli_kv_checkpoint PROPERTIES TIMEOUT 150)
+    set_tests_properties(cli_tcp cli_edge_http cli_kv_service cli_kv cli_kv_checkpoint PROPERTIES TIMEOUT 150)
     add_test(NAME cli_json_files COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_json_files.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_json_files PROPERTIES TIMEOUT 180)
