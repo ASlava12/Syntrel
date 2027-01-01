@@ -2,6 +2,7 @@
 #include "object_targets.hpp"
 #include "find.hpp"
 #include "prove.hpp"
+#include "prove_model.hpp"
 #include "prove_session.hpp"
 #include "prove_header.hpp"
 #include "header_samples.hpp"
@@ -2917,6 +2918,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
+             <<"  syntrel prove --model [--depth N|--sample N] [--states N] <file> <name>    Explore name() and name_check(state)\n"
              <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
              <<"    In prove --session, :changes explains the last recheck.\n"
              <<"  syntrel shrink [--jit | --aot] [--attempts N] [--steps N] <file> <property> <Bytes>   Reduce a failing test to stdout\n"
@@ -3208,6 +3210,7 @@ int main(int argc,char** argv) {
         std::string build_target;
         std::optional<NativeOptimization> optimization;
         bool session=false;
+        ModelOptions model;
         auto test_mode=TestMode::Interpret;
         std::optional<std::uint64_t> shrink_attempts;
         std::optional<std::string_view> sample_type;
@@ -3218,6 +3221,17 @@ int main(int argc,char** argv) {
             int first=2;
             for (;first<argc;++first) {
                 std::string_view option=argv[first];
+                if (command=="prove" && option=="--model") {
+                    if (model.enabled) throw Diagnostic("E_ARGUMENT","duplicate --model");
+                    model.enabled=true;
+                    continue;
+                }
+                if (command=="prove" && (option=="--states" || option=="--depth" || option=="--sample")) {
+                    auto& slot=option=="--states"?model.states:option=="--depth"?model.depth:model.sample;
+                    if (slot || ++first>=argc) throw Diagnostic("E_ARGUMENT","expected one "+std::string(option)+" N");
+                    slot=positive_budget(argv[first]);
+                    continue;
+                }
                 if (command=="shrink" && option=="--samples") {
                     if (sample_type || ++first>=argc || !*argv[first])
                         throw Diagnostic("E_ARGUMENT","expected one --samples type");
@@ -3294,6 +3308,9 @@ int main(int argc,char** argv) {
             argv+=first-2;
             if (argc<3 && !optional_input) {usage(); return 2;}
         }
+        if ((!model.enabled && (model.states || model.depth || model.sample)) ||
+            (model.enabled && (session || (model.sample && model.depth))))
+            throw Diagnostic("E_ARGUMENT","use prove --model [--depth N|--sample N] [--states N] without --session");
         NativeOptions process_options;
         if (command=="check" && !data_cost)
             for (const auto& option:memory_options)
@@ -3412,6 +3429,9 @@ int main(int argc,char** argv) {
         const auto limits=frontend::local_input;
         auto functions=project.load(path,limits,packages?&*packages:nullptr);
         if (command=="prove") {
+            if (model.enabled)
+                return prove_model(hir::compile(functions,{limits.numeric,limits.nesting}),project,argv[3],model,
+                    [&](const Diagnostic& d){show_project_diagnostic(d,project,execution.trace_calls);});
             ProofSnapshot empty;
             ProofRequest request(empty,0);
             return run_proof(project,std::move(functions),argv[3],request);

@@ -1,0 +1,86 @@
+from std.verify import Node, Step, terminal, replay
+
+# Three single-bit node IDs. Zero means no owner / no tracked order.
+# Observe one in-flight order, chosen nondeterministically. Its token is
+# called 1. Every subsequent grant while it is outstanding has a different
+# token, called 2. Tokens of two unobserved orders are never compared.
+struct Lease:
+    owner: UInt[8] = 0
+    offline: UInt[8] = 0
+    order: UInt[8] = 0
+    token: UInt[8] = 0
+    expired: Bool = false
+    published: Bool = false
+
+function lease() -> Lease:
+    return Lease()
+
+function transitions(s: Lease, check_token: Bool, partition_only: Bool = false) -> Node[Lease]:
+    if s.published:
+        return terminal::[Lease](not s.expired)
+    var steps: List[Step[Lease]] = []
+    for id in [1 as UInt[8], 2, 4]:
+        val online = (s.offline & id) == 0
+        val link = if online:
+            f"disconnect {id}"
+        else:
+            f"reconnect {id}"
+        steps.append(Step(link, Lease(s.owner, s.offline ^ id, s.order, s.token, s.expired)))
+        if online and s.owner == 0:
+            val token: UInt[8] = if s.order == 0:
+                1
+            else:
+                2
+            steps.append(Step(f"grant {id}", Lease(id, s.offline, s.order, token, s.expired)))
+    if s.owner != 0:
+        if not partition_only or (s.offline & s.owner) != 0:
+            steps.append(Step(f"expire {s.owner}", Lease(0, s.offline, s.order, 0, s.order != 0)))
+        if s.order == 0 and (s.offline & s.owner) == 0:
+            steps.append(Step(f"issue {s.owner}", Lease(s.owner, s.offline, s.owner, 1)))
+    if s.order != 0 and (s.offline & s.order) == 0:
+        if s.owner == s.order and (not check_token or s.token == 1):
+            steps.append(Step(f"publish {s.order}", Lease(s.owner, s.offline, s.order, s.token, s.expired, true)))
+        else:
+            val remaining: UInt[8] = if s.owner == 0:
+                0
+            else:
+                1
+            steps.append(Step(f"reject {s.order}", Lease(s.owner, s.offline, 0, remaining)))
+    return Node(true, steps)
+
+function lease_check(s: Lease) -> Node[Lease]:
+    return transitions(s, true)
+
+# Negative control. A node name can recur after expiry.
+function owner_only() -> Lease:
+    return Lease()
+
+function owner_only_check(s: Lease) -> Node[Lease]:
+    return transitions(s, false)
+
+# Restrict the negative control to expirations during a partition.
+function partition() -> Lease:
+    return Lease()
+
+function partition_check(s: Lease) -> Node[Lease]:
+    return transitions(s, false, true)
+
+@test
+function replay_stale_order():
+    val choices: List[UInt[64]] = [1, 4, 3, 1, 4]
+    val bad = replay(owner_only(), owner_only_check, choices)
+    assert bad.is_some()
+    assert not owner_only_check(bad.value_or(Lease())).valid
+    val safe = replay(lease(), lease_check, choices)
+    assert safe.is_some()
+    assert not safe.value_or(Lease()).published
+    assert lease_check(safe.value_or(Lease())).valid
+
+@test
+function replay_partition():
+    val choices: List[UInt[64]] = [1, 3, 0, 3, 0, 1, 3]
+    val bad = replay(partition(), partition_check, choices)
+    assert bad.is_some()
+    assert not partition_check(bad.value_or(Lease())).valid
+    assert replay(partition(), partition_check, [99]).is_none()
+    assert replay(partition(), partition_check, choices + [0]).is_none()

@@ -1,0 +1,26 @@
+module std.verify
+
+## A named transition to a complete successor state.
+public struct Step[S]:
+    action: Text
+    state: S
+
+## The invariant at this state and every enabled transition.
+public struct Node[S]:
+    valid: Bool
+    steps: List[Step[S]]
+
+public function terminal[S](valid: Bool) -> Node[S]:
+    return Node::[S](valid, [])
+
+## Replay zero-based choices from prove --model. A path cannot continue
+## past a violation. None means a choice no longer exists in this model.
+public function replay[S](initial: S, check: (S) -> Node[S] effects [], choices: List[UInt[64]]) -> Option[S]:
+    var state = initial
+    for choice in choices:
+        val node = check(state)
+        if not node.valid:
+            return None
+        val step = node.steps.get(choice)?
+        state = step.state
+    return Some(state)

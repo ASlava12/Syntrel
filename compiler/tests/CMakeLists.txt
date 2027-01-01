@@ -688,6 +688,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_resource_exits COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_resource_exits.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_resource_exits PROPERTIES TIMEOUT 150)
+    add_test(NAME cli_prove_model COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_prove_model.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_prove_model PROPERTIES TIMEOUT 90)
     add_test(NAME cli_prove COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_prove.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_prove PROPERTIES TIMEOUT 120)
