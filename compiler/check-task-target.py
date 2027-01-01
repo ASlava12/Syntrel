@@ -12,6 +12,16 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent
 
+# Syntrel target suffix -> GNU cross prefix and QEMU user-mode executable.
+QEMU = {
+    "386": ("i686-linux-gnu", "qemu-i386"),
+    "arm": ("arm-linux-gnueabihf", "qemu-arm"),
+    "loong64": ("loongarch64-linux-gnu", "qemu-loongarch64"),
+    "ppc64le": ("powerpc64le-linux-gnu", "qemu-ppc64le"),
+    "riscv64": ("riscv64-linux-gnu", "qemu-riscv64"),
+    "s390x": ("s390x-linux-gnu", "qemu-s390x"),
+}
+
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
@@ -20,7 +30,7 @@ def digest(path):
 def container_input(obj):
     # No workspace mount. Send just the driver, runtime sources and object.
     files = [ROOT / "run-task-check.sh", ROOT / "portable/check_task_borrow.c",
-             ROOT / "tests/task_memory_tests.cpp", ROOT / "include"]
+             ROOT / "tests/task_memory_tests.cpp", ROOT / "tests/blob_runtime_tests.cpp", ROOT / "include"]
     files.extend((ROOT / "runtime").glob("*.hpp"))
     files.extend(ROOT / "runtime" / (unit + ".cpp") for unit in ("bigint", "blob", "list", "list_wire", "tasks"))
     data = io.BytesIO()
@@ -31,19 +41,27 @@ def container_input(obj):
     return data.getvalue()
 
 
-def execute(obj, runner, image):
-    command = ["sh", ROOT / "run-task-check.sh", obj]
+def execute(obj, arch, image):
     env = os.environ.copy()
     data = None
-    if runner == "qemu-arm":
-        command.append("qemu-arm")
-        env.update(CC="arm-linux-gnueabihf-gcc", CXX="arm-linux-gnueabihf-g++")
-    elif runner == "container":
+    emulator = []
+    compilers = {}
+    if arch:
+        prefix, binary = QEMU[arch]
+        emulator.append(binary)
+        compilers = {"CC": prefix + "-gcc", "CXX": prefix + "-g++"}
+    if image:
         data = container_input(obj)
         command = ["docker", "run", "--rm", "--pull=never", "--platform=linux/arm64",
-                   "--network=none", "--read-only", "--tmpfs", "/tmp:exec,size=384m",
-                   "--entrypoint", "/bin/sh", "-i", image, "-ec",
-                   'cd /tmp; test "$(uname -m)" = aarch64; tar xf -; sh run-task-check.sh trial.o']
+                   "--network=none", "--read-only", "--tmpfs", "/tmp:exec,size=384m"]
+        for key, value in compilers.items():
+            command.extend(["--env", f"{key}={value}"])
+        command.extend(["--entrypoint", "/bin/sh", "-i", image, "-ec",
+                        'cd /tmp; test "$(uname -m)" = aarch64; tar xf -; sh run-task-check.sh trial.o "$@"',
+                        "task-check", *emulator])
+    else:
+        env.update(compilers)
+        command = ["sh", ROOT / "run-task-check.sh", obj, *emulator]
     return subprocess.run(command, env=env, input=data, stdout=subprocess.PIPE, timeout=300)
 
 
@@ -52,7 +70,8 @@ def record(row, result):
     memory = b"task_memory passed" in lines
     row["runtime"] = "passed" if memory else "unconfirmed"
     row["aot"] = "passed" if memory and b"task_borrow:trial passed" in lines and not result.returncode else "unconfirmed"
-    if row["aot"] != "passed":
+    row["blob_runtime"] = "passed" if b"blob_runtime passed" in lines else "unconfirmed"
+    if row["aot"] != "passed" or row["blob_runtime"] != "passed":
         raise RuntimeError(f"task checks incomplete (exit {result.returncode}): {lines!r}")
 
 
@@ -60,11 +79,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     group = parser.add_mutually_exclusive_group()
-    group.add_argument("--qemu-arm", action="store_true", help="use Linux ARMv7 cross tools and QEMU")
-    group.add_argument("--linux-arm64-image", help="use an existing local Docker image with cc and c++")
+    group.add_argument("--qemu", choices=QEMU, help="use Linux cross tools and QEMU user mode")
+    group.add_argument("--qemu-arm", dest="qemu", action="store_const", const="arm", help="alias for --qemu arm")
+    parser.add_argument("--linux-arm64-image", help="run tools in an existing local Linux ARM64 Docker image")
     args = parser.parse_args()
-    if args.qemu_arm:
-        target, runner = "linux-arm", "qemu-arm"
+    if args.qemu:
+        target, runner = "linux-" + args.qemu, QEMU[args.qemu][1]
+        if args.linux_arm64_image:
+            runner = "container/" + runner
     elif args.linux_arm64_image:
         target, runner = "linux-arm64", "container"
     else:
@@ -83,7 +105,7 @@ def main():
     row = matrix["targets"][target]
     if row["object"] != "emitted":
         parser.error(f"{target}: missing audited object")
-    row.update(runtime="not_run", aot="not_run", runner=runner, sanitized=False)
+    row.update(blob_runtime="not_run", runtime="not_run", aot="not_run", runner=runner, sanitized=False)
     path.write_text(json.dumps(matrix, indent=2) + "\n")
     with tempfile.TemporaryDirectory(dir=build) as temp:
         obj = Path(temp) / "trial.o"
@@ -91,12 +113,12 @@ def main():
                         target, "--report"], check=True, stdout=subprocess.PIPE, timeout=60)
         if digest(obj) != row["object_sha256"]:
             parser.error("object changed, regenerate the safety matrix")
-        result = execute(obj, runner, args.linux_arm64_image)
+        result = execute(obj, args.qemu, args.linux_arm64_image)
         try:
             record(row, result)
         finally:
             path.write_text(json.dumps(matrix, indent=2) + "\n")
-        print(f"{target} ({runner}): task_memory and task_borrow:trial passed")
+        print(f"{target} ({runner}): blob_runtime, task_memory and task_borrow:trial passed")
 
 
 if __name__ == "__main__":

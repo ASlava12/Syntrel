@@ -285,7 +285,9 @@ syntrel_blob* syntrel_blob_concat_reserved(syntrel_blob_context* c,const syntrel
     auto n=old->data.length;
     if (a==b || part.empty() || capacity>SYNTREL_BLOB_RESERVE_BYTES || capacity>c->maximum ||
         n>capacity || part.size()>capacity-n) return fallback();
-    auto size=n+part.size();
+    // The capacity check above bounds both the sum and the view on 32-bit hosts.
+    static_assert(SYNTREL_BLOB_RESERVE_BYTES<=SIZE_MAX);
+    const auto size=static_cast<std::size_t>(n+part.size());
     if (n==seed && capacity>size && capacity<=c->account.limit-c->account.live) {
         auto result=create_node(c,size,[&](syntrel_blob& value) {
             auto storage=std::make_shared<std::string>(capacity,'\0');

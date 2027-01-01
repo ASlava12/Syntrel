@@ -19,8 +19,11 @@ link() {
     "$cxx" -std=c++20 -pthread -O1 -Iinclude $static "$@" "$tmp/bigint.o" "$tmp/blob.o" \
         "$tmp/list.o" "$tmp/list_wire.o" "$tmp/tasks.o"
 }
+"$cxx" -std=c++20 -pthread -O1 -Iinclude $static tests/blob_runtime_tests.cpp "$tmp/blob.o" -o "$tmp/blob"
 link tests/task_memory_tests.cpp -o "$tmp/memory"
 link "$tmp/main.o" "$object" -o "$tmp/borrow"
+"$@" "$tmp/blob"
+echo "blob_runtime passed"
 "$@" "$tmp/memory"
 echo "task_memory passed"
 "$@" "$tmp/borrow"

@@ -79,7 +79,7 @@ def write_matrix(cli, path, host, exit_code):
             if not name or not triple or name in targets:
                 raise ValueError(f"invalid target row: {row!r}")
             info = probe(cli, Path(temp) / "trial.o", name, triple)
-            targets[name] = dict(triple=triple, runtime="not_run", aot="not_run", **info)
+            targets[name] = dict(triple=triple, blob_runtime="not_run", runtime="not_run", aot="not_run", **info)
     if not targets:
         raise ValueError("empty target list")
     matrix = dict(revision=os.getenv("GITHUB_SHA"), cli_sha256=hashlib.sha256(cli.read_bytes()).hexdigest(),

@@ -16,7 +16,8 @@ inline char ascii_lower(char c) {
 }
 inline bool eq_ignore_ascii_case(std::string_view left,std::string_view right) {
     if (left.size()!=right.size()) return false;
-#if defined(__clang__) || defined(__GNUC__)
+// Baseline i386 has no vector return ABI for the helpers below.
+#if (defined(__clang__) || defined(__GNUC__)) && (!defined(__i386__) || defined(__SSE2__))
     using Block=unsigned char __attribute__((vector_size(16)));
     auto folded=[](auto bytes) {
         // Unsigned subtraction wraps bytes below 'A' outside 0..25.
@@ -211,7 +212,7 @@ inline std::optional<std::uint64_t> find_word(std::string_view data,std::string_
         first=data.find(pattern.front(),first);
         if (first>last) return std::nullopt;
     }
-#if defined(__clang__) || defined(__GNUC__)
+#if (defined(__clang__) || defined(__GNUC__)) && (!defined(__i386__) || defined(__SSE2__))
     // Each lane checks a possible start, including overlapping matches.
     // The last load ends at (base + 15) + width, at most stop.
     using Block=unsigned char __attribute__((vector_size(16)));

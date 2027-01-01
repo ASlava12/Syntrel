@@ -97,6 +97,21 @@ jobs:
           sudo apt-get install -y --no-install-recommends g++-arm-linux-gnueabihf qemu-user
           python3 compiler/check-task-target.py build --qemu-arm
 
+      - name: RISC-V and s390x memory and ABI under QEMU
+        id: cross_tasks
+        if: runner.os == 'Linux' && steps.safety.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 8
+        run: |
+          set -eu
+          sudo apt-get install -y --no-install-recommends g++-riscv64-linux-gnu g++-s390x-linux-gnu qemu-user
+          # Each check updates the same safety matrix. Keep independent results even on failure.
+          status=0
+          for arch in riscv64 s390x; do
+            python3 compiler/check-task-target.py build --qemu "$arch" || status=1
+          done
+          exit "$status"
+
       # Keep the general suite independent of the safety result (ADR 353, 1340).
       - name: Test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -133,6 +148,7 @@ jobs:
             echo "Tests: ${{ steps.tests.outcome }} (non-blocking)"
             echo "ARMv7 and MIPS under QEMU: ${{ steps.routers.outcome }} (non-blocking)"
             echo "ARMv7 task memory and ABI: ${{ steps.arm_tasks.outcome }} (non-blocking)"
+            echo "RISC-V and s390x memory and ABI: ${{ steps.cross_tasks.outcome }} (non-blocking)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test log

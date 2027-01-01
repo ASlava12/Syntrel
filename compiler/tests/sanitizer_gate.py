@@ -1,6 +1,7 @@
 """Exercise the sanitizer result gate with tiny real CTest projects."""
 from pathlib import Path
 import json
+import os
 import runpy
 import subprocess
 from unittest.mock import patch
@@ -76,7 +77,7 @@ with tempfile.TemporaryDirectory() as work:
     assert data["targets"]["android-arm64"]["object"] == "emitted"
     assert data["targets"]["riscv64-none"]["object"] == "unsupported"
     for row in data["targets"].values():
-        assert row["runtime"] == row["aot"] == "not_run"
+        assert row["blob_runtime"] == row["runtime"] == row["aot"] == "not_run"
 
     for bad in (subprocess.CompletedProcess([], 0, "", ""),
                 subprocess.CompletedProcess([], 1, "", "error[E_TARGET]: unexpected rejection"),
@@ -92,19 +93,63 @@ with tempfile.TemporaryDirectory() as work:
     # A linked object or a successful runtime test alone does not establish
     # that the compiled Syntrel program ran to completion.
     target = runpy.run_path(str(gate.with_name("check-task-target.py")))
+    blob = b"blob_runtime passed\n"
     runtime = b"task_memory passed\n"
     both = runtime + b"task_borrow:trial passed\n"
-    for status, output, memory, aot in [
-        (0, b"", "unconfirmed", "unconfirmed"),
-        (0, runtime, "passed", "unconfirmed"),
-        (1, both, "passed", "unconfirmed"),
-        (0, both, "passed", "passed"),
+    for status, output, text, memory, aot in [
+        (0, b"", False, False, False),
+        (0, blob, True, False, False),
+        (0, blob + runtime, True, True, False),
+        (1, blob + both, True, True, False),
+        (0, both, False, True, True),
+        (0, blob + both, True, True, True),
     ]:
-        row = dict(runtime="passed", aot="passed")
+        row = dict(blob_runtime="passed", runtime="passed", aot="passed")
         try:
             target["record"](row, subprocess.CompletedProcess([], status, output))
         except RuntimeError:
-            assert aot != "passed"
+            assert not (text and memory and aot)
         else:
-            assert aot == "passed"
-        assert row == dict(runtime=memory, aot=aot)
+            assert text and memory and aot
+        for key, passed in (("blob_runtime", text), ("runtime", memory), ("aot", aot)):
+            assert row[key] == ("passed" if passed else "unconfirmed"), row
+
+    # Cross tools must build the runtime for the very same target as trial.o.
+    obj = root / "trial.o"
+    obj.write_bytes(b"trial")
+    with patch.object(subprocess, "run") as invoke:
+        target["execute"](obj, "386", None)
+        command = invoke.call_args.args[0]
+        assert command[-1] == "qemu-i386"
+        assert invoke.call_args.kwargs["env"]["CXX"] == "i686-linux-gnu-g++"
+        target["execute"](obj, "loong64", "local-image")
+        command = invoke.call_args.args[0]
+        assert "CC=loongarch64-linux-gnu-gcc" in command
+        assert "CXX=loongarch64-linux-gnu-g++" in command
+        assert command[-1] == "qemu-loongarch64"
+        assert "--network=none" in command and "--read-only" in command
+
+    # A container's host architecture must never receive the guest result.
+    cli = root / "compiler/syntrel"
+    cli.parent.mkdir()
+    cli.write_bytes(b"cli")
+    guest = dict(object="emitted", object_sha256=target["digest"](obj))
+    untouched = dict(blob_runtime="not_run", runtime="not_run", aot="not_run")
+    matrix.write_text(json.dumps(dict(cli_sha256=target["digest"](cli), revision=os.getenv("GITHUB_SHA"),
+                                      targets={"linux-arm64": untouched, "linux-s390x": guest})))
+
+    def cross(command, **kwargs):
+        if command[0] == cli.resolve():
+            assert command[5] == "linux-s390x"
+            Path(command[4]).write_bytes(obj.read_bytes())
+            return subprocess.CompletedProcess(command, 0)
+        assert command[0] == "docker" and command[-1] == "qemu-s390x"
+        return subprocess.CompletedProcess(command, 0, blob + both)
+
+    argv = ["check-task-target.py", str(root), "--linux-arm64-image", "local-image", "--qemu", "s390x"]
+    with patch.object(sys, "argv", argv), patch.object(subprocess, "run", cross):
+        target["main"]()
+    results = json.loads(matrix.read_text())["targets"]
+    assert results["linux-arm64"] == untouched
+    assert results["linux-s390x"]["runner"] == "container/qemu-s390x"
+    assert all(results["linux-s390x"][key] == "passed" for key in untouched)
