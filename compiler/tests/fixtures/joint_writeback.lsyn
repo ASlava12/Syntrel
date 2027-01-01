@@ -1,0 +1,44 @@
+struct Twin:
+    var a: Int
+    var b: Int
+    invariant a == b
+
+struct Window:
+    var low: Int
+    var high: Int
+    invariant low <= high
+
+function bump(inout x: Int, inout y: Int):
+    x += 5
+    y += 5
+
+function index(inout count: Int, value: Int) -> Int:
+    count += 1
+    return value
+
+function exercise(i: Int, j: Int):
+    var xs = [Twin(1, 1), Twin(2, 2)]
+    var count = 0
+    bump(inout xs[index(inout count, i)].a, inout xs[index(inout count, j)].b)
+    assert count == 2
+    assert xs[i].a == i + 6
+    assert xs[j].b == j + 6
+    assert xs[1 - i].a == 2 - i
+    var grid = [[Twin(3, 3)], [Twin(4, 4)]]
+    bump(inout grid[i][i - j].b, inout grid[j][0].a)
+    assert grid[i][0].a == i + 8
+    assert grid[i][0].b == i + 8
+
+function separate(i: Int, j: Int):
+    var rows = [Window(0, 10), Window(1, 11)]
+    bump(inout rows[i].low, inout rows[j].high)
+    assert rows[i].low == i + 5
+    assert rows[j].high == j + 15
+    assert rows[1 - i].low == 1 - i
+    assert rows[1 - j].high == 11 - j
+
+exercise(0, 0)
+exercise(1, 1)
+for i in range(2):
+    for j in range(2):
+        separate(i, j)

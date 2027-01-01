@@ -35,12 +35,24 @@ inline Place statement_place(const Statement& s) {
 }
 // Exact literal indices are sufficient for the first disjointness proof.
 // Unknown index expressions must be assumed to alias at that level;
-// in particular they cannot safely be grouped for simultaneous commits.
+// joint writeback compares their normalized slots when required.
 inline std::optional<std::uint64_t> literal_index(const Expression& e) {
     if (e.kind!=ExprKind::Literal || !e.literal || !e.type.is_integer() ||
         (e.type.is_signed() && e.literal->bits.isNegative()) || e.literal->bits.getActiveBits()>64)
         return {};
     return e.literal->bits.getZExtValue();
+}
+// Only nominal invariants can observe a partially rebuilt row. Walk
+// the type without recursing on potentially deep generic arguments.
+inline bool needs_joint_writeback(const Type& collection) {
+    std::vector<const Type*> pending{&collection.elements.at(0)};
+    while (!pending.empty()) {
+        auto* type=pending.back();
+        pending.pop_back();
+        if (!type->invariants.empty()) return true;
+        for (const auto& child:type->elements) pending.push_back(&child);
+    }
+    return false;
 }
 inline std::string noncopyable_key(const std::string& owner) {
     return "<noncopyable:"+owner+">";

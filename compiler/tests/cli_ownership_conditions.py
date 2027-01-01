@@ -521,8 +521,49 @@ function bad():
             else:
                 run(cli, "start", src)
 
-    # Simultaneous writes may need joint invariant validation on the same row.
-    for index, error in [("0", None), ("i", "E_ACCESS")]:
-        src.write_text(prefix.replace("inout dest: Int, borrow src", "inout dest: Int, inout src") +
-                       f"    copy(inout xs[{index}].pair.a, inout xs[0].pair.b)\n" + invoke)
-        run(cli, "check", src, error=error)
+    # All four index assignments run for every accepted pair of writes.
+    writes = prefix.replace("inout dest: Int, borrow src", "inout dest: Int, inout src")
+    for left, right, a, b in product(("0", "1", "i", "j"), ("0", "1", "i", "j"), "ab", "ab"):
+        dest = f"xs[{left}].pair.{a}"
+        other = f"xs[{right}].pair.{b}"
+        src.write_text(writes + f"    copy(inout {dest}, inout {other})\n    assert {dest} == {other}\n" + invoke)
+        overlap = a == b and not (left.isdigit() and right.isdigit() and left != right)
+        if overlap:
+            run(cli, "check", src, error="E_ACCESS")
+        else:
+            run(cli, "start", src)
+
+    joint = fixture.with_name("joint_writeback.lsyn")
+    for mode in ("start", "start-jit"):
+        run(cli, mode, joint)
+        for invalid in (joint.read_text().replace("exercise(0, 0)", "exercise(0, 1)"),
+                        joint.read_text().replace("y += 5", "y += 4"),
+                        joint.read_text().replace("grid[j][0].a", "grid[1 - j][0].a")):
+            src.write_text(invalid)
+            run(cli, mode, src, error="E_INVARIANT")
+
+    triple = """struct Row:
+    var a: Int
+    var b: Int
+    var c: Int
+
+function change(inout x: Int, inout y: Int, inout z: Int):
+    x += 1
+    y += 1
+    z += 1
+
+function exercise(i: Int):
+    var xs = [Row(1, 1, 1)]
+    change(inout xs[i].a, inout xs[0].b, inout xs[0].c)
+    assert xs[0].a == 2 and xs[0].b == 2 and xs[0].c == 2
+
+exercise(0)
+"""
+    src.write_text(triple)
+    run(cli, "start", src)
+    guarded = triple.replace("var c: Int", "var c: Int\n    invariant a == b and b == c")
+    for field in "abc":
+        src.write_text(guarded.replace("xs[i]", "xs[0]").replace(f"xs[0].{field}", f"xs[i].{field}", 1))
+        run(cli, "check", src, error="E_ACCESS")
+    src.write_text(guarded.replace("xs[i]", "xs[0]"))
+    run(cli, "start", src)

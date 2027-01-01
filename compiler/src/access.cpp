@@ -134,16 +134,23 @@ class Checker {
             reserved_.pop_back();
         }
     }
-    // For a read and a write, distinct fields or literal indices below
-    // a dynamic index are disjoint even when the outer indices coincide.
-    // Two writes still require statically grouped writeback so that an
-    // enclosing invariant is checked only after all sibling updates.
-    static bool disjoint_read(const Place& p,Mode mode,const Loan& old,std::size_t depth) {
-        if (mode!=Mode::Borrow && old.mode!=Mode::Borrow) return false;
+    // Both paths share the static prefix. A distinct suffix is safe
+    // even if every unresolved index turns out to be equal.
+    bool disjoint_suffix(const Place& p,Mode mode,const Loan& old,std::size_t depth,
+                         std::size_t prior_writes) const {
         const auto& other=old.place.path;
         for (auto i=depth;i<std::min(p.path.size(),other.size());++i) {
             auto a=component(p.path[i]),b=component(other[i]);
-            if (a && b && *a!=*b) return true;
+            if (!a || !b || *a==*b) continue;
+            if (mode==Mode::Borrow || old.mode==Mode::Borrow) return true;
+            if (mode!=Mode::Inout || old.mode!=Mode::Inout) return false;
+            // Keep joint validation linear in nesting depth. More than
+            // two dynamic writes are independent only for plain rows.
+            if (prior_writes<2) return true;
+            auto* type=&fn_.locals.at(p.root).type;
+            for (std::size_t k=0;k<depth;++k)
+                type=&type->elements.at(p.path[k].field.value_or(0));
+            return !needs_joint_writeback(*type);
         }
         return false;
     }
@@ -160,7 +167,7 @@ class Checker {
         auto consider=[&](const Positions& positions) {
             const auto& ids=writes_only?positions.writes:positions.all;
             for (auto it=std::lower_bound(ids.begin(),ids.end(),start);it!=ids.end() && *it<first;++it) {
-                if (disjoint_read(p,mode,reserved_[*it],depth)) continue;
+                if (disjoint_suffix(p,mode,reserved_[*it],depth,node->subtree.writes.size())) continue;
                 first=*it;
                 break;
             }

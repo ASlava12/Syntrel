@@ -1854,7 +1854,7 @@ private:
                 }):groups.end();
                 if (at==groups.end()) groups.push_back({change});else at->push_back(change);
             }
-            for (const auto& group:groups) {
+            auto apply=[&](Slot source,const std::vector<Update*>& group) {
                 auto& step=group.front()->place.path[depth];
                 Slot value;
                 if (group.size()==1 && group.front()->place.path.size()==depth+1) value=group.front()->value;
@@ -1865,7 +1865,34 @@ private:
                 }
                 source=operation(Op::ReplaceIndex,type,{source,*step.index,value},step.span);
                 for (std::size_t i=1;i<group.size();++i) remove(*group[i]->place.path[depth].index);
+                return source;
+            };
+            // Only a pair can require runtime grouping (see access.cpp).
+            // Compare captured, bounds-checked indices, never their expressions.
+            if (groups.size()==2 && changes.size()==2 &&
+                (!changes[0]->place.path[depth].constant || !changes[1]->place.path[depth].constant) &&
+                needs_joint_writeback(type)) {
+                auto index=[&](Update* change) {
+                    return temporary(state_.values.at(*change->place.path[depth].index));
+                };
+                auto equal=operation(Op::Equal,Type::boolean(),{index(changes[0]),index(changes[1])},span);
+                auto cond=reg(equal);
+                remove(equal);
+                auto same=block_like(state_,span),apart=block_like(state_,span);
+                branch(cond,same,apart,span);
+                state_=std::move(same);
+                auto result=apply(source,changes);
+                auto join=block_like(state_,span);
+                jump(join,span);
+                state_=std::move(apart);
+                auto separate=apply(apply(source,groups[0]),groups[1]);
+                state_.values.emplace(result,state_.values.at(separate));
+                remove(separate);
+                jump(join,span);
+                state_=std::move(join);
+                return result;
             }
+            for (const auto& group:groups) source=apply(source,group);
             return source;
         }
         std::map<std::uint32_t,std::vector<Update*>> fields;
