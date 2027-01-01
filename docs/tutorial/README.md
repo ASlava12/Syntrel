@@ -11133,6 +11133,25 @@ syntrel test --aot "$work/below_test.lsyn"
 Здесь проверяется двоичная разметка. Версию IP и контрольную сумму
 проверяет отдельная функция модуля `read_checked`.
 
+### Заголовок и тело пакета
+
+В том же модуле `ipv4` выберите `Packet`. Длина тела равна
+`header.total_length - header.ihl * 4`. Проверим, что декодер
+учитывает опции при вычислении начала тела.
+
+```sh
+syntrel samples "$work/ipv4.lsyn" Packet > "$work/whole_test.lsyn"
+syntrel test --both "$work/whole_test.lsyn"
+syntrel samples "$work/ipv4.lsyn" Packet length_below_total_length > "$work/short_test.lsyn"
+syntrel test --aot "$work/short_test.lsyn"
+```
+
+Первая проверка запускает восемь тестов. В `length_max_ihl` фиксированная
+часть занимает 20 байт, опции ещё 40, тело 256. Получается 316 байт.
+Во втором запуске заголовок по-прежнему занимает 60 байт, а полная
+длина объявлена равной 59. Кодировщик должен вернуть `None`, декодер
+должен сообщить `InvalidSize`. Ожидание ещё одного байта здесь не поможет.
+
 ## Памятка
 
 | Задача | Команда |

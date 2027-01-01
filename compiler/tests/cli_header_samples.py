@@ -95,8 +95,23 @@ public struct Packet:
         assert f"{count} passed" in run("test", "--both", "packet_test.lsyn")
     (root / "packet.lsyn").write_text(source.replace("@length(size)", "@length(size + 257)"))
     run("samples", "packet.lsyn", "Packet", error="at most 256 bytes")
-    (root / "packet.lsyn").write_text(source.replace("@length(size)", "@length(size + kind)"))
-    run("samples", "packet.lsyn", "Packet", error="fixed big-endian")
+    for expr, count, last in (
+        ("size + kind", 6, "255, 1"),
+        ("size * 4 + kind * 2", 6, "128, 0"),
+        ("size * 2 - kind * 3", 7, "255, 510"),
+    ):
+        (root / "packet.lsyn").write_text(source.replace("@length(size)", f"@length({expr})"))
+        pair = run("samples", "packet.lsyn", "Packet")
+        assert f"codec.Packet({last}, data)" in pair
+        (root / "packet_test.lsyn").write_text(pair)
+        assert f"{count} passed" in run("test", "--both", "packet_test.lsyn")
+    # Two equal UInt[64] maxima cancel without materializing either length.
+    pair = template.format(kind=64, width=64).replace("@length(size)", "@length(size - kind)")
+    (root / "packet.lsyn").write_text(pair)
+    extreme = run("samples", "packet.lsyn", "Packet", "length_max_kind")
+    assert f"codec.Packet({2**64 - 1}, {2**64 - 1}, data)" in extreme and 'val data = b""' in extreme
+    (root / "packet_test.lsyn").write_text(extreme)
+    assert "1 passed" in run("test", "--both", "packet_test.lsyn")
     run(*wire, "header_zero", error="unknown sample")
     run("samples", "frame.lsyn", "Frame", error="public BinaryHeader")
     (root / "wide.lsyn").write_text("""module wide
@@ -189,3 +204,26 @@ public struct Image:
     for backend in ("--both", "--aot"):
         assert "5 passed" in run("test", backend, "ip_test.lsyn")
         assert "1 passed" in run("test", backend, "below_test.lsyn")
+
+    # Options belong inside the header constructor, payload outside it.
+    packet = ("samples", "ipv4.lsyn", "Packet")
+    suite = run(*packet)
+    assert suite.count("@test") == 8
+    assert "codec.Packet(codec.Header(0, 6, 0, 25," in suite
+    assert "data0), data1)" in suite
+    longest = run(*packet, "length_max_ihl")
+    assert longest[longest.index("@test"):] in suite
+    assert r'prefix = b"\x0f\x00\x01\x3c' in longest
+    assert "codec.Header(0, 15, 0, 316," in longest and "expected, 316" in longest
+    assert 'data0 + b"!"), data1)' in longest and "data0), data1[:255]" in longest
+    short = run(*packet, "length_below_total_length")
+    assert "codec.Header(0, 15, 0, 59," in short and "PacketReadError.InvalidSize" in short
+    (root / "whole_test.lsyn").write_text(suite)
+    (root / "short_test.lsyn").write_text(short)
+    for backend in ("--both", "--aot"):
+        assert "8 passed" in run("test", backend, "whole_test.lsyn")
+        assert "1 passed" in run("test", backend, "short_test.lsyn")
+    # An inconsistent nested total must never produce a plausible-looking suite.
+    path = root / "ipv4.lsyn"
+    path.write_text(path.read_text().replace("@length(ihl * 4 - 20)", "@length(ihl * 4 - 19)"))
+    run(*packet, error="cannot reconcile nested @frame_length")

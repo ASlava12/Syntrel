@@ -14,10 +14,9 @@ inline void append_sample_byte(std::string& literal,unsigned byte) {
 // multiplying, including when offset + 256 would overflow a UInt[64].
 struct SampleRange {
     std::uint64_t low=0,high=UINT64_MAX;
-    void constrain(const hir::HeaderSize& length) {
+    void constrain(std::uint64_t scale,std::uint64_t offset,bool subtract) {
         constexpr std::uint64_t limit=256;
-        const auto scale=length.scale,offset=length.offset;
-        if (length.subtract) {
+        if (subtract) {
             low=std::max(low,offset/scale+(offset%scale!=0));
             high=std::min(high,(offset+std::min(limit,UINT64_MAX-offset))/scale);
         } else if (offset>limit) {
@@ -27,11 +26,38 @@ struct SampleRange {
     }
 };
 
+struct SamplePair {
+    std::uint64_t word;
+    SampleRange left;
+};
+
+// Fix the right term and invert the left one. Retain the first two valid
+// assignments and the last. Also probe the far boundary for large cancelling
+// products without iterating across the full domain of a UInt[64].
+inline std::vector<SamplePair> sample_pairs(const hir::HeaderSize& len,std::uint64_t left_max,
+                                             SampleRange right) {
+    const auto product=std::min(left_max,UINT64_MAX/len.scale)*len.scale;
+    const auto high=std::min(right.high,(len.subtract?product:256)/len.other_scale);
+    std::vector<SamplePair> choices;
+    if (right.low>high) return choices;
+    auto probe=[&](std::uint64_t n) {
+        SampleRange range{0,left_max};
+        range.constrain(len.scale,n*len.other_scale,len.subtract);
+        if (range.low>range.high) return;
+        if (choices.size()==3) choices.back()={n,range};
+        else choices.push_back({n,range});
+    };
+    const auto span=std::min<std::uint64_t>(256,high-right.low);
+    for (std::uint64_t i=0;i<=span;++i) probe(right.low+i);
+    if (right.low+span<high) probe(high);
+    return choices;
+}
+
 enum class SampleKind { Normal,Frame,Declared,Underflow,ShortFrame };
 
 inline void emit_payload_test(std::ostream& out,const std::string& name,const std::string& head,
                               const std::string& wire,std::size_t prefix_size,
-                              const std::vector<std::size_t>& sizes,SampleKind kind,bool total) {
+                              const std::vector<std::size_t>& sizes,SampleKind kind,bool total,std::size_t nested) {
     const bool declared_only=kind==SampleKind::Declared;
     const auto scan="codec.scan_"+name;
     const auto encode="codec.encode_"+name;
@@ -45,6 +71,7 @@ inline void emit_payload_test(std::ostream& out,const std::string& name,const st
         for (std::size_t i=0;i<sizes.size();++i) {
             result+=", "+(declared_only?std::string("b\"\""):variable(i));
             if (i==changed) result+=suffix;
+            if (i+1==nested) result+=")";
         }
         return result+")";
     };
@@ -110,7 +137,7 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
     if (decl==program.structures.end() || !decl->header_layout)
         throw Diagnostic("E_ARGUMENT","samples expects a public BinaryHeader type",symbol->second.span);
     auto unsupported=[](const Span& span) {
-        return Diagnostic("E_ARGUMENT","samples expects fixed big-endian UInt fields up to 64 bits, optionally followed by Bytes with a length from one field and constant factors or offsets",span);
+        return Diagnostic("E_ARGUMENT","samples expects fixed big-endian UInt fields up to 64 bits, optionally followed by Bytes with a length from one or two integer fields",span);
     };
     auto plain=[](const hir::HeaderField& o) {
         return !o.little && !o.extended && !o.until && !o.uleb128 && !o.rest && !o.prefix_int &&
@@ -144,6 +171,11 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         }
     }
     const auto& fields=prefix->fields;
+    // Components are ordered exactly as on the wire. The first nested
+    // strings belong inside the prefix constructor, before the outer ones.
+    if (prefix!=decl)
+        while (count && fields[count-1].type.kind==TypeKind::Bytes) --count;
+    const auto nested=prefix==decl?0:fields.size()-count;
     std::size_t bits=0;
     std::optional<std::size_t> body,total;
     for (std::size_t i=0;i<count;++i) {
@@ -152,7 +184,7 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         if (f.type.kind!=TypeKind::Unsigned || !f.type.bits || f.type.bits>64 || f.module_only ||
             !plain(o) || o.length) throw unsupported(f.span);
         if (o.frame_length) {
-            if (!payload || prefix!=decl) throw unsupported(f.span);
+            if (!payload) throw unsupported(f.span);
             total=i;
         }
         bits+=f.type.bits;
@@ -163,23 +195,50 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
     std::vector<std::size_t> sources,groups;
     std::vector<SampleRange> ranges(count);
     bool formulas=total.has_value();
-    for (auto i=first_payload;i<decl->fields.size();++i) {
-        const auto& field=decl->fields[i];
-        const auto& option=decl->header_layout->fields.at(i);
+    std::vector<const hir::HeaderSize*> expressions;
+    std::optional<std::size_t> right;
+    for (std::size_t part=0;part<nested+decl->fields.size()-first_payload;++part) {
+        const auto& owner=part<nested?*prefix:*decl;
+        const auto i=part<nested?count+part:first_payload+part-nested;
+        const auto& field=owner.fields[i];
+        const auto& option=owner.header_layout->fields.at(i);
         const auto& len=option.length;
         if (!plain(option) || field.module_only || len.source.empty() || len.bits || !len.scale ||
-            !len.other.empty() || option.frame_length || option.body_length) throw unsupported(field.span);
-        std::size_t index=0;
-        while (index<count && path+fields[index].name!=len.source) ++index;
-        if (index==count) throw unsupported(field.span);
+            option.frame_length || option.body_length) throw unsupported(field.span);
+        auto resolve=[&](const std::string& key) {
+            for (std::size_t n=0;n<count;++n)
+                if ((part<nested?fields[n].name:path+fields[n].name)==key) return n;
+            throw unsupported(field.span);
+        };
+        const auto index=resolve(len.source);
+        expressions.push_back(&len);
+        sources.push_back(index);
+        if (!len.other.empty()) {
+            // A final dependent length can use a word already constrained by
+            // the prefix. Keep the left word free when varying the right.
+            if (part<nested || i+1!=decl->fields.size() || !len.other_scale ||
+                std::find(groups.begin(),groups.end(),index)!=groups.end()) throw unsupported(field.span);
+            right=resolve(len.other);
+            if (*right==index || (total && prefix==decl)) throw unsupported(field.span);
+            continue;
+        }
         if (len.offset || len.scale!=1) formulas=true;
         auto& range=ranges[index];
         range.high=std::min(range.high,maximum(index));
-        range.constrain(len);
+        range.constrain(len.scale,len.offset,len.subtract);
         if (range.low>range.high)
             throw Diagnostic("E_ARGUMENT","samples needs a common length assignment with at most 256 bytes per field",field.span);
-        sources.push_back(index);
         if (std::find(groups.begin(),groups.end(),index)==groups.end()) groups.push_back(index);
+    }
+    if (total && prefix!=decl) {
+        // fixed + (n*k - fixed) + (total - n*k) must equal total.
+        const auto& tail=*expressions.back();
+        const auto& inner=*expressions.front();
+        if (!right || nested!=1 || expressions.size()!=2 || sources.back()!=*total ||
+            sources.front()!=*right || !tail.subtract || tail.scale!=1 || !inner.subtract ||
+            inner.scale!=tail.other_scale || inner.offset!=bits/8)
+            throw Diagnostic("E_ARGUMENT","samples cannot reconcile nested @frame_length with the payload formula",decl->span);
+        total.reset(); // the outer expression now supplies the total directly
     }
     bool found=false;
     using Values=std::vector<std::uint64_t>;
@@ -187,11 +246,12 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         std::vector<std::size_t> sizes(sources.size());
         if (kind==SampleKind::Declared) return sizes;
         for (std::size_t i=0;i<sources.size();++i) {
-            const auto& len=decl->header_layout->fields[first_payload+i].length;
+            const auto& len=*expressions[i];
+            const auto offset=len.other.empty()?len.offset:values[*right]*len.other_scale;
             const auto product=values[sources[i]]*len.scale;
             // Keep earlier fields intact so scanning reaches the invalid one.
-            if (len.subtract && product<len.offset) break;
-            sizes[i]=len.subtract?product-len.offset:product+len.offset;
+            if (len.subtract && product<offset) break;
+            sizes[i]=len.subtract?product-offset:product+offset;
         }
         return sizes;
     };
@@ -224,8 +284,8 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         }
         out<<"\n@test\nfunction "<<id<<"():\n";
         if (payload) {
-            const auto head=constructor.empty()?args:constructor+"("+args+")";
-            emit_payload_test(out,name,head,wire,bits/8,sizes,kind,total.has_value());
+            const auto head=constructor.empty()?args:constructor+"("+args+(nested?"":")");
+            emit_payload_test(out,name,head,wire,bits/8,sizes,kind,total.has_value(),nested);
             return;
         }
         out<<"    val expected = codec."<<name<<"("<<args<<")\n"
@@ -243,7 +303,53 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         }
     };
     Values values(count);
-    if (formulas) {
+    if (right) {
+        const auto left=sources.back();
+        const auto& len=*expressions.back();
+        for (auto group:groups) values[group]=ranges[group].low;
+        auto domain=ranges[*right];
+        domain.high=std::min(domain.high,maximum(*right));
+        const auto choices=sample_pairs(len,maximum(left),domain);
+        if (choices.empty())
+            throw Diagnostic("E_ARGUMENT","samples found no bounded pair of lengths",decl->span);
+        const auto& first=choices.front();
+        values[*right]=first.word;
+        values[left]=first.left.low;
+        emit("length_min",values);
+        if (first.left.low<first.left.high) {
+            if (first.left.high-first.left.low>1) {
+                values[left]=first.left.low+1;
+                emit("length_next_"+fields[left].name,values);
+            }
+            values[left]=first.left.high;
+            emit("length_max_"+fields[left].name,values);
+        }
+        if (maximum(left)>first.left.high) {
+            values[left]=maximum(left);
+            emit("length_declared_max_"+fields[left].name,values,SampleKind::Declared);
+        }
+        if (domain.low) {
+            values[*right]=domain.low-1;
+            values[left]=first.left.low;
+            emit("length_below_"+fields[*right].name,values,SampleKind::Underflow);
+        }
+        if (len.subtract && choices.back().left.low) {
+            values[*right]=choices.back().word;
+            values[left]=choices.back().left.low-1;
+            emit("length_below_"+fields[left].name,values,SampleKind::Underflow);
+        }
+        if (choices.size()>2) {
+            const auto& next=choices[1];
+            values[*right]=next.word;
+            values[left]=next.left.low+(next.left.high>next.left.low);
+            emit("length_next_"+fields[*right].name,values);
+        }
+        if (choices.size()>1) {
+            values[*right]=choices.back().word;
+            values[left]=choices.back().left.high;
+            emit("length_max_"+fields[*right].name,values);
+        }
+    } else if (formulas) {
         for (auto group:groups) values[group]=ranges[group].low;
         if (extent(lengths(values,SampleKind::Normal))>(total?maximum(*total):UINT64_MAX))
             throw Diagnostic("E_ARGUMENT","minimum sample does not fit @frame_length",decl->span);
