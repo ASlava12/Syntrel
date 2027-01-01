@@ -57,9 +57,20 @@ for test in sys.argv[1:]:
     subprocess.run([test], check=True, timeout=60)' "$temp/tcp" "$temp/tcp-read"
 done
 
-compile_runtime "$temp/tasks.o" "$here/runtime/list.cpp" "$here/runtime/bigint.cpp" "$temp/blob.o" \
-    "$here/tests/task_memory_tests.cpp" -o "$temp/task-memory"
+for component in list bigint; do
+    compile_runtime -c "$here/runtime/$component.cpp" -o "$temp/$component.o"
+done
+compile_worker_test() {
+    compile_runtime "$temp/tasks.o" "$temp/list.o" "$temp/bigint.o" "$temp/blob.o" "$@"
+}
+compile_worker_test "$here/tests/task_memory_tests.cpp" -o "$temp/task-memory"
 "$temp/task-memory"
+
+compile_worker_test "$here/runtime/child_process.cpp" "$here/tests/child_reader_tests.cpp" -o "$temp/child-reader"
+python3 -c 'import subprocess, sys
+status = subprocess.run([sys.argv[1]], timeout=60).returncode
+if status not in (0, 77):
+    raise SystemExit(status)' "$temp/child-reader"
 
 compile_runtime "$temp/tasks.o" "$temp/files.o" "$here/runtime/file_tasks.cpp" \
     "$temp/blob.o" "$here/tests/task_scope.cpp" -o "$temp/file-scope"

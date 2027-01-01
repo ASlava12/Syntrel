@@ -111,3 +111,23 @@ function main() -> Result[ExitStatus, ProcessError]:
         run(cli, mode, "--blob-bytes", 64, source)
     run(cli, "build", "-O2", "--blob-bytes", 64, source, app)
     run(app)
+
+    # Follow the call through a helper and the std.child wrappers. Native
+    # cancellation support does not grant launch permission to Syntrel tasks.
+    for operation in ('process.capture("/bin/cat")', 'process.pipeline([["/bin/cat"]])',
+                      'child.start("/bin/cat")'):
+        body = (f"with val stream = {operation}?:\n        return Ok(true)"
+                if operation.startswith("child.") else f"ignore {operation}\n    return Ok(true)")
+        source.write_text(f'''from std import child
+
+function launch() -> Result[Bool, ProcessError]:
+    {body}
+
+val (done, other) = with val group = tasks.scope():
+    val job = group.spawn(() => launch())
+    val second = group.spawn(() => launch())
+    (group.join(job), group.join(second))
+ignore done
+ignore other
+''')
+        run(cli, "check", source, error=b"cannot write, print or launch processes")

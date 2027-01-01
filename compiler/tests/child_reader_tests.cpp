@@ -1,5 +1,8 @@
 #include "lang/child_process.hpp"
+#include "lang/task_runtime.h"
 #include <array>
+#include <atomic>
+#include <thread>
 #include <cerrno>
 #include <fcntl.h>
 #include <cstdio>
@@ -98,6 +101,59 @@ int main(int argc,char** argv) {
         return open;
     };
     auto initial=descriptors();
+    // Two workers borrow the same cancellation notification. Neither may
+    // drain it or leave a stopped child behind on a propagated failure.
+    struct Group {
+        Command command;
+        std::atomic<unsigned> ready{0};
+        std::array<bool,2> stopped{};
+    } group{hold};
+    auto worker=[](void* context,uint32_t index)->uint32_t {
+        auto& g=*static_cast<Group*>(context);
+        if (!index) {
+            while (g.ready.load()!=2) std::this_thread::yield();
+            return 1;
+        }
+        Reader r;
+        require(r.open(g.command,"",3000).status==SYNTREL_CHILD_OK,"worker launch");
+        auto child_pid=started(r);
+        ++g.ready;
+        auto event=r.next();
+        reaped(child_pid);
+        g.stopped[index-1]=event.kind==Kind::Failed && event.error==SYNTREL_CHILD_UNAVAILABLE &&
+            syntrel_task_cancelled() && r.open(g.command,"",3000).status==SYNTREL_CHILD_UNAVAILABLE;
+        return 0;
+    };
+    require(!syntrel_tasks_run(worker,&group,3),"worker group");
+    require(group.stopped[0] && group.stopped[1],"cancel all waiting readers");
+    require(descriptors()==initial,"worker descriptor leak");
+    // The second argument lookup follows validation and the first spawn.
+    // Cancel while the second stage is still preparing its argument list.
+    struct Pipeline {
+        Command first;
+        mutable std::atomic<unsigned> lookups{0};
+        syntrel_child_status status=SYNTREL_CHILD_OK;
+    } chain{hold};
+    auto launch=[](void* context,uint32_t index)->uint32_t {
+        auto& p=*static_cast<Pipeline*>(context);
+        if (!index) {
+            while (p.lookups.load()<2) std::this_thread::yield();
+            return 1;
+        }
+        Command second{p.first.executable,&p,1,[](const void* opaque,std::size_t)->std::string_view {
+            auto& stage=*static_cast<const Pipeline*>(opaque);
+            if (++stage.lookups==2)
+                while (!syntrel_task_cancelled()) std::this_thread::yield();
+            return "hold";
+        }};
+        std::array stages{p.first,second};
+        p.status=pipeline(stages,3000,UINT64_MAX,UINT64_MAX,"").status;
+        return 0;
+    };
+    require(!syntrel_tasks_run(launch,&chain,2),"pipeline group");
+    require(chain.status==SYNTREL_CHILD_UNAVAILABLE,"cancel during launch");
+    require(::waitpid(-1,nullptr,WNOHANG)==-1 && errno==ECHILD,"pipeline child left behind");
+    require(descriptors()==initial,"pipeline descriptor leak");
     for (int i=0;i<8;++i) {
         require(reader.open({argv[0],"flood",1,arg},"",5000).status==SYNTREL_CHILD_OK,"flood launch");
         require(reader.next().kind==Kind::Data,"flood data");

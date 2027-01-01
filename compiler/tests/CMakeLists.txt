@@ -15,7 +15,7 @@ add_test(NAME session COMMAND lang-session-tests)
 
 if(UNIX)
     add_executable(lang-child-reader-tests child_reader_tests.cpp)
-    target_link_libraries(lang-child-reader-tests PRIVATE lang_capture_runtime lang_bigint_runtime Threads::Threads)
+    target_link_libraries(lang-child-reader-tests PRIVATE lang_tasks_runtime lang_capture_runtime lang_bigint_runtime Threads::Threads)
     add_test(NAME child_reader_runtime COMMAND lang-child-reader-tests)
     set_tests_properties(child_reader_runtime PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
 

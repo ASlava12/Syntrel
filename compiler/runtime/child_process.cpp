@@ -20,6 +20,8 @@
 #endif
 
 #if defined(LANG_CHILD_CAN_SPAWN)
+#include "task_cancellation.hpp"
+#include "task_start.hpp"
 #include <array>
 #include <cerrno>
 #include <chrono>
@@ -299,13 +301,18 @@ struct Pull {
 Capture read_child(Running& job,std::string_view& input,uint64_t maximum_blob,uint64_t headroom,
                    const OutputSink* sink,Pull* pull=nullptr) {
     auto& [children,in,out,err,deadline]=job;
+    // Borrow only for this call. A Reader can outlive the worker group.
+    // The wake pipe is shared by all waiters and must never be drained here.
+    const int wake=tasks::start?tasks::start->cancel_fd():-1;
     bool polled=false;
     Capture result{SYNTREL_CHILD_OK};
     if (!pull) result.statuses.reserve(children.pids.size());
     while (true) {
+        if (tasks::cancelled()) return {SYNTREL_CHILD_UNAVAILABLE};
         auto now=Clock::now();
         auto remaining=deadline-now;
-        std::array<pollfd,3> pollset{{{out.read.value,POLLIN,0},{err.read.value,POLLIN,0},{in.write.value,POLLOUT,0}}};
+        std::array<pollfd,4> pollset{{{out.read.value,POLLIN,0},{err.read.value,POLLIN,0},
+                                      {in.write.value,POLLOUT,0},{wake,POLLIN,0}}};
         auto wait=std::chrono::ceil<std::chrono::milliseconds>(remaining).count();
         if (in.write.value<0 && out.read.value<0 && err.read.value<0) {
             auto exited=children.poll_exit(result);
@@ -323,7 +330,10 @@ Capture read_child(Running& job,std::string_view& input,uint64_t maximum_blob,ui
             wait=std::min<int64_t>(wait,std::chrono::ceil<std::chrono::milliseconds>(pull->until-now).count());
         }
         polled=true;
-        auto ready=::poll(pollset.data(),pollset.size(),static_cast<int>(std::min<int64_t>(wait,INT32_MAX)));
+        // Bound latency if the group could not allocate a notification pipe.
+        const int cap=tasks::cancellation && wake<0?50:INT32_MAX;
+        auto ready=::poll(pollset.data(),wake<0?3:4,static_cast<int>(std::min<int64_t>(wait,cap)));
+        if (tasks::cancelled() || (ready>0 && pollset[3].revents)) return {SYNTREL_CHILD_UNAVAILABLE};
         if (ready<0 && errno!=EINTR) return {SYNTREL_CHILD_IO_FAILURE};
         if (ready<=0) continue;
         if (pollset[2].revents && !feed(in.write,input)) return {SYNTREL_CHILD_IO_FAILURE};
@@ -356,6 +366,7 @@ Capture launch(Running& job,std::span<const Command> commands,std::optional<uint
         // environment and platform-specific per-argument costs at spawn.
         const auto maximum=::sysconf(_SC_ARG_MAX);
         for (std::size_t i=0;i<commands.size();++i) {
+            if (tasks::cancelled()) return {SYNTREL_CHILD_UNAVAILABLE};
             const auto& command=commands[i];
             auto executable=command.executable;
             if (executable.empty() || executable.find('\0')!=executable.npos)
@@ -395,6 +406,7 @@ Capture launch(Running& job,std::span<const Command> commands,std::optional<uint
             if (auto status=prepare(actions,attributes,source,destination,err);status!=SYNTREL_CHILD_OK)
                 return stage_error(i,status);
             // Only this stage needs NUL-terminated copies for posix_spawn.
+            if (tasks::cancelled()) return {SYNTREL_CHILD_UNAVAILABLE};
             const auto& command=commands[i];
             std::vector<std::string> strings;
             strings.reserve(command.count+1);
@@ -415,6 +427,7 @@ Capture launch(Running& job,std::span<const Command> commands,std::optional<uint
             if (Clock::now()>=deadline) return {SYNTREL_CHILD_TIMED_OUT};
 #endif
             auto held=process_host::DeadlineCleanup::guard();
+            if (tasks::cancelled()) return {SYNTREL_CHILD_UNAVAILABLE};
             pid_t pid;
             if (auto code=::posix_spawn(&pid,argv[0],&actions.actions,&attributes.attributes,argv.data(),environment))
                 return stage_error(i,spawn_error(code));
