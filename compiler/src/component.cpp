@@ -242,23 +242,23 @@ NativeComponent::NativeComponent(const Function& expected,std::string path,Compo
     auto absolute=std::filesystem::absolute(path,error);
     if (path.empty() || error) throw Diagnostic("E_COMPONENT_LOAD","invalid component library path");
     if (idle.count()<0) throw Diagnostic("E_ARGUMENT","component idle timeout must be nonnegative");
-    impl_=std::make_unique<Impl>(expected,absolute.string(),retention,idle);
+    impl_=std::make_shared<Impl>(expected,absolute.string(),retention,idle);
 }
 NativeComponent::~NativeComponent()=default;
 Value NativeComponent::execute(const std::vector<Value>& arguments,ExecutionLimits limits,
                                ExecutionMetrics* metrics,const syntrel_console_sink* sink) {
     if (metrics) *metrics={};
     struct Lease {
-        Impl& owner;
+        std::shared_ptr<Impl> owner;
         std::shared_ptr<Image> image;
         ~Lease() {
-            if (owner.retention==ComponentRetention::Cold) {
-                std::lock_guard lock(owner.mutex);
-                owner.last_use=Impl::Clock::now();
+            if (owner->retention==ComponentRetention::Cold) {
+                std::lock_guard lock(owner->mutex);
+                owner->last_use=Impl::Clock::now();
                 image.reset();
             }
         }
-    } lease{*impl_,impl_->acquire()};
+    } lease{impl_,impl_->acquire()};
     const auto& image=*lease.image;
     const auto& metadata=*image.metadata;
     return detail::execute_native(image.entry,image.address,arguments,limits,metrics,sink,std::nullopt,&metadata.entry,

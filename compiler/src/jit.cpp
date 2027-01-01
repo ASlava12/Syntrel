@@ -453,6 +453,24 @@ void register_symbols(llvm::orc::LLJIT& jit,bool bigint,bool blob,bool list,bool
 }
 
 struct JitProgram::Impl {
+    // Synchronize admission with unload, but never hold the lock over
+    // generated code. A sink may call back into this program or drop it.
+    std::mutex lifecycle;
+    std::size_t active{};
+    struct Invocation {
+        std::shared_ptr<Impl> owner;
+        explicit Invocation(const std::shared_ptr<Impl>& impl):owner(impl) {
+            std::lock_guard lock(owner->lifecycle);
+            if (!owner->engine) throw Diagnostic("E_JIT","JIT program has been unloaded",owner->entry.span);
+            ++owner->active;
+        }
+        ~Invocation() {
+            std::lock_guard lock(owner->lifecycle);
+            --owner->active;
+        }
+        Invocation(const Invocation&)=delete;
+        Invocation& operator=(const Invocation&)=delete;
+    };
     std::shared_ptr<MemoryState> memory;
     std::unique_ptr<llvm::orc::LLJIT> engine;
     NativeEntry entry;
@@ -462,7 +480,7 @@ struct JitProgram::Impl {
     std::uint64_t result_limit{};
 };
 
-JitProgram::JitProgram(std::unique_ptr<Impl> impl):impl_(std::move(impl)) {}
+JitProgram::JitProgram(std::shared_ptr<Impl> impl):impl_(std::move(impl)) {}
 JitProgram::~JitProgram()=default;
 JitProgram::JitProgram(JitProgram&&) noexcept=default;
 JitProgram& JitProgram::operator=(JitProgram&&) noexcept=default;
@@ -503,7 +521,7 @@ JitProgram JitProgram::compile_impl(const VerifiedModule& module,std::string_vie
         .setNumCompileThreads(0)
         .create();
     if (!engine) jit_error("create ORC session",engine.takeError(),prepared.entry.span);
-    auto impl=std::make_unique<Impl>();
+    auto impl=std::make_shared<Impl>();
     impl->memory=accounting;
     impl->result_limit=limits.result_bytes;
     impl->engine=std::move(*engine);
@@ -544,6 +562,8 @@ JitMemoryStats JitProgram::memory() const {
 }
 JitMemoryStats JitProgram::unload() {
     (void)entry();
+    std::lock_guard lock(impl_->lifecycle);
+    if (impl_->active) throw Diagnostic("E_JIT","cannot unload a running JIT program",impl_->entry.span);
     impl_->address=nullptr;
     impl_->process=nullptr;
     impl_->engine.reset();
@@ -555,7 +575,7 @@ JitMemoryStats JitProgram::unload() {
 Value JitProgram::execute(const std::vector<Value>& arguments,ExecutionLimits limits,ExecutionMetrics* metrics,const syntrel_console_sink* sink) const {
     if (metrics) *metrics={};
     const auto& info=entry();
-    if (!impl_->engine) throw Diagnostic("E_JIT","JIT program has been unloaded",info.span);
+    Impl::Invocation invocation(impl_);
     if (impl_->process) throw Diagnostic("E_JIT","process JIT does not return a packed value",info.span);
     return detail::execute_native(info,impl_->address,arguments,limits,metrics,sink,impl_->result_limit);
 }
@@ -572,8 +592,8 @@ syntrel_process_outcome JitProgram::execute_process(std::span<const uint8_t> pac
                                                      const syntrel_console_sink* sink,ExecutionMetrics* metrics,DataCosts* costs) const {
     const auto& info=entry();
     if (costs && !impl_->profiled) throw Diagnostic("E_JIT","data costs require compile_profiled_process",info.span);
+    Impl::Invocation invocation(impl_);
     CostScope scope(info,costs);
-    if (!impl_->engine) throw Diagnostic("E_JIT","JIT program has been unloaded",info.span);
     if (!impl_->process) throw Diagnostic("E_JIT","ordinary JIT has no process entry",info.span);
     uint32_t site=0;
     detail::CallTrace trace;

@@ -5,6 +5,7 @@
 #include <functional>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 
 using namespace lang;
 namespace {
@@ -34,6 +35,65 @@ int32_t return_wire(const uint8_t* input,uint64_t size,uint8_t* output,uint64_t 
     if (!output) return SYNTREL_OUTPUT_SIZE;
     std::copy(input+8,input+size,output);
     return SYNTREL_OK;
+}
+// Exercise the one-shot allocation callback without relying on codegen
+// to produce a malformed request. Keep tracking state outside the call.
+thread_local uint32_t* remote_trace{};
+thread_local unsigned calls{};
+uint32_t* bind_trace(uint32_t* trace) noexcept {
+    return std::exchange(remote_trace,trace);
+}
+enum class Request:uint8_t { Valid, Missing, Zero, Repeat, Retry, TooLarge, Failed, BadData };
+int32_t request_buffer(const uint8_t* input,uint64_t,uint8_t* context,uint64_t capacity,
+                       uint64_t,uint64_t,uint32_t,uint64_t,uint64_t,uint64_t,uint64_t*,uint64_t*,uint32_t* site) {
+    ++calls;
+    *site=0;
+    if (!remote_trace || remote_trace!=detail::CallTrace::current) return SYNTREL_BAD_ARGUMENT;
+    auto request=static_cast<Request>(*input);
+    if (request==Request::Missing) return SYNTREL_OK;
+    if (request==Request::Zero)
+        return detail::syntrel_jit_result(context,0)?SYNTREL_BAD_ARGUMENT:SYNTREL_OUTPUT_SIZE;
+    if (request==Request::TooLarge || request==Request::Retry) {
+        if (detail::syntrel_jit_result(context,capacity+1)) return SYNTREL_BAD_ARGUMENT;
+        if (request==Request::TooLarge) return SYNTREL_OUTPUT_SIZE;
+    }
+    auto* data=detail::syntrel_jit_result(context,8);
+    if (!data) return SYNTREL_OUTPUT_SIZE;
+    std::fill_n(data,8,0);
+    if (request==Request::Repeat) {
+        if (detail::syntrel_jit_result(context,8)) return SYNTREL_BAD_ARGUMENT;
+        // The rejected second request must not invalidate the first pointer.
+        data[0]=0;
+    }
+    if (request==Request::Failed || request==Request::BadData) data[0]=1;
+    return request==Request::Failed?SYNTREL_DIVIDE_ZERO:SYNTREL_OK;
+}
+void result_lifetime() {
+    NativeEntry entry{};
+    entry.name="request_buffer";
+    entry.parameters={Type::natural(8)};
+    entry.args_bytes=1;
+    entry.result=Type::text();
+    entry.result_bytes=8;
+    entry.blob_runtime=true;
+    syntrel_entry_values_fn fn=request_buffer;
+    detail::CallTrace outer(bind_trace);
+    auto invoke=[&](Request request) {
+        auto value=Value::integer(entry.parameters[0],llvm::APInt(8,static_cast<uint8_t>(request)));
+        return detail::execute_native(entry,reinterpret_cast<void*>(fn),{value},{},nullptr,nullptr,
+                                      32,nullptr,{},bind_trace);
+    };
+    for (auto request:{Request::Missing,Request::Zero,Request::Repeat,Request::Retry,Request::TooLarge,
+                      Request::Failed,Request::BadData}) {
+        auto count=calls;
+        auto code=request==Request::TooLarge?"E_LIMIT":request==Request::Failed?"E_DIVIDE_ZERO":"E_INTERNAL";
+        reject(code,[&]{invoke(request);});
+        check(calls==count+1,"failure must not replay native effects");
+        check(remote_trace==outer.buffer && detail::CallTrace::current==outer.buffer,"restore caller trace after failure");
+        check(invoke(Request::Valid)==Value::blob(Type::text(),""),"fresh result after failure");
+        check(calls==count+2 && remote_trace==outer.buffer && detail::CallTrace::current==outer.buffer,
+              "restore caller trace after successful retry");
+    }
 }
 void result_boundary() {
     using Wire=std::vector<uint8_t>;
@@ -128,6 +188,8 @@ void result_boundary() {
 int main() {
     try {
         result_boundary();
+        result_lifetime();
+        check(!remote_trace && !detail::CallTrace::current,"outer trace released");
         std::cout<<"Native result boundary: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

@@ -6,6 +6,7 @@
 #include "lang/session.hpp"
 #include <iostream>
 #include <functional>
+#include <thread>
 
 using namespace lang;
 namespace {
@@ -304,6 +305,78 @@ function selective(input: Text, first: Bool, second: Bool) -> Result[Text, Text]
     }
 }
 
+void callback_lifetime() {
+    auto normal=program(R"LANG(function call(ok: Bool) -> Text:
+    ignore console.write("ping")
+    assert ok
+    return "done"
+)LANG");
+    auto process=program("ignore stdout.write_line(\"ping\")\n");
+    struct Probe {
+        std::unique_ptr<JitProgram> owner;
+        bool standalone{},drop{},entered{},local{},worker{},mapped{},nested{};
+    };
+    for (bool standalone:{false,true}) {
+        auto compile=[&] {
+            return std::make_unique<JitProgram>(standalone?JitProgram::compile_process(process):
+                                                JitProgram::compile(normal,"call"));
+        };
+        Probe probe{compile(),standalone};
+        const syntrel_console_sink sink{&probe,[](void* user,uint32_t,const uint8_t*,uint64_t size,uint64_t* written)->int32_t {
+            auto& p=*static_cast<Probe*>(user);
+            *written=size;
+            if (p.entered) return 0;
+            p.entered=true;
+            auto denied=[&] {
+                try {p.owner->unload();}
+                catch (const Diagnostic& d) {return d.code=="E_JIT" && std::string_view(d.what())=="cannot unload a running JIT program";}
+                catch (...) {}
+                return false;
+            };
+            p.local=denied();
+            try {
+                // Re-enter the same handle. The inner return must release
+                // only its own lease, leaving the outer invocation live.
+                const syntrel_console_sink discard{nullptr,[](void*,uint32_t,const uint8_t*,uint64_t n,uint64_t* written)->int32_t {
+                    *written=n;
+                    return 0;
+                }};
+                if (p.standalone) p.owner->execute_process({},&discard);
+                else p.owner->execute({Value::boolean(true)},{},nullptr,&discard);
+                p.nested=true;
+                std::thread other([&]{p.worker=denied();});
+                other.join();
+                p.mapped=p.owner->memory().charged_bytes>0;
+            } catch (...) {return 1;}
+            if (p.drop) p.owner.reset();
+            return 0;
+        }};
+        auto execute=[&] {
+            if (standalone) probe.owner->execute_process({},&sink);
+            else check(probe.owner->execute({Value::boolean(true)},{},nullptr,&sink)==Value::blob(Type::text(),"done"),
+                       "caller receives result after callback");
+        };
+        execute();
+        check(probe.entered && probe.local && probe.worker && probe.mapped && probe.nested,"active call rejects unload on both threads");
+        if (!standalone) {
+            probe.entered=false;
+            reject("E_ASSERT",[&]{probe.owner->execute({Value::boolean(false)},{},nullptr,&sink);});
+            check(probe.entered,"callback ran before assertion failure");
+        }
+        check(!probe.owner->unload().charged_bytes,"call releases its lease on return or diagnostic");
+        probe.owner=compile();
+        probe.drop=true;
+        probe.entered=false;
+        execute();
+        check(!probe.owner,"callback can release the last public handle");
+        if (!standalone) {
+            probe.owner=compile();
+            probe.entered=false;
+            reject("E_ASSERT",[&]{probe.owner->execute({Value::boolean(false)},{},nullptr,&sink);});
+            check(!probe.owner,"diagnostic remains available after callback releases the handle");
+        }
+    }
+}
 void lifecycle() {
     auto first=program("function calc(x: Int) -> Int:\n    return x + 1\n");
     auto second=program("function calc(x: Int) -> Int:\n    return x * 3\n");
@@ -894,7 +967,7 @@ function chain(n: Int) -> Int:
 }
 int main() {
     try {
-        profiled_process(); test_outcomes(); lifecycle(); local_releases(); exact_results(); managed_tasks(); budgets(); errors_and_snapshots(); dynamic_lists(); shared_identity(); callable_values(); closures();
+        profiled_process(); test_outcomes(); callback_lifetime(); lifecycle(); local_releases(); exact_results(); managed_tasks(); budgets(); errors_and_snapshots(); dynamic_lists(); shared_identity(); callable_values(); closures();
         std::cout<<"JIT lifetime and budgets: "<<checks<<" checks, 0 failures\n";
     } catch (const std::exception& e) {
         std::cerr<<"FAILED: "<<e.what()<<'\n';

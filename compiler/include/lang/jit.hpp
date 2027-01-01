@@ -36,7 +36,8 @@ public:
     const NativeEntry& entry() const;
     JitMemoryStats memory() const;
     // Explicitly release all executable mappings owned by this program.
-    // Metadata remains available; execution afterwards is rejected.
+    // A running call (including its callbacks) rejects unload with E_JIT.
+    // After successful unload metadata remains available and execution is rejected.
     JitMemoryStats unload();
     Value execute(const std::vector<Value>& arguments={},ExecutionLimits limits={},
                   ExecutionMetrics* metrics=nullptr,const syntrel_console_sink* sink=nullptr) const;
@@ -50,7 +51,7 @@ public:
 private:
     static JitProgram compile_impl(const VerifiedModule&,std::string_view,NativeOptions,JitLimits,bool process,bool profile=false);
     struct Impl;
-    std::unique_ptr<Impl> impl_;
-    explicit JitProgram(std::unique_ptr<Impl>);
+    std::shared_ptr<Impl> impl_;
+    explicit JitProgram(std::shared_ptr<Impl>);
 };
 } // namespace lang

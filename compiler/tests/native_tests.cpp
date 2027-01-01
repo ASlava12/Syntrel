@@ -228,6 +228,25 @@ void components(const std::string& cli) {
     limits.io_bytes=0;
     reject("E_LIMIT",[&]{active.execute({},limits,&metrics,&sink);});
     check(active.collect_idle(),"a failed call must also release its active lease");
+    for (auto policy:{ComponentRetention::Cold,ComponentRetention::Pinned,ComponentRetention::OneShot}) {
+        auto handle=std::make_unique<NativeComponent>(console_contract.function("emit"),console_image,policy);
+        const syntrel_console_sink release{&handle,[](void* user,uint32_t,const uint8_t*,uint64_t size,uint64_t* written)->int32_t {
+            static_cast<std::unique_ptr<NativeComponent>*>(user)->reset();
+            *written=size;
+            return 0;
+        }};
+        auto value=handle->execute({}, {}, &metrics,&release);
+        check(!handle && value.bits.isZero() && metrics.io_written_bytes==3,
+              "component and owner survive callback until result decode and lease cleanup");
+        handle=std::make_unique<NativeComponent>(console_contract.function("emit"),console_image,policy);
+        const syntrel_console_sink invalid{&handle,[](void* user,uint32_t,const uint8_t*,uint64_t,uint64_t* written)->int32_t {
+            static_cast<std::unique_ptr<NativeComponent>*>(user)->reset();
+            *written=0; // A successful write must report the complete size.
+            return 0;
+        }};
+        reject("E_IO_PROTOCOL",[&]{handle->execute({}, {}, &metrics,&invalid);});
+        check(!handle && !metrics.io_written_bytes,"failed sink releases owner after component diagnostics");
+    }
 }
 #endif
 class Loaded {

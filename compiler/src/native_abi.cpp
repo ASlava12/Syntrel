@@ -389,13 +389,24 @@ static std::string_view artifact_text(const syntrel_process_text& text) {
 struct JitResult {
     std::vector<std::uint8_t>& bytes;
     std::uint64_t limit;
-    bool allocation_failed{};
+    enum class State { Fresh, Ready, OverLimit, AllocationFailed, Invalid };
+    State state{State::Fresh};
 };
 extern "C" std::uint8_t* syntrel_jit_result(void* context,std::uint64_t size) noexcept {
+    if (!context) return nullptr;
     auto& result=*static_cast<JitResult*>(context);
-    if (!size || size>result.limit || size>result.bytes.max_size() || !result.bytes.empty()) return nullptr;
+    using State=JitResult::State;
+    if (result.state!=State::Fresh || !size) {
+        result.state=State::Invalid;
+        return nullptr;
+    }
+    if (size>result.limit || size>result.bytes.max_size()) {
+        result.state=State::OverLimit;
+        return nullptr;
+    }
     try { result.bytes.resize(static_cast<std::size_t>(size)); }
-    catch (...) { result.allocation_failed=true; return nullptr; }
+    catch (...) { result.state=State::AllocationFailed; return nullptr; }
+    result.state=State::Ready;
     return result.bytes.data();
 }
 Value execute_native(const NativeEntry& info,void* address,const std::vector<Value>& arguments,
@@ -456,9 +467,12 @@ Value execute_native(const NativeEntry& info,void* address,const std::vector<Val
         metrics->list_work_bytes=static_cast<std::size_t>(list_work);
         metrics->io_written_bytes=io_written;
     }
+    if (deferred && (result.state==JitResult::State::Invalid ||
+                     (code==SYNTREL_OK && result.state!=JitResult::State::Ready)))
+        throw Diagnostic("E_INTERNAL","invalid JIT result buffer request",info.span);
     if (code!=SYNTREL_OK) {
         if (deferred && code==SYNTREL_OUTPUT_SIZE)
-            throw Diagnostic("E_LIMIT",result.allocation_failed?"cannot allocate native result wire buffer":
+            throw Diagnostic("E_LIMIT",result.state==JitResult::State::AllocationFailed?"cannot allocate native result wire buffer":
                              "native result wire buffer exceeds host capacity budget",info.span);
         if (artifact_entry) artifact_failure(*artifact_entry,artifact_sites,code,site);
         native_failure(info,code,site);
