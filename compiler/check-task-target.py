@@ -17,9 +17,12 @@ QEMU = {
     "386": ("i686-linux-gnu", "qemu-i386"),
     "arm": ("arm-linux-gnueabihf", "qemu-arm"),
     "loong64": ("loongarch64-linux-gnu", "qemu-loongarch64"),
+    "mips64": ("mips64-linux-gnuabi64", "qemu-mips64"),
+    "mips64le": ("mips64el-linux-gnuabi64", "qemu-mips64el"),
     "ppc64le": ("powerpc64le-linux-gnu", "qemu-ppc64le"),
     "riscv64": ("riscv64-linux-gnu", "qemu-riscv64"),
     "s390x": ("s390x-linux-gnu", "qemu-s390x"),
+    "x64": ("x86_64-linux-gnu", "qemu-x86_64"),
 }
 
 
