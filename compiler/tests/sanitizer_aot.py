@@ -9,7 +9,7 @@ import tempfile
 mode, emit, cxx, nm, runtime = sys.argv[1:]
 fixtures = Path(__file__).parent / "fixtures"
 env = os.environ.copy()
-cases = {"task_take": b"", "task_resource_cleanup": b"failed\nsuccess\n"}
+cases = {"task_boundary": b"", "task_take": b"", "task_resource_cleanup": b"failed\nsuccess\n"}
 if mode == "asan":
     from resource_exit_cases import resource_cases
 
@@ -103,6 +103,16 @@ def run_case(root, name, level, *, control=False, probe=False):
 # Each source below also runs as a valid instrumented program at O0 and O2.
 # The two vertical bars mark the exact diagnostic span in the edited source.
 rejections = [
+    ("task_boundary", "first = group.spawn(() => local(n))", "first = group.spawn(() => apply(f, n))",
+     "E_TASK", "=> apply(|f|, n)"),
+    ("task_boundary", "first = group.spawn(() => local(n))", "first = group.spawn(() => f(n) + 1)",
+     "E_TASK", "=> |f(n)| + 1"),
+    ("task_boundary", "first = group.spawn(() => local(n))", "first = group.spawn(() => identity.get())",
+     "E_TASK", "=> |identity.get()|"),
+    ("task_boundary", "first = group.spawn(() => local(n))", "first = group.spawn(() => (Shared(n), n))",
+     "E_TASK", "=> |(Shared(n), n)|"),
+    ("task_boundary", "first = group.spawn(() => local(n))", "first = group.spawn(() => (inc, n))",
+     "E_TASK", "=> |(inc, n)|"),
     ("interface_ownership", "increase(inout a, b)", "increase(inout a, a)",
      "E_ACCESS", "increase(inout a, |a|)"),
     ("interface_ownership", "return T.finish(take value)", "ignore T.finish(take value)\n    return T.finish(take value)",

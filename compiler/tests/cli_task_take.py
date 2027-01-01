@@ -19,12 +19,23 @@ def run(*args, error=None):
 
 with tempfile.TemporaryDirectory() as work:
     app = Path(work) / "app"
-    for program in (fixture, fixture.with_name("task_scalar_join.lsyn")):
+    boundary = fixture.with_name("task_boundary.lsyn")
+    for program in (fixture, fixture.with_name("task_scalar_join.lsyn"), boundary):
         run(cli, "start", program)
         run(cli, "start-jit", program)
         run(cli, "build", "-O2", program, app)
         run(app)
     src = Path(work) / "bad.lsyn"
+    for expression, message in [
+        ("apply(f, n)", "task input cannot contain a callback"),
+        ("f(n) + 1", "task input cannot contain a callback"),
+        ("identity.get()", "task input cannot contain Shared"),
+        ("(Shared(n), n)", "task result cannot contain Shared"),
+        ("(inc, n)", "task result cannot contain a callback"),
+    ]:
+        src.write_text(boundary.read_text().replace("=> local(n)", "=> " + expression, 1))
+        err = run(cli, "check", src, error="E_TASK")
+        assert message in err and "<lambda:" not in err, err
     for first, second, code in [
         ("finish(take left)", "finish(take left)", "E_MOVE"),
         ("finish(take left)", "left.data", "E_MOVE"),

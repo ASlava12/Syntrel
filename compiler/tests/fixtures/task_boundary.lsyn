@@ -1,0 +1,22 @@
+function inc(n: Int) -> Int:
+    return n + 1
+
+function apply(f: (Int) -> Int effects [], n: Int) -> Int:
+    return f(n)
+
+function local(n: Int) -> Int:
+    val f: (Int) -> Int effects [] = inc
+    return apply(f, n)
+
+function trial():
+    val f: (Int) -> Int effects [] = inc
+    val n = 6
+    val identity = Shared(n)
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => local(n))
+        val second = group.spawn(() => local(n))
+        (group.join(first), group.join(second))
+    ignore a
+    assert b == f(identity.get())
+
+trial()

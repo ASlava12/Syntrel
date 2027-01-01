@@ -9954,10 +9954,22 @@ private:
                 auto call=task_call(job,nesting+1);
                 if (call.kind==ExprKind::Call) computes=true;
                 else reads=true;
-                for (std::size_t j=0;j<call.args.size();++j)
+                // Direct arguments and lifted captures still have source locations here.
+                // MIR independently verifies the actual worker signature after lowering.
+                auto check_transfer=[](const Type& type,const Span& at,bool result) {
+                    const char* kind=type.contains_shared()?"Shared":type.contains_callable()?"a callback":nullptr;
+                    if (!kind) return;
+                    fail("E_TASK",std::string(result?"task result":"task input")+" cannot contain "+kind+
+                         (result?". Return the computed value instead":". Pass the data the task needs instead"),at);
+                };
+                for (std::size_t j=0;j<call.args.size();++j) {
+                    const auto& arg=call.args[j];
                     if (call.mode(j)!=ParameterMode::Value && call.mode(j)!=ParameterMode::Borrow &&
                         call.mode(j)!=ParameterMode::Take)
-                        fail("E_TASK","task arguments must be values, read-only borrows or explicit transfers",call.span);
+                        fail("E_TASK","task arguments must be values, read-only borrows or explicit transfers",arg.span);
+                    check_transfer(arg.type,arg.span,false);
+                }
+                check_transfer(call.type,job.args.front().span,true);
                 if (input.joins.propagates(i)) {
                     const auto& join=input.label_spans.empty()?call.span:input.label_spans[i];
                     if (!call.type.is_result()) fail("E_TASK","a join with ? requires a Result",join);
