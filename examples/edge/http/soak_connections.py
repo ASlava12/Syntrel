@@ -1,0 +1,147 @@
+"""Check Edge admission and reuse of all HTTP slots on loopback."""
+import argparse
+from contextlib import ExitStack
+import http.client
+import json
+from pathlib import Path
+import resource
+import select
+import signal
+import socket
+import struct
+import subprocess
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+SLOTS = 4
+FD_LIMIT = 32
+SITES = [(b"alpha.test", b"Hello, Syntrel"), (b"beta.test", b"Hello, Beta")]
+
+
+def limit_files():
+    _, hard = resource.getrlimit(resource.RLIMIT_NOFILE)
+    resource.setrlimit(resource.RLIMIT_NOFILE, (FD_LIMIT, hard))
+
+
+def send(conn, site, partial=False):
+    request = b"GET / HTTP/1.1\r\nHost: " + SITES[site][0] + b"\r\n\r\n"
+    if partial:
+        request += b"GET / HTTP/1.1\r\nHost: " + SITES[1 - site][0] + b"\r\nX-Pending: " + b"x" * 2048
+    conn.sendall(request)
+
+
+def verify(conn, site):
+    with http.client.HTTPResponse(conn) as reply:
+        reply.begin()
+        if reply.status != 200 or reply.read() != SITES[site][1]:
+            raise AssertionError((site, reply.status, "unexpected response"))
+
+
+def clients(stack, addr, generation):
+    group = []
+    for i in range(SLOTS):
+        conn = stack.enter_context(socket.create_connection(addr, timeout=3))
+        site = (generation + i) % len(SITES)
+        send(conn, site)
+        group.append((conn, site))
+    return group
+
+
+def exercise(proc, rounds, expire):
+    if not select.select([proc.stdout], [], [], 10)[0]:
+        raise TimeoutError("no startup address")
+    host, port = proc.stdout.readline().strip().split(b":")
+    if host != b"127.0.0.1":
+        raise RuntimeError(host)
+    addr = ("127.0.0.1", int(port))
+    started = time.monotonic()
+    samples = []
+    idle_s = None
+
+    def sample(step):
+        rss = subprocess.check_output(["ps", "-o", "rss=", "-p", str(proc.pid)], timeout=3)
+        samples.append(dict(round=step, rss_kib=int(rss), elapsed_s=round(time.monotonic() - started, 3)))
+
+    with ExitStack() as current:
+        active = clients(current, addr, 0)
+        for conn, site in active:
+            verify(conn, site)
+        sample(0)
+        for step in range(1, rounds + 1):
+            with ExitStack() as following:
+                waiting = clients(following, addr, step)
+                # A complete request followed by a partial header exercises
+                # per-peer parser state before the client disappears.
+                for conn, site in active:
+                    send(conn, site, partial=True)
+                    verify(conn, site)
+                if select.select([c for c, _ in waiting], [], [], 0.02)[0]:
+                    raise AssertionError(f"round {step}: queued client admitted before release")
+                for i, (conn, _) in enumerate(active):
+                    if i % 2:
+                        conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+                    else:
+                        conn.shutdown(socket.SHUT_WR)
+                for conn, _ in active[::2]:
+                    if conn.recv(1) != b"":
+                        raise AssertionError("unexpected reply to incomplete request")
+                current.close()
+                for conn, site in waiting:
+                    verify(conn, site)
+                active = waiting
+                current.enter_context(following.pop_all())
+            if step % max(1, rounds // 10) == 0 or step == rounds:
+                sample(step)
+
+        if expire:
+            with ExitStack() as following:
+                waiting = clients(following, addr, rounds + 1)
+                idle_start = time.monotonic()
+                for conn, _ in active:
+                    conn.sendall(b"GET / HTTP/1.1\r\nHost: ")
+                    conn.settimeout(8)
+                if select.select([c for c, _ in active + waiting], [], [], 4)[0]:
+                    raise AssertionError("slot released before idle timeout")
+                for conn, _ in active:
+                    if conn.recv(1) != b"":
+                        raise AssertionError("unexpected data on idle connection")
+                for conn, site in waiting:
+                    verify(conn, site)
+                idle_s = round(time.monotonic() - idle_start, 3)
+
+    # Refill all slots after draining. A single successful probe could
+    # otherwise hide a permanently lost slot.
+    with ExitStack() as final:
+        for conn, site in clients(final, addr, rounds + 2):
+            verify(conn, site)
+    return dict(rounds=rounds, slots=SLOTS, fd_limit=FD_LIMIT, half_closes=rounds * (SLOTS // 2),
+                resets=rounds * (SLOTS // 2), idle_s=idle_s, expired=SLOTS if expire else 0, refilled=SLOTS,
+                samples=samples, elapsed_s=round(time.monotonic() - started, 3))
+
+
+def run(app, rounds, expire):
+    with subprocess.Popen([app, "--http-local", "sites.json", "--max-connections", str(SLOTS)],
+                          cwd=ROOT, stdout=subprocess.PIPE, preexec_fn=limit_files) as proc:
+        try:
+            result = exercise(proc, rounds, expire)
+        finally:
+            proc.terminate()
+            try:
+                status = proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise
+        if status != -signal.SIGTERM:
+            raise RuntimeError(f"unexpected worker exit {status}")
+        return result
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("app", type=Path)
+    parser.add_argument("--rounds", type=int, default=6000)
+    parser.add_argument("--expire", action="store_true", help="also wait for idle timeouts")
+    args = parser.parse_args()
+    if args.rounds < 1:
+        parser.error("rounds must be positive")
+    print(json.dumps(run(args.app.resolve(), args.rounds, args.expire)))

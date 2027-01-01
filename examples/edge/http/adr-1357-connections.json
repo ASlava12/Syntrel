@@ -1,0 +1,68 @@
+{
+  "rounds": 6000,
+  "slots": 4,
+  "fd_limit": 32,
+  "half_closes": 12000,
+  "resets": 12000,
+  "idle_s": 4.995,
+  "expired": 4,
+  "refilled": 4,
+  "samples": [
+    {
+      "round": 0,
+      "rss_kib": 2512,
+      "elapsed_s": 0.006
+    },
+    {
+      "round": 600,
+      "rss_kib": 2672,
+      "elapsed_s": 16.772
+    },
+    {
+      "round": 1200,
+      "rss_kib": 2672,
+      "elapsed_s": 33.445
+    },
+    {
+      "round": 1800,
+      "rss_kib": 2672,
+      "elapsed_s": 50.083
+    },
+    {
+      "round": 2400,
+      "rss_kib": 2672,
+      "elapsed_s": 66.764
+    },
+    {
+      "round": 3000,
+      "rss_kib": 2672,
+      "elapsed_s": 83.4
+    },
+    {
+      "round": 3600,
+      "rss_kib": 2672,
+      "elapsed_s": 100.051
+    },
+    {
+      "round": 4200,
+      "rss_kib": 2672,
+      "elapsed_s": 116.767
+    },
+    {
+      "round": 4800,
+      "rss_kib": 2672,
+      "elapsed_s": 133.41
+    },
+    {
+      "round": 5400,
+      "rss_kib": 2672,
+      "elapsed_s": 150.061
+    },
+    {
+      "round": 6000,
+      "rss_kib": 2672,
+      "elapsed_s": 166.8
+    }
+  ],
+  "elapsed_s": 171.796
+}

@@ -755,4 +755,6 @@ with tempfile.TemporaryDirectory() as work:
     exercise([app], cwd)
     connection_limit(app, cwd)
     descriptor_pressure(app, cwd)
+    subprocess.run([sys.executable, "-B", Path(__file__).with_name("soak_connections.py"),
+                    app, "--rounds", "12", "--expire"], check=True, timeout=30)
     superseded_snapshot(cwd)
