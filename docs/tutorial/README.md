@@ -11110,6 +11110,29 @@ syntrel test --both "$work/addresses_test.lsyn"
 Эти тесты проверяют двоичный формат. Для профиля Ethernet/IPv4 с длинами
 6 и 4 в модуле есть отдельная функция `read_ipv4`.
 
+### Длина по формуле
+
+В заголовке IPv4 поле `ihl` хранит число 32-битных слов. Первые 20 байт
+занимает фиксированная часть. Для поля опций в модуле указано
+`@length(ihl * 4 - 20)`. Попробуйте получить примеры из этого правила.
+
+```sh
+cp examples/protocol/standards/ipv4.lsyn "$work/"
+syntrel samples "$work/ipv4.lsyn" Header > "$work/ip_test.lsyn"
+syntrel test --both "$work/ip_test.lsyn"
+syntrel samples "$work/ipv4.lsyn" Header length_below_ihl > "$work/below_test.lsyn"
+syntrel test --aot "$work/below_test.lsyn"
+```
+
+Первая команда тестирования проверяет пять случаев. При `ihl` равном
+5, 6 и 15 длина опций составляет 0, 4 и 40 байт. При `ihl = 4` вычитание
+невозможно, поэтому тест ожидает `InvalidSize`. Именно его повторяет
+последняя команда. Ещё один тест задаёт полную длину 19 байт при
+заголовке в 20 байт и проверяет отказ `parse_frame_Header`.
+
+Здесь проверяется двоичная разметка. Версию IP и контрольную сумму
+проверяет отдельная функция модуля `read_checked`.
+
 ## Памятка
 
 | Задача | Команда |

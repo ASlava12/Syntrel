@@ -1,4 +1,4 @@
-"""Generate and replay ordinary Syntrel tests for HTTP/2 and ARP wire layouts."""
+"""Generate and replay ordinary Syntrel tests for HTTP/2, ARP and IPv4 wire layouts."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -79,7 +79,23 @@ public struct Packet:
         assert ("payload_256" in tests) == (width > 8)
         (root / "packet_test.lsyn").write_text(tests)
         assert f"{count} passed" in run("test", "--both", "packet_test.lsyn")
-    (root / "packet.lsyn").write_text(source.replace("@length(size)", "@length(size + 1)"))
+    # Invert the expression over UInt[64] without overflowing offset + 256.
+    for expr, count, minimum, upper in (
+        ("size + 1", 4, 0, 255),
+        ("size * 3 - 10", 5, 4, 88),
+        ("size - 18446744073709551615", 2, 2**64 - 1, None),
+        ("size * 2 - 18446744073709551614", 3, 2**63 - 1, None),
+    ):
+        (root / "packet.lsyn").write_text(source.replace("@length(size)", f"@length({expr})"))
+        tests = run("samples", "packet.lsyn", "Packet")
+        assert tests.count("@test") == count and f"codec.Packet(0, {minimum}, data)" in tests
+        if upper is not None:
+            assert f"codec.Packet(0, {upper}, data)" in tests
+        (root / "packet_test.lsyn").write_text(tests)
+        assert f"{count} passed" in run("test", "--both", "packet_test.lsyn")
+    (root / "packet.lsyn").write_text(source.replace("@length(size)", "@length(size + 257)"))
+    run("samples", "packet.lsyn", "Packet", error="at most 256 bytes")
+    (root / "packet.lsyn").write_text(source.replace("@length(size)", "@length(size + kind)"))
     run("samples", "packet.lsyn", "Packet", error="fixed big-endian")
     run(*wire, "header_zero", error="unknown sample")
     run("samples", "frame.lsyn", "Frame", error="public BinaryHeader")
@@ -139,3 +155,37 @@ public struct Pair:
     assert "codec.Pair(codec.Prefix(37, 1), data0, data1)" in pair
     (root / "pair_test.lsyn").write_text(pair)
     assert "3 passed" in run("test", "--both", "pair_test.lsyn")
+
+    # Two formulas share n. A one-byte frame length further caps n at 65.
+    (root / "shared.lsyn").write_text("""module shared
+@derive(BinaryHeader)
+public struct Image:
+    @frame_length
+    total: UInt[8]
+    n: UInt[8]
+    @length(n + 1)
+    first: Bytes
+    @length(n * 3 - 10)
+    second: Bytes
+""")
+    shared = run("samples", "shared.lsyn", "Image")
+    assert "codec.Image(9, 4, data0, data1)" in shared
+    assert "codec.Image(253, 65, data0, data1)" in shared
+    (root / "shared_test.lsyn").write_text(shared)
+    assert "6 passed" in run("test", "--both", "shared_test.lsyn")
+
+    shutil.copy(examples / "protocol/standards/ipv4.lsyn", root)
+    ip = ("samples", "ipv4.lsyn", "Header")
+    layout = run(*ip)
+    for ihl, size in ((5, 20), (6, 24), (15, 60)):
+        assert f"codec.Header(0, {ihl}, 0, {size}," in layout
+        assert f"expected, {size}, 0" in layout
+    assert "codec.Header(0, 5, 0, 19," in layout
+    below = run(*ip, "length_below_ihl")
+    assert "codec.Header(0, 4, 0, 20," in below and "HeaderReadError.InvalidSize" in below
+    assert below[below.index("@test"):] in layout
+    (root / "ip_test.lsyn").write_text(layout)
+    (root / "below_test.lsyn").write_text(below)
+    for backend in ("--both", "--aot"):
+        assert "5 passed" in run("test", backend, "ip_test.lsyn")
+        assert "1 passed" in run("test", backend, "below_test.lsyn")

@@ -10,9 +10,29 @@ inline void append_sample_byte(std::string& literal,unsigned byte) {
     literal+=hex[byte&15];
 }
 
+// Limit generated literals, not the codec. Invert the expression before
+// multiplying, including when offset + 256 would overflow a UInt[64].
+struct SampleRange {
+    std::uint64_t low=0,high=UINT64_MAX;
+    void constrain(const hir::HeaderSize& length) {
+        constexpr std::uint64_t limit=256;
+        const auto scale=length.scale,offset=length.offset;
+        if (length.subtract) {
+            low=std::max(low,offset/scale+(offset%scale!=0));
+            high=std::min(high,(offset+std::min(limit,UINT64_MAX-offset))/scale);
+        } else if (offset>limit) {
+            low=1;
+            high=0;
+        } else high=std::min(high,(limit-offset)/scale);
+    }
+};
+
+enum class SampleKind { Normal,Frame,Declared,Underflow,ShortFrame };
+
 inline void emit_payload_test(std::ostream& out,const std::string& name,const std::string& head,
                               const std::string& wire,std::size_t prefix_size,
-                              const std::vector<std::size_t>& sizes,bool declared_only) {
+                              const std::vector<std::size_t>& sizes,SampleKind kind,bool total) {
+    const bool declared_only=kind==SampleKind::Declared;
     const auto scan="codec.scan_"+name;
     const auto encode="codec.encode_"+name;
     const auto large="Err(codec."+name+"ReadError.TooLarge)";
@@ -49,8 +69,19 @@ inline void emit_payload_test(std::ostream& out,const std::string& name,const st
         end+=sizes[i];
     }
     out<<"    val expected = "<<record()<<"\n"
-       <<"    val raw = "<<raw<<"\n"
-       <<"    assert "<<encode<<"(expected) == Some(raw)\n";
+       <<"    val raw = "<<raw<<"\n";
+    if (kind==SampleKind::Underflow) {
+        out<<"    assert "<<encode<<"(expected) == None\n"
+           <<"    assert "<<scan<<"(raw) == Err(codec."<<name<<"ReadError.InvalidSize)\n";
+        return;
+    }
+    out<<"    assert "<<encode<<"(expected) == Some(raw)\n";
+    if (kind==SampleKind::ShortFrame) {
+        out<<"    assert codec.parse_frame_"<<name<<"(raw) == Err(codec."<<name<<"ReadError.InvalidSize)\n";
+        return;
+    }
+    if (total)
+        out<<"    assert codec.parse_frame_"<<name<<"(raw) == Ok(Some((expected, "<<end<<", 0)))\n";
     for (std::size_t i=0;i<sizes.size();++i) {
         out<<"    assert "<<encode<<"("<<record(i," + b\"!\"")<<") == None\n";
         if (sizes[i])
@@ -79,11 +110,11 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
     if (decl==program.structures.end() || !decl->header_layout)
         throw Diagnostic("E_ARGUMENT","samples expects a public BinaryHeader type",symbol->second.span);
     auto unsupported=[](const Span& span) {
-        return Diagnostic("E_ARGUMENT","samples expects fixed big-endian UInt fields up to 64 bits, optionally followed by one or more @length(field) Bytes fields",span);
+        return Diagnostic("E_ARGUMENT","samples expects fixed big-endian UInt fields up to 64 bits, optionally followed by Bytes with a length from one field and constant factors or offsets",span);
     };
     auto plain=[](const hir::HeaderField& o) {
         return !o.little && !o.extended && !o.until && !o.uleb128 && !o.rest && !o.prefix_int &&
-               !o.frame_length && !o.count && !o.mask && !o.when && o.discriminator.empty();
+               !o.count && !o.mask && !o.when && o.discriminator.empty();
     };
     if (decl->header_layout->signature || !decl->invariants.empty() || decl->fields.empty())
         throw unsupported(decl->span);
@@ -101,7 +132,7 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         if (count==1 && first.type.kind==TypeKind::Named) {
             const auto& option=decl->header_layout->fields.front();
             const auto root=symbols.find(first.type.nominal);
-            if (!plain(option) || option.length || option.body_length || first.module_only ||
+            if (!plain(option) || option.frame_length || option.length || option.body_length || first.module_only ||
                 root==symbols.end() || !root->second.exported) throw unsupported(first.span);
             prefix=std::find_if(program.structures.begin(),program.structures.end(),
                 [&](const auto& item){return item.name==root->second.identity;});
@@ -114,33 +145,66 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
     }
     const auto& fields=prefix->fields;
     std::size_t bits=0;
-    std::optional<std::size_t> body;
+    std::optional<std::size_t> body,total;
     for (std::size_t i=0;i<count;++i) {
         const auto& f=fields[i];
         const auto& o=prefix->header_layout->fields.at(i);
         if (f.type.kind!=TypeKind::Unsigned || !f.type.bits || f.type.bits>64 || f.module_only ||
             !plain(o) || o.length) throw unsupported(f.span);
+        if (o.frame_length) {
+            if (!payload || prefix!=decl) throw unsupported(f.span);
+            total=i;
+        }
         bits+=f.type.bits;
         if (!payload && o.body_length) body=i;
     }
     if (!bits || bits%8) throw unsupported(decl->span);
+    auto maximum=[&](std::size_t i){return UINT64_MAX>>(64-fields[i].type.bits);};
     std::vector<std::size_t> sources,groups;
+    std::vector<SampleRange> ranges(count);
+    bool formulas=total.has_value();
     for (auto i=first_payload;i<decl->fields.size();++i) {
         const auto& field=decl->fields[i];
         const auto& option=decl->header_layout->fields.at(i);
         const auto& len=option.length;
-        if (!plain(option) || field.module_only || len.source.empty() || len.bits || len.offset ||
-            len.scale!=1 || !len.other.empty() || len.subtract || option.body_length) throw unsupported(field.span);
+        if (!plain(option) || field.module_only || len.source.empty() || len.bits || !len.scale ||
+            !len.other.empty() || option.frame_length || option.body_length) throw unsupported(field.span);
         std::size_t index=0;
         while (index<count && path+fields[index].name!=len.source) ++index;
         if (index==count) throw unsupported(field.span);
+        if (len.offset || len.scale!=1) formulas=true;
+        auto& range=ranges[index];
+        range.high=std::min(range.high,maximum(index));
+        range.constrain(len);
+        if (range.low>range.high)
+            throw Diagnostic("E_ARGUMENT","samples needs a common length assignment with at most 256 bytes per field",field.span);
         sources.push_back(index);
         if (std::find(groups.begin(),groups.end(),index)==groups.end()) groups.push_back(index);
     }
     bool found=false;
     using Values=std::vector<std::uint64_t>;
-    auto emit=[&](const std::string& id,const Values& values,bool frame=false,bool declared_only=false) {
+    auto lengths=[&](const Values& values,SampleKind kind) {
+        std::vector<std::size_t> sizes(sources.size());
+        if (kind==SampleKind::Declared) return sizes;
+        for (std::size_t i=0;i<sources.size();++i) {
+            const auto& len=decl->header_layout->fields[first_payload+i].length;
+            const auto product=values[sources[i]]*len.scale;
+            // Keep earlier fields intact so scanning reaches the invalid one.
+            if (len.subtract && product<len.offset) break;
+            sizes[i]=len.subtract?product-len.offset:product+len.offset;
+        }
+        return sizes;
+    };
+    auto extent=[&](const std::vector<std::size_t>& sizes) {
+        std::uint64_t size=bits/8;
+        for (auto n:sizes) size+=n;
+        return size;
+    };
+    auto emit=[&](const std::string& id,Values values,SampleKind kind=SampleKind::Normal) {
         if (selected && *selected!=id) return;
+        const bool frame=kind==SampleKind::Frame;
+        auto sizes=lengths(values,kind);
+        if (total) values[*total]=extent(sizes)-(kind==SampleKind::ShortFrame?1:0);
         if (!found) out<<"import "<<module<<" as codec\n";
         found=true;
         std::string args,other,wire;
@@ -161,9 +225,7 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         out<<"\n@test\nfunction "<<id<<"():\n";
         if (payload) {
             const auto head=constructor.empty()?args:constructor+"("+args+")";
-            std::vector<std::size_t> sizes;
-            for (auto source:sources) sizes.push_back(declared_only?0:values[source]);
-            emit_payload_test(out,name,head,wire,bits/8,sizes,declared_only);
+            emit_payload_test(out,name,head,wire,bits/8,sizes,kind,total.has_value());
             return;
         }
         out<<"    val expected = codec."<<name<<"("<<args<<")\n"
@@ -181,8 +243,40 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         }
     };
     Values values(count);
-    if (payload) {
-        auto maximum=[&](std::size_t i){return UINT64_MAX>>(64-fields[i].type.bits);};
+    if (formulas) {
+        for (auto group:groups) values[group]=ranges[group].low;
+        if (extent(lengths(values,SampleKind::Normal))>(total?maximum(*total):UINT64_MAX))
+            throw Diagnostic("E_ARGUMENT","minimum sample does not fit @frame_length",decl->span);
+        emit("length_min",values);
+        if (total) emit("length_short_frame",values,SampleKind::ShortFrame);
+        for (auto group:groups) {
+            const auto suffix="_"+fields[group].name;
+            const auto low=ranges[group].low;
+            auto high=ranges[group].high;
+            if (low) {
+                values[group]=low-1;
+                emit("length_below"+suffix,values,SampleKind::Underflow);
+            }
+            // Every range spans at most 257 candidates. A narrow total can
+            // further restrict the sum of several dependent byte strings.
+            values[group]=high;
+            while (total && high>low && extent(lengths(values,SampleKind::Normal))>maximum(*total))
+                values[group]=--high;
+            if (high>low) {
+                if (high-low>1) {
+                    values[group]=low+1;
+                    emit("length_next"+suffix,values);
+                }
+                values[group]=high;
+                emit("length_max"+suffix,values);
+            }
+            if (maximum(group)>ranges[group].high) {
+                values[group]=maximum(group);
+                emit("length_declared_max"+suffix,values,SampleKind::Declared);
+            }
+            values[group]=low;
+        }
+    } else if (payload) {
         emit("payload_empty",values);
         auto suffix=[&](std::size_t group) {
             return sources.size()==1?std::string{}:"_"+fields[group].name;
@@ -190,7 +284,7 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         // Vary one source at a time instead of taking a Cartesian product.
         for (auto group:groups) {
             values[group]=maximum(group);
-            emit("payload_declared_max"+suffix(group),values,false,true);
+            emit("payload_declared_max"+suffix(group),values,SampleKind::Declared);
             if (groups.size()>1) {
                 values[group]=1;
                 emit("payload_only"+suffix(group),values);
@@ -219,7 +313,7 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
             values[group]=0;
         }
     } else {
-        emit("header_zero",values,body.has_value());
+        emit("header_zero",values,body?SampleKind::Frame:SampleKind::Normal);
         for (std::size_t i=0;i<count;++i) {
             unsigned width=fields[i].type.bits;
             values[i]=std::uint64_t{1}<<(width-1);
@@ -234,7 +328,7 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
             // Mix high and low bits across adjacent fields, even in a shared byte.
             for (auto& v:values) v&=UINT64_C(0xa5a5a5a5a5a5a5a5);
             values[*body]=1;
-            emit("frame_one",values,true);
+            emit("frame_one",values,SampleKind::Frame);
         }
     }
     if (!found) throw Diagnostic("E_ARGUMENT","unknown sample name; omit it to list all tests");
