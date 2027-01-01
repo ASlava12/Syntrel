@@ -9,6 +9,7 @@
 #include <array>
 #include <deque>
 #include <map>
+#include <numeric>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -974,8 +975,11 @@ struct PrefixRange {
     using Part=std::pair<U,U>;
     using Parts=std::vector<Part>;
     Parts parts{};
+    // Each possible value has the same remainder as lo modulo step.
+    // All endpoints (including disjoint parts) satisfy the congruence.
+    U step=1;
     bool operator==(const PrefixRange& other) const {
-        return lo==other.lo && hi==other.hi && parts==other.parts;
+        return lo==other.lo && hi==other.hi && parts==other.parts && step==other.step;
     }
     bool single() const { return lo==hi; }
     void each(const auto& visit) const {
@@ -1004,8 +1008,43 @@ struct PrefixRange {
         return true;
     }
 
+    // Round inward without adding step-1 to a possibly maximal endpoint.
+    bool align(U stride,U anchor) {
+        step=1;
+        if (stride<=1) return true;
+        auto clip=[&](U& a,U& b) {
+            U start=a%stride,want=anchor%stride;
+            U delta=start<=want?want-start:stride-(start-want);
+            if (delta>b-a) return false;
+            a+=delta;
+            b-=(b-a)%stride;
+            return true;
+        };
+        if (parts.empty()) {
+            if (!clip(lo,hi)) return false;
+        } else {
+            Parts rounded;
+            for (auto [a,b]:parts)
+                if (clip(a,b)) rounded.emplace_back(a,b);
+            if (!assign(std::move(rounded))) return false;
+        }
+        if (!single()) step=stride;
+        return true;
+    }
+
     bool intersect(const PrefixRange& other) {
         if (lo>other.hi || hi<other.lo) return false;
+        auto common=std::gcd(step,other.step);
+        if (lo%common!=other.lo%common) return false;
+        // When neither stride divides the other, retain the input stride
+        // as a conservative approximation of the intersection.
+        bool use_other=other.step%step==0;
+        U stride=use_other?other.step:step,anchor=use_other?other.lo:lo;
+        if (!intersect_parts(other)) return false;
+        return align(stride,anchor);
+    }
+
+    bool intersect_parts(const PrefixRange& other) {
         if (parts.empty() && other.parts.empty()) {
             lo=std::max(lo,other.lo);
             hi=std::min(hi,other.hi);
@@ -1019,11 +1058,14 @@ struct PrefixRange {
         });
         // An intersection must never reintroduce a hole in the input.
         // If the exact result needs more slots, keep the old gaps.
-        if (result.size()>4) return intersect({result.front().first,result.back().second});
+        if (result.size()>4) return intersect_parts({result.front().first,result.back().second});
         return assign(std::move(result));
     }
 
     void include(const PrefixRange& other) {
+        // A singleton contributes its offset, but imposes no stride.
+        U offset=lo>=other.lo?lo-other.lo:other.lo-lo;
+        step=std::max<U>(1,std::gcd(offset,std::gcd(single()?0:step,other.single()?0:other.step)));
         if (parts.empty() && other.parts.empty() &&
             (lo<=other.hi || lo-other.hi==1) && (other.lo<=hi || other.lo-hi==1)) {
             lo=std::min(lo,other.lo);
@@ -1038,20 +1080,54 @@ struct PrefixRange {
     }
 
     bool exclude(U n) {
-        if (n<lo || n>hi) return true;
+        if (n<lo || n>hi || (n-lo)%step) return true;
         Parts result;
         each([&](U a,U b) {
             if (n<a || n>b) result.emplace_back(a,b);
             else {
-                if (a<n) result.emplace_back(a,n-1);
-                if (n<b) result.emplace_back(n+1,b);
+                if (a<n) result.emplace_back(a,n-step);
+                if (n<b) result.emplace_back(n+step,b);
             }
         });
         if (result.size()>4) return true;
-        return assign(std::move(result));
+        if (!assign(std::move(result))) return false;
+        if (single()) step=1;
+        return true;
     }
 
-    PrefixRange arithmetic(Op op,const PrefixRange& other) const {
+    PrefixRange arithmetic(Op op,const PrefixRange& other,bool same=false) const {
+        if (same && op==Op::Add) return arithmetic(Op::Mul,{2,2});
+        auto result=arithmetic_parts(op,other);
+        if (result.single()) return result;
+        U stride=1,anchor=result.lo;
+        if (op==Op::Add || op==Op::Sub) {
+            stride=std::gcd(single()?0:step,other.single()?0:other.step);
+            if (stride<=1) return result;
+            if (op==Op::Add) {
+                if (lo>UINT64_MAX-other.lo) return result;
+                anchor=lo+other.lo;
+            } else {
+                U a=lo%stride,b=other.lo%stride;
+                anchor=a>=b?a-b:stride-(b-a);
+            }
+        } else if (op==Op::Mul && (single() || other.single())) {
+            U factor=single()?lo:other.lo;
+            const auto& input=single()?other:*this;
+            if (!factor || input.lo>UINT64_MAX/factor) return result;
+            stride=input.step>UINT64_MAX/factor?factor:input.step*factor;
+            anchor=input.lo*factor;
+        } else if (op==Op::FloorDiv && other.single() && other.lo && step%other.lo==0) {
+            stride=step/other.lo;
+            anchor=lo/other.lo;
+        } else if (op==Op::Mod && other.single() && other.lo) {
+            stride=std::gcd(step,other.lo);
+            anchor=lo%other.lo;
+        }
+        if (!result.align(stride,anchor)) return {};
+        return result;
+    }
+
+    PrefixRange arithmetic_parts(Op op,const PrefixRange& other) const {
         if (parts.empty() && other.parts.empty()) return interval_op(op,other);
         Parts result;
         each([&](U a,U b) {
@@ -1303,9 +1379,18 @@ bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const auto& defs
             continue;
         }
         if (inst.operands.size()!=2) continue;
-        if (inst.op!=Op::Add && inst.op!=Op::Sub && inst.op!=Op::Mul && inst.op!=Op::FloorDiv) continue;
+        if (inst.op!=Op::Add && inst.op!=Op::Sub && inst.op!=Op::Mul &&
+            inst.op!=Op::FloorDiv && inst.op!=Op::Mod) continue;
         const auto x=origin(inst.operands[0]),y=origin(inst.operands[1]);
         const auto a=read(x),b=read(y),z=read(r);
+        if (inst.op==Op::Mod) {
+            // A known remainder fixes the residue of the dividend.
+            if (b.single() && b.lo && z.single()) {
+                PrefixRange allowed;
+                if (z.lo>=b.lo || !allowed.align(b.lo,z.lo) || !restrict_range(x,allowed)) return false;
+            }
+            continue;
+        }
         auto project=[&](const PrefixRange& z,const auto& narrow) {
             auto factor=[&](Reg arg,const PrefixRange& other) {
                 if (!other.hi) return z.lo==0;
@@ -1527,7 +1612,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 const auto& input=local.at(args[0]);
                 auto size=inst.op==Op::ByteLength?input.bytes:input.parts;
                 facts[r]={size.lo,size.hi};
-            } else if (args.size()==2) facts[r]=get(args[0]).arithmetic(inst.op,get(args[1]));
+            } else if (args.size()==2) facts[r]=get(args[0]).arithmetic(inst.op,get(args[1]),args[0]==args[1]);
             if (!trace || !facts.contains(r)) continue;
             auto& value=facts.at(r);
             if (inst.op==Op::Call) {
@@ -1629,6 +1714,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 // Widen growing loop inputs, retaining invariant bounds.
                 const bool widen=(edge.target<=id && target.visits) || target.visits>=8;
                 if (widen) {
+                    if (prev.step!=1) {prev.step=1;changed=true;}
                     if (!prev.parts.empty()) {prev.parts.clear();changed=true;}
                     if (next.lo<prev.lo) {prev.lo=0;changed=true;}
                     if (next.hi>prev.hi) {prev.hi=UINT64_MAX;changed=true;}
@@ -2007,9 +2093,10 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                 }
                 path.ranges[inst.result.id]=this->call(inst,{},args).number;
             } else if (inst.result.type==u64 && inst.operands.size()==2 &&
-                       (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul || inst.op==Op::FloorDiv)) {
+                       (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul ||
+                        inst.op==Op::FloorDiv || inst.op==Op::Mod)) {
                 auto x=path.origin(inst.operands[0]),y=path.origin(inst.operands[1]);
-                path.ranges[inst.result.id]=path.ranges[x].arithmetic(inst.op,path.ranges[y]);
+                path.ranges[inst.result.id]=path.ranges[x].arithmetic(inst.op,path.ranges[y],x==y);
             }
         }
         if (!feasible) continue;
@@ -2421,8 +2508,9 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
             auto length=std::string("E_INDEX if reached: prefix length ")+(lo==hi?"":"at least ");
             reports.emplace(r,length+std::to_string(lo)+" exceeds array length "+std::to_string(conversion.capacity));
         } else {
-            auto note=std::string("dynamic prefix: ")+(lo?std::to_string(lo)+" to ":"at most ")+
-                      std::to_string(hi)+" bytes on success";
+            std::string note="dynamic prefix: ";
+            if (lo!=hi) note+=lo?std::to_string(lo)+" to ":"at most ";
+            note+=std::to_string(hi)+(hi==1?" byte on success":" bytes on success");
             if (limit && lo>*limit)
                 note+=" | exceeds --blob-bytes on success: needs at least "+std::to_string(lo)+
                       " bytes, limit "+std::to_string(*limit);
@@ -2437,6 +2525,9 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                 }
                 note+=" bytes";
             }
+            if (count.step>1 && (count.parts.empty() ||
+                std::any_of(count.parts.begin(),count.parts.end(),[](auto p){return p.first!=p.second;})))
+                note+=" | step: "+std::to_string(count.step)+" bytes";
             reports.emplace(r,std::move(note));
         }
     }

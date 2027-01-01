@@ -2462,9 +2462,9 @@ assert pack(block, 3).byte_length() == 7
         assert "1 to 13 bytes" in plan_for(early + packet)
         # One unconstrained true return must cancel a provisional bound.
         unknown = early.replace("return n >= 4 and n <= 6", "return true")
-        assert "1 to 32 bytes" in plan_for(unknown + packet)
+        assert "1 to 31 bytes" in plan_for(unknown + packet)
         recursive = early.replace("return n >= 4 and n <= 6", "return short(n - 1)")
-        assert "1 to 32 bytes" in plan_for(recursive + packet)
+        assert "1 to 31 bytes" in plan_for(recursive + packet)
 
         wrapped = """function fits(limit: UInt[64], n: UInt[64]) -> Bool:
     return n < limit
@@ -2486,7 +2486,7 @@ function large(n: UInt[64]) -> Bool:
         # The false branch is feasible only for n >= 4.
         branch = packet.replace("requires short(n)", "if short(n):\n        return b\"\"")
         branch = branch.replace("pack(block, 3).byte_length() == 7", "pack(block, 4).byte_length() == 9")
-        assert "9 to 32 bytes" in plan_for(short + branch)
+        assert "9 to 31 bytes" in plan_for(short + branch)
         run("start", source)
 
     check_predicate_bounds()
@@ -2776,6 +2776,66 @@ ignore pack(block, 3)
             run("start", source)
 
     check_disjoint_prefixes()
+
+    def check_prefix_steps():
+        helper = """function size(n: UInt[64]) -> UInt[64]:
+    return 1 + 2 * n
+
+"""
+        packet = """function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    return block.to_bytes(size(n))
+
+val block = array.fill(65 as UInt[8], 32)
+ignore pack(block, 3)
+"""
+        for flags in ((), ("--optimize-data",)):
+            for code in (helper + packet, packet.replace("size(n)", "1 + 2 * n")):
+                plan = plan_for(code, "--blob-bytes", "31", *flags)
+                assert "1 to 31 bytes on success | step: 2 bytes" in plan and "may exceed" not in plan, plan
+                assert "may exceed --blob-bytes limit 30" in plan_for(code, "--blob-bytes", "30", *flags)
+                run("start", source)
+        for expr, bounds, step in [
+                ("n + n", "at most 32", 2),
+                ("30 - 4 * n", "2 to 30", 4),
+                ("3 * n - 2", "1 to 31", 3),
+                ("(3 + 8 * n) // 2", "1 to 29", 4),
+                ("(3 + 8 * n) % 6", "1 to 5", 2),
+                ("18446744073709551615 - 8 * n", "7 to 31", 8)]:
+            plan = plan_for(helper.replace("1 + 2 * n", expr) + packet)
+            assert f"{bounds} bytes on success | step: {step} bytes" in plan, (expr, plan)
+
+        for check in ("n % 8 == 3", "aligned(n)"):
+            pred = "function aligned(n: UInt[64]) -> Bool:\n    return n % 8 == 3\n\n"
+            code = pred + packet.replace("    return block", f"    requires {check}\n    return block").replace("size(n)", "n")
+            plan = plan_for(code)
+            assert "3 to 27 bytes on success | step: 8 bytes" in plan, plan
+            filtered = code.replace("    return block", "    assert n > 3 and n < 27\n    return block")
+            plan = plan_for(filtered.replace("pack(block, 3)", "pack(block, 11)"))
+            assert "11 to 19 bytes on success | step: 8 bytes" in plan, plan
+            run("start-jit", source)
+
+        # The exits have equal strides but different residues.
+        branches = """function size(n: UInt[64]) -> UInt[64]:
+    if n == 1:
+        return 3
+    return 7 + 8 * n
+
+"""
+        plan = plan_for(branches + packet)
+        assert "3 to 31 bytes" in plan and "step: 4 bytes" in plan, plan
+        mixed = branches.replace("return 3", "return 2")
+        assert "step:" not in plan_for(mixed + packet)
+        unreachable = helper.replace("    return 1", "    if 1 + 2 * n == 8:\n        return 32\n    return 1")
+        plan = plan_for(unreachable + packet, "--blob-bytes", "31")
+        assert "1 to 31 bytes" in plan and "may exceed" not in plan, plan
+
+        # Clipping and unreachable alternatives must not remove runtime checks.
+        for n, error in [(16, "E_INDEX"), (2**64 - 1, "E_OVERFLOW")]:
+            source.write_text(helper + packet.replace("pack(block, 3)", f"pack(block, {n})"))
+            for mode in ("start", "start-jit"):
+                run(mode, source, error=error)
+
+    check_prefix_steps()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
