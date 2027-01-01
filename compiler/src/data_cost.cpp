@@ -1041,7 +1041,7 @@ struct BlobAnalysis {
         return true;
     }
     const Function* callee(const Instruction&);
-    bool assume(const Instruction&,bool,const PrefixFacts&,PrefixFacts&);
+    bool assume(const Instruction&,PrefixRange,const PrefixFacts&,PrefixFacts&);
     CallResult call(const Instruction&,const BlobFacts&,const PrefixFacts&,CallTrace* =nullptr);
 };
 
@@ -1085,7 +1085,7 @@ bool refine_comparison(Op op,Reg x,Reg y,bool truth,const auto& get,PrefixFacts&
 // Project a bound on a checked UInt[64] expression back to its operands.
 // Work on a private set of changes: an impossible guard must not leave
 // partially updated facts in a block that continues to be inspected.
-bool project_bounds(PrefixFacts& changes,const auto& defs,const auto& origin,const auto& get) {
+bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const auto& defs,const auto& origin,const auto& get) {
     std::vector<Reg> pending;
     for (const auto& [r,range]:changes) pending.push_back(r);
     std::unordered_set<Reg> expanded;
@@ -1109,7 +1109,18 @@ bool project_bounds(PrefixFacts& changes,const auto& defs,const auto& origin,con
         auto it=defs.find(r);
         if (it==defs.end() || !expanded.insert(r).second) continue;
         const auto& inst=*it->second;
-        if (inst.result.type!=Type::natural(64) || inst.operands.size()!=2) continue;
+        if (inst.result.type!=Type::natural(64)) continue;
+        if (inst.op==Op::Call && analysis) {
+            // Callee arguments use local register names, even when a
+            // predecessor supplied their values through block parameters.
+            PrefixFacts args,refined;
+            for (auto arg:inst.operands) args[arg]=read(origin(arg));
+            if (!analysis->assume(inst,read(r),args,refined)) return false;
+            for (const auto& [arg,bound]:refined)
+                if (!narrow(origin(arg),bound.lo,bound.hi)) return false;
+            continue;
+        }
+        if (inst.operands.size()!=2) continue;
         if (inst.op!=Op::Add && inst.op!=Op::Sub && inst.op!=Op::Mul && inst.op!=Op::FloorDiv) continue;
         const auto x=origin(inst.operands[0]),y=origin(inst.operands[1]);
         const auto a=read(x),b=read(y),z=read(r);
@@ -1247,12 +1258,12 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
             const auto& test=*it->second;
             PrefixFacts changes;
             if (test.op==Op::Call && analysis) {
-                if (!analysis->assume(test,truth,facts,changes)) return false;
+                if (!analysis->assume(test,{truth,truth},facts,changes)) return false;
             } else {
                 if (test.operands.size()!=2 || !tracked(*types.at(test.operands[0]))) return true;
                 if (!refine_comparison(test.op,test.operands[0],test.operands[1],truth,get,changes)) return false;
             }
-            if (!project_bounds(changes,defs,[](Reg r){return r;},get)) return false;
+            if (!project_bounds(analysis,changes,defs,[](Reg r){return r;},get)) return false;
             for (const auto& [r,v]:changes) out[r]=v;
             return true;
         };
@@ -1605,10 +1616,10 @@ const Function* BlobAnalysis::callee(const Instruction& inst) {
     return child;
 }
 
-// Project the requested Bool result onto the original scalar parameters.
+// Project the requested Bool or UInt[64] result onto the original scalar parameters.
 // Keep paths separate until return: a missing constraint on just one path
 // must prevent narrowing that parameter on the caller's side.
-bool BlobAnalysis::assume(const Instruction& call,bool truth,const PrefixFacts& values,PrefixFacts& out) {
+bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const PrefixFacts& values,PrefixFacts& out) {
     const auto* fn=callee(call);
     if (!fn) return true;
     active.push_back(fn);
@@ -1619,6 +1630,7 @@ bool BlobAnalysis::assume(const Instruction& call,bool truth,const PrefixFacts& 
         PrefixFacts ranges;
         std::unordered_map<Reg,Reg> origins;
         std::unordered_set<BlockId> seen;
+        std::vector<std::pair<Reg,std::uint64_t>> exclusions;
         Reg origin(Reg r) const {return origins.contains(r)?origins.at(r):r;}
     };
     std::vector<Path> paths(1);
@@ -1652,58 +1664,101 @@ bool BlobAnalysis::assume(const Instruction& call,bool truth,const PrefixFacts& 
         paths.pop_back();
         const auto& block=fn->blocks[path.id];
         if (!path.seen.insert(path.id).second ||
-            !spend(1+block.instructions.size()+path.ranges.size()+path.origins.size()+path.seen.size())) {
+            !spend(1+block.instructions.size()+path.ranges.size()+path.origins.size()+path.seen.size()+path.exclusions.size())) {
             active.pop_back();
             return true; // Discard all provisional exits on a cycle or cutoff.
         }
-        for (const auto& inst:block.instructions) {
-            if (inst.op==Op::Constant && (inst.result.type==u64 || inst.result.type==Type::boolean())) {
-                auto value=inst.literal->bits.getZExtValue();
-                path.ranges[inst.result.id]={value,value};
-            } else if (inst.result.type==u64 && inst.operands.size()==2 &&
-                       (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul || inst.op==Op::FloorDiv)) {
-                auto x=path.origin(inst.operands[0]),y=path.origin(inst.operands[1]);
-                path.ranges[inst.result.id]=path.ranges[x].arithmetic(inst.op,path.ranges[y]);
-            }
-        }
-        auto select=[&](Path& state,bool take) {
-            auto r=state.origin(*block.exit.value);
-            while (defs.contains(r) && defs.at(r)->op==Op::Not) {
-                r=state.origin(defs.at(r)->operands.front());
-                take=!take;
-            }
+        auto constrain=[&](Path& state,Reg value,PrefixRange wanted) {
+            auto r=state.origin(value);
             auto& ranges=state.ranges;
-            if (auto it=ranges.find(r);it!=ranges.end() && it->second.single()) return it->second.lo==take;
-            ranges[r]={take,take};
-            if (!defs.contains(r)) return true;
-            const auto& inst=*defs.at(r);
-            PrefixFacts changes;
             auto get=[&](Reg arg) {
                 if (ranges.contains(arg)) return ranges.at(arg);
                 return *types.at(arg)==Type::boolean()?PrefixRange{0,1}:PrefixRange{};
             };
+            auto apply=[&](PrefixFacts changes) {
+                if (!project_bounds(this,changes,defs,[&](Reg arg){return state.origin(arg);},get)) return false;
+                for (const auto& [arg,bound]:changes) ranges[arg]=bound;
+                return true;
+            };
+            // Intersect before joining. An out-of-range constant return
+            // makes only this path infeasible.
+            if (*types.at(r)==u64) {
+                if (!intersect(ranges,r,wanted)) return false;
+                return apply({{r,ranges.at(r)}});
+            }
+            bool take=wanted.lo!=0;
+            while (defs.contains(r) && defs.at(r)->op==Op::Not) {
+                r=state.origin(defs.at(r)->operands.front());
+                take=!take;
+            }
+            if (auto known=get(r);known.single()) return known.lo==take;
+            ranges[r]={take,take};
+            if (!defs.contains(r)) return true;
+            const auto& inst=*defs.at(r);
+            PrefixFacts changes;
             if (inst.op==Op::Call) {
                 PrefixFacts args,refined;
                 for (auto arg:inst.operands) {
                     auto source=state.origin(arg);
                     if (ranges.contains(source)) args[arg]=ranges.at(source);
                 }
-                if (!assume(inst,take,args,refined)) return false;
+                if (!assume(inst,{take,take},args,refined)) return false;
                 for (const auto& [arg,bound]:refined)
                     if (!intersect(changes,state.origin(arg),bound)) return false;
             } else {
                 if (inst.operands.size()!=2) return true;
                 const auto& type=*types.at(inst.operands[0]);
                 if (type!=u64 && type!=Type::boolean()) return true;
-                if (!refine_comparison(inst.op,state.origin(inst.operands[0]),state.origin(inst.operands[1]),
-                                       take,get,changes)) return false;
+                auto x=state.origin(inst.operands[0]),y=state.origin(inst.operands[1]);
+                if (!refine_comparison(inst.op,x,y,take,get,changes)) return false;
+                // A hole can become an endpoint after the return value
+                // has narrowed the parameter, e.g. n != 11 then n <= 11.
+                if ((inst.op==Op::NotEqual && take) || (inst.op==Op::Equal && !take)) {
+                    if (initial.contains(x) && get(y).single()) state.exclusions.emplace_back(x,get(y).lo);
+                    if (initial.contains(y) && get(x).single()) state.exclusions.emplace_back(y,get(x).lo);
+                }
             }
-            if (!project_bounds(changes,defs,[&](Reg arg){return state.origin(arg);},get)) return false;
-            for (const auto& [arg,value]:changes) ranges[arg]=value;
-            return true;
+            return apply(std::move(changes));
         };
+        bool feasible=true;
+        for (const auto& inst:block.instructions) {
+            if (inst.op==Op::Require || inst.op==Op::Assert) {
+                if (!constrain(path,inst.operands.front(),{1,1})) {
+                    feasible=false;
+                    break;
+                }
+            } else if (inst.op==Op::Constant && (inst.result.type==u64 || inst.result.type==Type::boolean())) {
+                auto value=inst.literal->bits.getZExtValue();
+                path.ranges[inst.result.id]={value,value};
+            } else if (inst.op==Op::Call && inst.result.type==u64) {
+                // A disequality can exclude an endpoint only if we know
+                // the forward range before projecting the comparison.
+                PrefixFacts args;
+                for (auto arg:inst.operands) {
+                    auto source=path.origin(arg);
+                    if (path.ranges.contains(source)) args[arg]=path.ranges.at(source);
+                }
+                path.ranges[inst.result.id]=this->call(inst,{},args).number;
+            } else if (inst.result.type==u64 && inst.operands.size()==2 &&
+                       (inst.op==Op::Add || inst.op==Op::Sub || inst.op==Op::Mul || inst.op==Op::FloorDiv)) {
+                auto x=path.origin(inst.operands[0]),y=path.origin(inst.operands[1]);
+                path.ranges[inst.result.id]=path.ranges[x].arithmetic(inst.op,path.ranges[y]);
+            }
+        }
+        if (!feasible) continue;
         if (block.exit.kind==ExitKind::Return) {
-            if (!select(path,truth)) continue;
+            if (!constrain(path,*block.exit.value,expected)) continue;
+            if (!path.exclusions.empty()) {
+                std::unordered_map<Reg,std::unordered_set<std::uint64_t>> excluded;
+                for (auto [r,v]:path.exclusions) excluded[r].insert(v);
+                for (const auto& [r,values]:excluded) {
+                    auto& range=path.ranges.at(r);
+                    while (!range.single() && values.contains(range.lo)) ++range.lo;
+                    while (!range.single() && values.contains(range.hi)) --range.hi;
+                    if (range.single() && values.contains(range.lo)) feasible=false;
+                }
+                if (!feasible) continue;
+            }
             matched=true;
             for (const auto& [r,original]:initial) {
                 auto range=path.ranges.at(r);
@@ -1716,7 +1771,7 @@ bool BlobAnalysis::assume(const Instruction& call,bool truth,const PrefixFacts& 
         }
         for (std::size_t k=0;k<block.exit.edges.size();++k) {
             auto next=path;
-            if (block.exit.kind==ExitKind::Branch && !select(next,k==0)) continue;
+            if (block.exit.kind==ExitKind::Branch && !constrain(next,*block.exit.value,{k==0,k==0})) continue;
             const auto& edge=block.exit.edges[k];
             const auto& params=fn->blocks[edge.target].parameters;
             next.id=edge.target;

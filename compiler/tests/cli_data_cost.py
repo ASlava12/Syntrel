@@ -2523,6 +2523,56 @@ assert pack(block, 3).byte_length() == 3
                 source.write_text(packet.replace("pack(block, 3)", f"pack(block, {n})"))
                 run(mode, "--blob-bytes", "3", source, error=error)
 
+        length = """function encoded_length(n: UInt[64]) -> UInt[64]:
+    return 1 + n * 2
+
+"""
+        indirect = packet.replace(guard, "encoded_length(n) <= 7")
+        predicate = """function fits(n: UInt[64]) -> Bool:
+    return encoded_length(n) <= 7
+
+"""
+        nested = """function twice(x: UInt[64]) -> UInt[64]:
+    return x + x
+
+""" + length.replace("n * 2", "twice(n)")
+        for code in (length + indirect, nested + indirect,
+                     length + predicate + packet.replace(guard, "fits(n)"),
+                     length + packet.replace(guard, "encoded_length(n + 1) <= 9"),
+                     length + packet.replace(guard, "2 + encoded_length(n) <= 9"),
+                     length + packet.replace("requires " + guard, 'if encoded_length(n) > 7:\n        return b""')):
+            plan = plan_for(code, "--blob-bytes", "3")
+            assert "at most 3 bytes" in plan and "may exceed" not in plan, plan
+            run("start", source)
+
+        # Exclude an endpoint of a numeric call inside a predicate.
+        nonempty = predicate.replace("<= 7", "!= 1")
+        plan = plan_for(length + nonempty + packet.replace(guard, "fits(n)"))
+        assert "1 to 32 bytes" in plan, plan
+        run("start", source)
+
+        skipped = length.replace("return 1 + n * 2",
+                                 "if n == 11 or n == 10:\n        return 7\n    return n // 3")
+        plan = plan_for(skipped + indirect.replace("<= 7", "<= 3"))
+        assert "at most 9 bytes" in plan, plan
+        run("start", source)
+
+        for body, expected in [
+                ("if n > 3:\n        return 8\n    return n", "at most 3 bytes"),
+                ("if n == 11:\n        return 7\n    return n * 2", "at most 11 bytes"),
+                ("if n > 3:\n        return 0\n    return n", "at most 32 bytes"),
+                ("if n > 3:\n        return encoded_length(n - 1)\n    return n", "at most 32 bytes"),
+                ("requires n >= 2\n    return n * 2", "2 to 3 bytes"),
+                ("assert n <= 3\n    return 1", "at most 3 bytes")]:
+            code = length.replace("return 1 + n * 2", body) + indirect
+            plan = plan_for(code)
+            assert expected in plan, (body, plan)
+            run("start", source)
+        for mode in ("start", "start-jit"):
+            for n, error in [(4, "E_PRECONDITION"), (2**64 - 1, "E_OVERFLOW")]:
+                source.write_text(length + indirect.replace("pack(block, 3)", f"pack(block, {n})"))
+                run(mode, "--blob-bytes", "3", source, error=error)
+
     check_arithmetic_guards()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
