@@ -113,4 +113,4 @@ with tempfile.TemporaryDirectory() as work:
                  "--prove", "http/http2/frame.lsyn", "Header", cwd=edge, stdin="\n:quit\n")
     assert result.returncode == 0 and "PROVED: BinaryHeader Header" in result.stdout, result
     assert "1 reused, 0 checked," in result.stdout and "30 reused, 0 checked," in result.stdout, result
-    assert "0 failed, 0 invalid files" in result.stdout, result
+    assert "0 passed, 0 failed, 0 invalid files, 42 reused" in result.stdout, result

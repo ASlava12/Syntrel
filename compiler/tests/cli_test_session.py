@@ -31,9 +31,21 @@ callback = """
 function apply(f: (Int) -> Int effects [], n: Int) -> Int:
     return f(n)
 
+function projected(x: Int) -> Int:
+    return x + 3
+
+function factory(n: Int) -> (Int) -> Int effects []:
+    val f: (Int) -> Int effects [] = x => projected(x) + n
+    val items = [f, f]
+    return items[0]
+
 @test
 function indirect():
     assert apply(leaf, 1) >= 2
+
+@test
+function nested():
+    assert apply(factory(2), 1) == 6
 """
 
 with tempfile.TemporaryDirectory() as work:
@@ -97,8 +109,20 @@ with tempfile.TemporaryDirectory() as work:
             compare(both)
             compare(both, ":reset")
             source.write_text(suite + callback)
-            compare(both | {"indirect"})
-            compare(both | {"indirect"})
+            compare({"indirect", "nested"})
+            compare(set())
+            dep.write_text(helper.replace("+ 1", "+ 2"))
+            compare({"chain", "indirect"})
+            dep.write_text(helper)
+            compare({"chain", "indirect"})
+            # Only a lifted closure calls projected. It escapes through a list.
+            source.write_text(suite + callback.replace("x + 3", "x + 4"))
+            compare(set(), failure=True)
+            source.write_text(suite + callback)
+            compare(both | {"indirect", "nested"})
+            compare(set())
+            source.write_text(suite + callback.replace("projected(x) + n", "projected(x) - n"))
+            compare(set(), failure=True)
             out, errors = session.communicate(":quit\n", timeout=10)
             assert session.returncode == 1 and " chain" in errors and "ERROR " in errors, (out, errors)
         finally:

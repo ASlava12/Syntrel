@@ -84,17 +84,35 @@ with tempfile.TemporaryDirectory() as work:
     for opts in [("--aot",), ("--session",), ("--cached",)]:
         assert "E_ARGUMENT" in run(*opts, status=1).stderr
 
-    # A callback in one test does not disable reuse of a closed test.
+    # Track named callbacks and closures even through a list and a return value.
     src.write_text(suite + """
 function apply(f: (UInt[8]) -> UInt[8] effects [], n: UInt[8]) -> UInt[8]:
     return f(n)
 
+function extra(x: UInt[8]) -> UInt[8]:
+    return x + 1
+
+function select(n: UInt[8]) -> (UInt[8]) -> UInt[8] effects []:
+    val f: (UInt[8]) -> UInt[8] effects [] = x => extra(x) + n
+    val items = [f, f]
+    return items[0]
+
 @test
 function indirect():
     assert apply(root, 1) == 2
+    assert apply(select(2), 1) == 4
 """)
     run()
-    assert "1 passed, 0 failed, 0 invalid files, 2 reused" in run().stdout
+    assert "0 passed, 0 failed, 0 invalid files, 3 reused" in run().stdout
+    callbacks = src.read_text()
+    for before, after in [("return x + 1", "return x + 2"), ("extra(x) + n", "extra(x) - n")]:
+        src.write_text(callbacks.replace(before, after))
+        failed = run(status=1)
+        assert "FAIL ./suite_test.lsyn indirect" in failed.stderr, failed
+        assert "2 reused" in failed.stdout and "1 proof reused" in failed.stdout, failed
+        assert failed.stderr == run(status=1, cached=False).stderr
+        src.write_text(callbacks)
+        assert "1 passed, 0 failed, 0 invalid files, 2 reused" in run().stdout
 
     store.parent.chmod(0o755)
     unavailable = run()
@@ -113,7 +131,7 @@ function indirect():
     first = run(targets=goals)
     second = run(targets=goals)
     assert "42 passed" in first.stdout and "30 proofs reused, 0 checked" in second.stdout, second
-    assert "1 proof reused, 0 checked" in second.stdout and "39 reused" in second.stdout, second
+    assert "1 proof reused, 0 checked" in second.stdout and "42 reused" in second.stdout, second
     check = project / "http/http2/check.lsyn"
     check.write_text(check.read_text().replace(" + 9", " + 8", 1))
     failed = run(targets=goals, status=1)

@@ -512,6 +512,8 @@ Compilation CompilerSession::compile_resolved(hir::PreparedProgram ready,bool re
                         deferred_types.push_back({offset,old->functions.size(),old->registers});
                     entries_.splice(entries_.begin(),entries_,old);
                     event.reason=QueryReason::Reused;
+                    for (std::size_t j=1;j<old->functions.size();++j)
+                        event.reused_lambdas.push_back(old->functions[j].name);
                     event.retained=true;
                     ++report.hits;
                     report.functions.push_back(std::move(event));

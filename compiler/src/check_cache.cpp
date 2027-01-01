@@ -1,5 +1,6 @@
 #include "check_cache.hpp"
 #include "session_key.hpp"
+#include "direct_calls.hpp"
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Config/llvm-config.h>
 #include <llvm/Support/FileSystem.h>
@@ -144,6 +145,7 @@ CheckCache::~CheckCache() {
 
 std::string CheckCache::key(const VerifiedModule& module,const std::vector<std::string>& roots,bool proof) const {
     if (directory_<0) return {};
+    if (!proof && (roots.size()!=1 || !module.function(roots.front()).parameters.empty())) return {};
     Hash h;
     h.add(context_);
     h.number(proof);
@@ -163,9 +165,8 @@ std::string CheckCache::key(const VerifiedModule& module,const std::vector<std::
         if (key.bytes.empty() || !key.backed.empty()) return {};
         h.add(key.bytes);
         for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
-            if (inst.op==Op::CallIndirect) return {};
-            if (!inst.callee.empty()) pending.insert(inst.callee);
-            pending.insert(inst.task_callees.begin(),inst.task_callees.end());
+            if (proof && inst.op==Op::CallIndirect) return {};
+            visit_call_edges(inst,CallEdges::TestDependencies,[&](const auto& target){pending.insert(target);});
         }
     }
     return h.finish();

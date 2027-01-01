@@ -27,6 +27,8 @@ struct QueryEvent {
     // The first changed signature or source lookup when either invalidates this query.
     std::string dependency;
     bool retained{};
+    // Lifted bodies restored as part of this query, never separate cache hits.
+    std::vector<std::string> reused_lambdas{};
 };
 struct QueryReport {
     std::vector<QueryEvent> functions;

@@ -2453,20 +2453,13 @@ struct TestBaseline {
             changes.add(path,"no retained test results");
             return {};
         }
-        DirectCalls graph(checked.module);
-        // An unrelated imported callback does not make the test graph open.
-        if (!graph.indirect.empty()) {
-            auto open=graph.affected(std::move(graph.indirect));
-            for (const auto& test:project.tests())
-                if (open.contains(project.name_for_command(test))) {
-                    changes.add(path,"full file, indirect call reachable from",test);
-                    return {};
-                }
-        }
+        DirectCalls graph(checked.module,CallEdges::TestDependencies);
         DirectCalls::Names stable,changed;
         for (const auto& query:checked.report.functions)
-            if (query.reason==QueryReason::Reused && retained.contains(query.function))
+            if (query.reason==QueryReason::Reused && retained.contains(query.function)) {
                 stable.insert(query.function);
+                stable.insert(query.reused_lambdas.begin(),query.reused_lambdas.end());
+            }
         for (const auto& fn:checked.module.get().functions)
             if (!stable.contains(fn.name)) changed.insert(fn.name);
         auto affected=graph.affected(std::move(changed));
@@ -2474,6 +2467,7 @@ struct TestBaseline {
         for (const auto& name:affected) reusable.erase(name);
         for (const auto& test:project.tests()) {
             const auto symbol=project.name_for_command(test);
+            if (!checked.module.function(symbol).parameters.empty()) reusable.erase(symbol);
             if (reusable.contains(symbol)) continue;
             if (!passed.contains(symbol)) changes.add(path,"no retained result for",test);
             else if (!stable.contains(symbol)) changes.add(path,"test recompiled",test);
@@ -2571,14 +2565,32 @@ int test_session(std::span<char*> files,std::span<ProofTarget> proofs,std::optio
                 }
                 available-=proof.snapshot.bytes;
             }
-            const auto share=available/count;
             std::set<std::string> active(paths.begin(),paths.end());
             std::erase_if(roots,[&](const auto& item){return !active.contains(item.first);});
-            for (auto& [_,root]:roots) root.compiler.set_cache_budget(share);
+            // Reserve resident entries of later files before growing any cache.
+            // Recompute the fair share after each file, passing unused space on
+            // without evicting it again at the start of the next round.
+            std::size_t reserved=0;
+            for (auto& [_,root]:roots) reserved+=root.compiler.cache_bytes();
+            // New files must get their initial share even when an older
+            // file previously borrowed all spare space.
+            const auto newcomers=count-roots.size();
+            if (reserved>available-newcomers*(available/count)) {
+                reserved=0;
+                for (auto& [_,root]:roots) {
+                    root.compiler.set_cache_budget(available/count);
+                    reserved+=root.compiler.cache_bytes();
+                }
+            }
             TestRound totals;
+            auto remaining=count;
             for (const auto& path:paths) {
-                auto& root=roots.try_emplace(path,share).first->second;
-                if (!root.run(path,graph,limits,mode,totals,changes)) roots.erase(path);
+                auto& root=roots.try_emplace(path,0).first->second;
+                reserved-=root.compiler.cache_bytes();
+                root.compiler.set_cache_budget(std::min(available/remaining,available-reserved));
+                --remaining;
+                if (root.run(path,graph,limits,mode,totals,changes)) available-=root.compiler.cache_bytes();
+                else roots.erase(path);
             }
             tests_ok=!totals.failed && !totals.invalid;
             if (count>1 || !totals.invalid) {
