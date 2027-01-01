@@ -954,10 +954,16 @@ using BlobFacts=std::unordered_map<Reg,BlobSize>;
 
 // Closed intervals for checked UInt[64] prefix counts. Facts describe values
 // reaching a conversion, never a proof that preceding instructions succeed.
+struct BoundSource {
+    const Instruction* condition{};
+    const Instruction* formula{};
+};
+
 struct PrefixRange {
     using U=std::uint64_t;
     U lo{},hi{UINT64_MAX};
     LengthPath path{};
+    BoundSource lower{},upper{};
     bool operator==(const PrefixRange& other) const {return lo==other.lo && hi==other.hi;}
     bool single() const { return lo==hi; }
 
@@ -988,6 +994,42 @@ struct PrefixRange {
 };
 using PrefixFacts=std::unordered_map<Reg,PrefixRange>;
 using RegisterTypes=std::unordered_map<Reg,const Type*>;
+
+// Attribute only endpoints changed by this test. A later lower-bound
+// check must not replace the source of a previous upper bound.
+void trace_bounds(const Instruction& test,PrefixFacts& changes,const auto& get) {
+    BoundSource source{&test};
+    if (test.op!=Op::Call) {
+        for (auto arg:test.operands) {
+            auto value=get(arg);
+            if (value.path.empty()) continue;
+            auto last=value.path.back();
+            if (last->op==Op::Constant || last->op==Op::Call) continue;
+            if (source.formula && source.formula!=last) {
+                source.formula=nullptr;
+                break;
+            }
+            source.formula=last;
+        }
+    }
+    for (auto& [r,v]:changes) {
+        auto old=get(r);
+        auto changed=[&](BoundSource nested) {
+            return test.op==Op::Call && nested.condition?nested:source;
+        };
+        v.lower=v.lo>old.lo?changed(v.lower):old.lower;
+        v.upper=v.hi<old.hi?changed(v.upper):old.upper;
+    }
+}
+
+void explain_bound(BlobNotes& notes,Reg id,BoundSource source,bool lower,const LengthPath& path) {
+    if (!source.condition) return;
+    auto& related=notes.related[id];
+    related.push_back({lower?"lower bound from this condition":"upper bound from this condition",
+                       source.condition->span});
+    if (source.formula && std::find(path.begin(),path.end(),source.formula)==path.end())
+        related.push_back({"calculation used by this condition",source.formula->span});
+}
 
 bool byte_parts(const Type& type) {
     return type.is_blob() || (type.is_list() && type.elements.front().is_blob());
@@ -1264,6 +1306,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 if (!refine_comparison(test.op,test.operands[0],test.operands[1],truth,get,changes)) return false;
             }
             if (!project_bounds(analysis,changes,defs,[](Reg r){return r;},get)) return false;
+            if (trace) trace_bounds(test,changes,get);
             for (const auto& [r,v]:changes) out[r]=v;
             return true;
         };
@@ -1318,6 +1361,19 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 if (!value.path.empty()) value.path=length_step(inst,value.path);
             } else if (args.size()==2) {
                 auto left=get(args[0]),right=get(args[1]);
+                // Preserve the relevant endpoint through monotone arithmetic
+                // with a constant. Subtraction reverses the right operand.
+                if (right.single() && (inst.op==Op::Add || inst.op==Op::Sub ||
+                    ((inst.op==Op::Mul || inst.op==Op::FloorDiv) && right.lo)) &&
+                    !right.lower.condition && !right.upper.condition) {
+                    value.lower=left.lower;
+                    value.upper=left.upper;
+                } else if (left.single() && (inst.op==Op::Add || inst.op==Op::Sub ||
+                           (inst.op==Op::Mul && left.lo)) &&
+                           !left.lower.condition && !left.upper.condition) {
+                    value.lower=inst.op==Op::Sub?right.upper:right.lower;
+                    value.upper=inst.op==Op::Sub?right.lower:right.upper;
+                }
                 // Follow a single nested call through arithmetic such as f(n)+1.
                 auto nested=[](const LengthPath& path) {
                     return std::any_of(path.begin(),path.end(),[](auto i){return i->op==Op::Call;});
@@ -1374,7 +1430,10 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 }
                 if (!tracked(params[i].type)) continue;
                 auto next=adjusted.contains(arg)?adjusted.at(arg):get(arg);
-                if (trace && predecessors[edge.target]>1) next.path.clear();
+                if (trace && predecessors[edge.target]>1) {
+                    next.path.clear();
+                    next.lower=next.upper={};
+                }
                 auto [it,first]=target.values.emplace(params[i].id,next);
                 if (first) {changed=true;continue;}
                 auto& prev=it->second;
@@ -1398,7 +1457,10 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
             result.lo=std::min(result.lo,range.lo);
             result.hi=std::max(result.hi,range.hi);
         }
-        if (exits.size()>1) result.path.clear();
+        if (exits.size()>1) {
+            result.path.clear();
+            result.lower=result.upper={};
+        }
         summary.returned=result;
     }
     return summary;
@@ -1653,8 +1715,14 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
         if (fresh) return true;
         auto& current=it->second;
         if (current.lo>bound.hi || current.hi<bound.lo) return false;
-        current.lo=std::max(current.lo,bound.lo);
-        current.hi=std::min(current.hi,bound.hi);
+        if (bound.lo>current.lo) {
+            current.lo=bound.lo;
+            current.lower=bound.lower;
+        }
+        if (bound.hi<current.hi) {
+            current.hi=bound.hi;
+            current.upper=bound.upper;
+        }
         return true;
     };
     PrefixFacts joined;
@@ -1675,8 +1743,9 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                 if (ranges.contains(arg)) return ranges.at(arg);
                 return *types.at(arg)==Type::boolean()?PrefixRange{0,1}:PrefixRange{};
             };
-            auto apply=[&](PrefixFacts changes) {
+            auto apply=[&](PrefixFacts changes,const Instruction* test=nullptr) {
                 if (!project_bounds(this,changes,defs,[&](Reg arg){return state.origin(arg);},get)) return false;
+                if (notes && test) trace_bounds(*test,changes,[&](Reg arg){return get(state.origin(arg));});
                 for (const auto& [arg,bound]:changes) ranges[arg]=bound;
                 return true;
             };
@@ -1718,7 +1787,7 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                     if (initial.contains(y) && get(x).single()) state.exclusions.emplace_back(y,get(x).lo);
                 }
             }
-            return apply(std::move(changes));
+            return apply(std::move(changes),&inst);
         };
         bool feasible=true;
         for (const auto& inst:block.instructions) {
@@ -1753,8 +1822,14 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                 for (auto [r,v]:path.exclusions) excluded[r].insert(v);
                 for (const auto& [r,values]:excluded) {
                     auto& range=path.ranges.at(r);
-                    while (!range.single() && values.contains(range.lo)) ++range.lo;
-                    while (!range.single() && values.contains(range.hi)) --range.hi;
+                    while (!range.single() && values.contains(range.lo)) {
+                        ++range.lo;
+                        range.lower={};
+                    }
+                    while (!range.single() && values.contains(range.hi)) {
+                        --range.hi;
+                        range.upper={};
+                    }
                     if (range.single() && values.contains(range.lo)) feasible=false;
                 }
                 if (!feasible) continue;
@@ -1764,6 +1839,7 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                 auto range=path.ranges.at(r);
                 auto [it,fresh]=joined.emplace(r,range);
                 if (!fresh) {
+                    it->second.lower=it->second.upper={};
                     it->second.lo=std::min(it->second.lo,range.lo);
                     it->second.hi=std::max(it->second.hi,range.hi);
                 }
@@ -2127,8 +2203,12 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
     // it still has a per-execution bound, never a whole-loop estimate.
     for (const auto& [r,conversion]:conversions) {
         auto lo=conversion.range.lo,hi=conversion.range.hi;
-        if (notes && limit && lo<=conversion.capacity && std::min(hi,conversion.capacity)>*limit)
-            explain_length(*notes,r,conversion.range.path);
+        if (notes && limit && lo<=conversion.capacity && std::min(hi,conversion.capacity)>*limit) {
+            const auto& range=conversion.range;
+            explain_length(*notes,r,range.path);
+            if (lo>*limit) explain_bound(*notes,r,range.lower,true,range.path);
+            else if (hi<=conversion.capacity) explain_bound(*notes,r,range.upper,false,range.path);
+        }
         if (reports.contains(r)) continue;
         if (conversion.exact()) {
             reports.emplace(r,"per execution if reached: "+blob_report(lo,0,1,false,limit));

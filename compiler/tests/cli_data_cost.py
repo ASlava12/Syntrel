@@ -2423,6 +2423,18 @@ assert pack(block, 3).byte_length() == 7
         for flags in ((), ("--blob-bytes", "7"), ("--optimize-data", "--blob-bytes", "6")):
             plan = plan_for(short + packet, *flags)
             direct = plan_for(short + packet.replace("short(n)", "n <= 3"), *flags)
+            if "--optimize-data" in flags:
+                # The cost stays identical. The checked expression moves
+                # from the helper body to the inline precondition.
+                marker = "  upper bound from this condition:"
+                def split_condition(report):
+                    before, after = report.split(marker)
+                    location, code, underline, rest = after.split("\n", 3)
+                    return before + rest, (location, code, underline)
+                plan, nested = split_condition(plan)
+                direct, inline = split_condition(direct)
+                assert "main.lsyn:2:14" in nested[0] and "return n <= 3" in nested[1], nested
+                assert "main.lsyn:5:16" in inline[0] and "requires n <= 3" in inline[1], inline
             assert plan == direct and "dynamic prefix: 1 to 7 bytes" in plan, plan
         for mode in ("start", "start-jit"):
             source.write_text(short + packet)
@@ -2574,6 +2586,65 @@ assert pack(block, 3).byte_length() == 3
                 run(mode, "--blob-bytes", "3", source, error=error)
 
     check_arithmetic_guards()
+
+    def check_bound_sources():
+        length = """function encoded_length(n: UInt[64]) -> UInt[64]:
+    return 1 + n * 2
+
+"""
+        packet = """function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires encoded_length(n) <= 7
+    assert n >= 2
+    return block.to_bytes(n)
+
+val block = array.fill(65 as UInt[8], 32)
+assert pack(block, 3).byte_length() == 3
+"""
+        upper = "upper bound from this condition:"
+        lower = "lower bound from this condition:"
+        formula = "calculation used by this condition:"
+        for flags in ((), ("--optimize-data",)):
+            report = plan_for(length + packet, "--blob-bytes", "2", *flags)
+            assert report.count(upper) == report.count(formula) == 1 and lower not in report, report
+            assert "main.lsyn:5:32" in report and "main.lsyn:2:14" in report, report
+            assert "requires encoded_length(n) <= 7" in report and "return 1 + n * 2" in report, report
+            certain = plan_for(length + packet, "--blob-bytes", "1", *flags)
+            assert certain.count(lower) == 1 and "main.lsyn:6:14" in certain, certain
+            assert upper not in certain and formula not in certain, certain
+        for flags in ((), ("--blob-bytes", "3")):
+            quiet = plan_for(length + packet, *flags)
+            assert all(label not in quiet for label in (upper, lower, formula)), quiet
+
+        helper = "function fits(n: UInt[64]) -> Bool:\n    return encoded_length(n) <= 7\n\n"
+        wrapped = length + helper + packet.replace("encoded_length(n) <= 7", "fits(n)")
+        report = plan_for(wrapped, "--blob-bytes", "2")
+        assert upper in report and "main.lsyn:5:30" in report and "main.lsyn:2:14" in report, report
+        branch = packet.replace("requires encoded_length(n) <= 7", 'if n > 3:\n        return b""')
+        branch = branch.replace("to_bytes(n)", "to_bytes(n * 2)").replace("byte_length() == 3", "byte_length() == 6")
+        report = plan_for(branch, "--blob-bytes", "5")
+        assert upper in report and "if n > 3:" in report and "length computed here:" in report, report
+        # Subtracting from a constant reverses the endpoints. Keep the
+        # comparison in the caller and the formula in its imported module.
+        source.with_name("sizes.lsyn").write_text("module sizes\npublic " + length)
+        imported = "import sizes\n\n" + packet.replace("encoded_length", "sizes.encoded_length")
+        imported = imported.replace("to_bytes(n)", "to_bytes(8 - n)").replace("byte_length() == 3", "byte_length() == 5")
+        report = plan_for(imported, "--blob-bytes", "4")
+        assert lower in report and upper not in report and "sizes.lsyn:3:14" in report, report
+        assert "requires sizes.encoded_length(n) <= 7" in report, report
+        run("start", source)
+
+        # The array capacity, not the much looser contract, sets this maximum.
+        capped = packet.replace("encoded_length(n) <= 7", "n <= 50")
+        report = plan_for(capped, "--blob-bytes", "3")
+        assert "2 to 32 bytes" in report and upper not in report, report
+
+        # No unique comparison survives the merge. Cite only the predicate.
+        alternatives = helper.replace("encoded_length(n) <= 7", "n == 3 or n == 7")
+        report = plan_for(alternatives + packet.replace("encoded_length(n) <= 7", "fits(n)"),
+                          "--blob-bytes", "5")
+        assert upper in report and "requires fits(n)" in report and "n == 3 or n == 7" not in report, report
+
+    check_bound_sources()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
