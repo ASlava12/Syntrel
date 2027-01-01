@@ -8,10 +8,14 @@ inline bool sample_module_name(std::string_view module) {
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.")==std::string_view::npos;
 }
 
-inline void append_sample_byte(std::string& literal,unsigned byte) {
+inline std::string sample_literal(std::string_view bytes) {
+    std::string literal;
     constexpr char hex[]="0123456789abcdef";
-    literal+="\\x";
-    literal+=hex[byte>>4];
-    literal+=hex[byte&15];
+    for (unsigned char byte:bytes) {
+        literal+="\\x";
+        literal+=hex[byte>>4];
+        literal+=hex[byte&15];
+    }
+    return literal;
 }
 }

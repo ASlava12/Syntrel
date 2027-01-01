@@ -2920,6 +2920,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
              <<"    In prove --session, :changes explains the last recheck.\n"
              <<"  syntrel shrink [--attempts N] [--steps N] <file> <property> <Bytes>   Reduce a failing test to stdout\n"
+             <<"  syntrel shrink --samples <type> <file> <property> [test[:tail|:cut=N]]\n"
              <<"  syntrel samples <file> <type> [test]   Emit BinaryHeader regression tests to stdout\n"
              <<"  syntrel prove <file> <function|type>    Check contracts, array bounds or a fixed BinaryHeader\n"
              <<"  syntrel effects <file> [function]\n"
@@ -3209,6 +3210,7 @@ int main(int argc,char** argv) {
         bool session=false;
         auto test_mode=TestMode::Interpret;
         std::optional<std::uint64_t> shrink_attempts;
+        std::optional<std::string_view> sample_type;
         std::optional<std::size_t> cache_budget;
         if (emit_process || command=="shrink" || command=="prove" || command=="test" || command=="check" || command=="start" || command=="start-jit" || command=="run" || command=="jit" || command=="build") {
             // Consume only driver options before the source. Everything
@@ -3216,6 +3218,12 @@ int main(int argc,char** argv) {
             int first=2;
             for (;first<argc;++first) {
                 std::string_view option=argv[first];
+                if (command=="shrink" && option=="--samples") {
+                    if (sample_type || ++first>=argc || !*argv[first])
+                        throw Diagnostic("E_ARGUMENT","expected one --samples type");
+                    sample_type=argv[first];
+                    continue;
+                }
                 if (command=="shrink" && option=="--attempts") {
                     if (shrink_attempts || ++first>=argc) throw Diagnostic("E_ARGUMENT","expected one --attempts N");
                     shrink_attempts=positive_budget(argv[first]);
@@ -3385,7 +3393,7 @@ int main(int argc,char** argv) {
             || (command=="run-component" && argc<5)
             || (command=="component-session" && argc<6)
             || (command=="check" && argc>3)
-            || (command=="shrink" && argc!=5)
+            || (command=="shrink" && argc!=5 && !(sample_type && argc==4))
             || (command=="samples" && argc!=4 && argc!=5)
             || (command=="prove" && argc!=4)
             || ((command=="effects" || command=="step-bound") && argc>4)
@@ -3512,9 +3520,12 @@ int main(int argc,char** argv) {
             throw Diagnostic("E_FUNCTION","root script has no named callable entry; use start, start-jit or build",f.span);
         check_entry_identity(f);
         if (command=="shrink") {
-            auto input=argument(argv[4],Type::bytes(),0);
+            ShrinkInput input;
+            input.type=sample_type;
+            if (!sample_type) input.bytes=argument(argv[4],Type::bytes(),0).data.bytes();
+            else if (argc==5) input.selector=argv[4];
             shrink_property(std::cout,std::cerr,module,functions,project.root_module(),f,argv[3],
-                            input.data.bytes(),execution,shrink_attempts.value_or(4096));
+                            std::move(input),execution,shrink_attempts.value_or(4096));
             return 0;
         }
         if (mobile) {

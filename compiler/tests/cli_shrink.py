@@ -68,6 +68,10 @@ public function contract(raw: Bytes):
 
 public function index(raw: Bytes):
     assert raw[2] == 7
+
+public function complete(raw: Bytes):
+    if raw.byte_length() >= 9:
+        assert frame.scan(raw) != Ok(None)
 """)
     # Same assertion and diagnostic, reached through two different call sites.
     case = shrink("same", "hex:000102030405")
@@ -100,6 +104,43 @@ public function index(raw: Bytes):
     for mode in ("--both", "--aot"):
         failed = run("test", mode, "replay_test.lsyn", status=1)
         assert "E_ASSERT" in failed.stderr and "property.lsyn:7:" in failed.stderr, failed
+    # Auto-discovery identifies an exact seed. Replaying the selector and
+    # passing its raw bytes explicitly must give the same regression source.
+    def generated(prop, *selector, kind="frame.Wire", status=0):
+        return run("shrink", "--samples", kind, "property.lsyn", prop, *selector, status=status)
+
+    auto = generated("exact")
+    assert "sample frame.Wire payload_empty:tail" in auto.stderr
+    assert auto.stdout == generated("exact", "payload_empty:tail").stdout
+    assert auto.stdout == shrink("exact", "hex:" + "00"*9 + "21").stdout
+    assert "passed" in generated("exact", "payload_empty", status=1).stderr
+    assert "passed" in generated("complete", "frame_one", kind="frame.Header", status=1).stderr
+    assert "passed" in generated("complete", "payload_256", status=1).stderr
+    assert "unknown sample" in generated("exact", "unknown", status=1).stderr
+    assert "BinaryHeader" in generated("exact", kind="frame.Frame", status=1).stderr
+    for invalid in ("payload_one:cut=10", "payload_one:cut=-1", "payload_one:other"):
+        assert "name:cut=N" in generated("exact", invalid, status=1).stderr
+
+    short = generated("complete", "payload_256:cut=264")
+    assert "264 -> 9 bytes" in short.stderr
+    assert short.stdout == shrink("complete", "hex:000100" + "a5"*6 + bytes(range(255)).hex()).stdout
+    assert r'b"\x00\x01\x00\xa5\xa5\xa5\xa5\xa5\xa5"' in short.stdout
+    # Edge rejects the declared maximum at its own read limit before waiting for a body.
+    assert "passed" in generated("complete", "payload_declared_max", status=1).stderr
+    assert "payload_one:cut=9" in generated("complete").stderr
+    (root / "generated_test.lsyn").write_text(short.stdout)
+    for mode in ("--both", "--aot"):
+        failed = run("test", mode, "generated_test.lsyn", status=1)
+        assert "E_ASSERT" in failed.stderr and "regression_complete" in failed.stderr
+
+    # Resolve qualified and direct imports in the property's source scope.
+    original = source.read_text()
+    source.write_text(original.replace("import frame", "import frame as h2").replace("frame.scan", "h2.scan"))
+    assert generated("exact", kind="h2.Wire").stdout == auto.stdout
+    source.write_text(original.replace("import frame", "from frame import Wire, scan").replace("frame.scan", "scan"))
+    assert generated("exact", kind="Wire").stdout == auto.stdout
+    source.write_text(original)
     source.write_text(source.read_text().replace("end == raw.byte_length()", "end <= raw.byte_length()"))
     for mode in ("--both", "--aot"):
         assert "1 passed" in run("test", mode, "replay_test.lsyn").stdout
+    assert "passed" in generated("exact", status=1).stderr

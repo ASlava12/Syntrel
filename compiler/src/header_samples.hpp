@@ -49,20 +49,35 @@ inline std::vector<SamplePair> sample_pairs(const hir::HeaderSize& len,std::uint
 
 enum class SampleKind { Normal,Frame,Declared,Underflow,ShortFrame };
 
-inline void emit_payload_test(std::ostream& out,const std::string& name,const std::string& head,
-                              const std::string& wire,std::size_t prefix_size,
-                              const std::vector<std::size_t>& sizes,SampleKind kind,bool total,std::size_t nested) {
+struct HeaderSample {
+    std::string id,head,other,prefix;
+    SampleKind kind;
+    bool total;
+    std::size_t nested;
+    std::vector<std::string> parts{};
+
+    std::string bytes() const {
+        auto result=prefix;
+        for (const auto& part:parts) result+=part;
+        return result;
+    }
+};
+
+inline void emit_payload_test(std::ostream& out,const std::string& name,const HeaderSample& sample) {
+    const auto& [id,head,other,prefix,kind,total,nested,parts]=sample;
+    const auto wire=sample_literal(prefix);
+    const auto prefix_size=prefix.size();
     const bool declared_only=kind==SampleKind::Declared;
     const auto scan="codec.scan_"+name;
     const auto encode="codec.encode_"+name;
     const auto large="Err(codec."+name+"ReadError.TooLarge)";
     out<<"    val prefix = b\""<<wire<<"\"\n";
     auto variable=[&](std::size_t i) {
-        return sizes.size()==1?std::string("data"):"data"+std::to_string(i);
+        return parts.size()==1?std::string("data"):"data"+std::to_string(i);
     };
     auto record=[&](std::size_t changed=SIZE_MAX,const std::string& suffix="") {
         std::string result="codec."+name+"("+head;
-        for (std::size_t i=0;i<sizes.size();++i) {
+        for (std::size_t i=0;i<parts.size();++i) {
             result+=", "+(declared_only?std::string("b\"\""):variable(i));
             if (i==changed) result+=suffix;
             if (i+1==nested) result+=")";
@@ -77,17 +92,11 @@ inline void emit_payload_test(std::ostream& out,const std::string& name,const st
     }
     auto end=prefix_size;
     std::string raw="prefix";
-    for (std::size_t i=0;i<sizes.size();++i) {
-        std::string literal;
-        // Distinguish same-sized fields, including those sharing a length.
-        for (std::size_t j=0;j<sizes[i];++j) {
-            constexpr unsigned binary[]={0,255,33};
-            auto byte=sizes[i]==1?65:sizes[i]==3?binary[j]:j;
-            append_sample_byte(literal,(byte+37*i)&255);
-        }
+    for (std::size_t i=0;i<parts.size();++i) {
+        const auto literal=sample_literal(parts[i]);
         out<<"    val "<<variable(i)<<" = b\""<<literal<<"\"\n";
         raw+=" + "+variable(i);
-        end+=sizes[i];
+        end+=parts[i].size();
     }
     out<<"    val expected = "<<record()<<"\n"
        <<"    val raw = "<<raw<<"\n";
@@ -103,10 +112,10 @@ inline void emit_payload_test(std::ostream& out,const std::string& name,const st
     }
     if (total)
         out<<"    assert codec.parse_frame_"<<name<<"(raw) == Ok(Some((expected, "<<end<<", 0)))\n";
-    for (std::size_t i=0;i<sizes.size();++i) {
+    for (std::size_t i=0;i<parts.size();++i) {
         out<<"    assert "<<encode<<"("<<record(i," + b\"!\"")<<") == None\n";
-        if (sizes[i])
-            out<<"    assert "<<encode<<"("<<record(i,"[:"+std::to_string(sizes[i]-1)+"]")<<") == None\n";
+        if (parts[i].size())
+            out<<"    assert "<<encode<<"("<<record(i,"[:"+std::to_string(parts[i].size()-1)+"]")<<") == None\n";
     }
     out<<"    assert "<<scan<<"(raw) == Ok(Some((expected, "<<end<<")))\n"
        <<"    assert "<<scan<<"(b\"!\" + raw + b\"!\", 1, "<<end<<") == Ok(Some((expected, "<<end+1<<")))\n"
@@ -117,8 +126,9 @@ inline void emit_payload_test(std::ostream& out,const std::string& name,const st
 
 // Emit ordinary tests. Pack bits independently of the generated codec so a
 // symmetric error in encode and scan cannot turn into a passing round trip.
-inline void header_samples(std::ostream& out,const hir::Program& program,std::string_view module,
-                           const std::string& name,std::optional<std::string_view> selected) {
+template<class Visit>
+void visit_header_samples(const hir::Program& program,std::string_view module,const std::string& name,
+                          std::optional<std::string_view> selected,Visit visit) {
     if (!sample_module_name(module) || !program.namespaces)
         throw Diagnostic("E_ARGUMENT","samples needs an importable module");
     const auto& symbols=program.namespaces->modules.at(std::string(module));
@@ -233,7 +243,7 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
             throw Diagnostic("E_ARGUMENT","samples cannot reconcile nested @frame_length with the payload formula",decl->span);
         total.reset(); // the outer expression now supplies the total directly
     }
-    bool found=false;
+    bool found=false,done=false;
     using Values=std::vector<std::uint64_t>;
     auto lengths=[&](const Values& values,SampleKind kind) {
         std::vector<std::size_t> sizes(sources.size());
@@ -254,11 +264,10 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         return size;
     };
     auto emit=[&](const std::string& id,Values values,SampleKind kind=SampleKind::Normal) {
-        if (selected && *selected!=id) return;
+        if (done || (selected && *selected!=id)) return;
         const bool frame=kind==SampleKind::Frame;
         auto sizes=lengths(values,kind);
         if (total) values[*total]=extent(sizes)-(kind==SampleKind::ShortFrame?1:0);
-        if (!found) out<<"import "<<module<<" as codec\n";
         found=true;
         std::string args,other,wire;
         unsigned byte=0,used=0;
@@ -270,30 +279,24 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
             for (unsigned b=fields[i].type.bits;b;--b) {
                 byte=byte*2+((values[i]>>(b-1))&1);
                 if (++used==8) {
-                    append_sample_byte(wire,byte);
+                    wire.push_back(static_cast<char>(byte));
                     byte=used=0;
                 }
             }
         }
-        out<<"\n@test\nfunction "<<id<<"():\n";
-        if (payload) {
-            const auto head=constructor.empty()?args:constructor+"("+args+(nested?"":")");
-            emit_payload_test(out,name,head,wire,bits/8,sizes,kind,total.has_value(),nested);
-            return;
+        const auto head=constructor.empty()?args:constructor+"("+args+(nested?"":")");
+        HeaderSample sample{id,head,other,std::move(wire),kind,total.has_value(),nested};
+        for (std::size_t i=0;i<sizes.size();++i) {
+            auto& part=sample.parts.emplace_back();
+            // Distinguish same-sized fields, including those sharing a length.
+            for (std::size_t j=0;j<sizes[i];++j) {
+                constexpr unsigned binary[]={0,255,33};
+                auto byte=sizes[i]==1?65:sizes[i]==3?binary[j]:j;
+                part.push_back(static_cast<char>((byte+37*i)&255));
+            }
         }
-        out<<"    val expected = codec."<<name<<"("<<args<<")\n"
-           <<"    val raw = b\""<<wire<<"\"\n"
-           <<"    assert codec.encode_"<<name<<"(expected) == Some(raw)\n"
-           <<"    assert codec.scan_"<<name<<"(raw + b\"!\") == Ok(Some((expected, "<<bits/8<<")))\n"
-           <<"    assert codec.scan_"<<name<<"(raw[:"<<bits/8-1<<"]) == Ok(None)\n";
-        if (frame) {
-            auto n=values[*body];
-            out<<"    val payload = b\""<<(n?"A":"")<<"\"\n"
-               <<"    val packet = raw + payload\n"
-               <<"    assert codec.frame_"<<name<<"(payload"<<other<<") == Some(packet)\n"
-               <<"    assert codec.scan_frame_"<<name<<"(packet + b\"!\") == Ok(Some((expected, payload, "<<bits/8+n<<")))\n"
-               <<"    assert codec.scan_frame_"<<name<<"(packet[:"<<bits/8+n-1<<"]) == Ok(None)\n";
-        }
+        if (frame) sample.parts.emplace_back(values[*body]?"A":"");
+        done=!visit(sample);
     };
     Values values(count);
     if (right) {
@@ -431,5 +434,35 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         }
     }
     if (!found) throw Diagnostic("E_ARGUMENT","unknown sample name; omit it to list all tests");
+}
+
+inline void header_samples(std::ostream& out,const hir::Program& program,std::string_view module,
+                           const std::string& name,std::optional<std::string_view> selected) {
+    bool first=true;
+    visit_header_samples(program,module,name,selected,[&](const HeaderSample& sample) {
+        const auto& [id,head,other,prefix,kind,total,nested,parts]=sample;
+        if (first) out<<"import "<<module<<" as codec\n";
+        first=false;
+        out<<"\n@test\nfunction "<<id<<"():\n";
+        if (!parts.empty() && kind!=SampleKind::Frame) {
+            emit_payload_test(out,name,sample);
+            return true;
+        }
+        const auto wire=sample_literal(prefix);
+        out<<"    val expected = codec."<<name<<"("<<head<<")\n"
+           <<"    val raw = b\""<<wire<<"\"\n"
+           <<"    assert codec.encode_"<<name<<"(expected) == Some(raw)\n"
+           <<"    assert codec.scan_"<<name<<"(raw + b\"!\") == Ok(Some((expected, "<<prefix.size()<<")))\n"
+           <<"    assert codec.scan_"<<name<<"(raw[:"<<prefix.size()-1<<"]) == Ok(None)\n";
+        if (kind==SampleKind::Frame) {
+            auto n=parts.front().size();
+            out<<"    val payload = b\""<<parts.front()<<"\"\n"
+               <<"    val packet = raw + payload\n"
+               <<"    assert codec.frame_"<<name<<"(payload"<<other<<") == Some(packet)\n"
+               <<"    assert codec.scan_frame_"<<name<<"(packet + b\"!\") == Ok(Some((expected, payload, "<<prefix.size()+n<<")))\n"
+               <<"    assert codec.scan_frame_"<<name<<"(packet[:"<<prefix.size()+n-1<<"]) == Ok(None)\n";
+        }
+        return true;
+    });
 }
 }
