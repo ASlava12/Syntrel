@@ -121,6 +121,8 @@ inline void report(std::ostream& out,const NativeObject& object) {
     if (object.export_symbol.empty()) out<<abi;
     else out<<object.export_symbol<<"\nabi\t"<<abi;
     out<<"\nobject_bytes\t"<<object.object.size()<<'\n';
+    if (object.removed_arithmetic) out<<"arithmetic_checks_elided\t"<<object.removed_arithmetic<<'\n';
+    if (object.removed_shifts) out<<"shift_checks_elided\t"<<object.removed_shifts<<'\n';
     if (object.removed_indices) out<<"array_checks_elided\t"<<object.removed_indices<<'\n';
     if (object.stack_frame_bytes) out<<"stack_frame_bytes\t"<<object.stack_frame_bytes<<'\n';
     if (object.stack_machine_depth) out<<"stack_machine_depth\t"<<object.stack_machine_depth<<'\n';

@@ -1,0 +1,25 @@
+# A fixed packet contains eight big-endian 16-bit fields.
+# Place the selected field in a 64-bit accumulator.
+function field(packet: Array[UInt[8], 16], slot: UInt[64], shift: UInt[64]) -> UInt[64]:
+    requires slot < 8
+    requires shift <= 48
+    val pos = slot * 2
+    val high = packet[pos] as UInt[64]
+    val low = packet[pos + 1] as UInt[64]
+    val word = high * 256 + low
+    return word << shift
+
+# A byte position supplied by the caller can still be outside this packet.
+function byte_at(packet: Array[UInt[8], 16], pos: UInt[64]) -> UInt[8]:
+    return packet[pos]
+
+@test
+function packet_edges():
+    var packet = array.fill(0 as UInt[8], 16)
+    packet[0] = 18
+    packet[1] = 52
+    packet[14] = 255
+    packet[15] = 255
+    assert field(packet, 0, 0) == 4660
+    assert field(packet, 7, 48) == 18446462598732840960
+    assert byte_at(packet, 15) == 255

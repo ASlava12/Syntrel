@@ -8,7 +8,7 @@
 #include "mir_charge.hpp"
 #include "native_body_key.hpp"
 #include "native_internal.hpp"
-#include "array_bounds.hpp"
+#include "verified_checks.hpp"
 #include "loop_visits.hpp"
 #include "rv64_stack.hpp"
 #include "finite_calls.hpp"
@@ -653,10 +653,10 @@ void replay_sites(const NativeGraph& code,const Function& fn,const FunctionObjec
 
 class Generator {
     std::optional<AtomicExtents> atomic_sizes_;
-    std::unordered_set<Reg> proven_indices_;
-    std::size_t removed_indices_{};
+    std::unordered_set<Reg> verified_checks_;
+    std::size_t removed_indices_{},removed_arithmetic_{},removed_shifts_{};
     bool proven_index(const Instruction& inst) {
-        if (!proven_indices_.contains(inst.result.id)) return false;
+        if (!verified_checks_.contains(inst.result.id)) return false;
         ++removed_indices_;
         return true;
     }
@@ -3845,18 +3845,16 @@ class Generator {
         llvm::Value* environment=&*arg++;
         Handles parameter_owned;
         std::map<Reg,Handles> parameter_registers;
-        bool has_parameter_transfer=false,has_cow=false,has_indices=false;
+        bool has_parameter_transfer=false,has_cow=false;
         std::unordered_set<Reg> input_regs;
         for (const auto& p:f.parameters) input_regs.insert(p.id);
         for (const auto& block:f.blocks) for (const auto& inst:block.instructions) {
-            has_indices|=inst.op==Op::Index || inst.op==Op::CheckIndex || inst.op==Op::ReplaceIndex;
             has_cow|=inst.op==Op::ListAppendCow ||
                 (!inst.transferred.empty() && (inst.op==Op::Add || inst.op==Op::ReplaceIndex || inst.op==Op::ListInsert || inst.op==Op::ListRemove));
             for (auto position:inst.transferred)
                 has_parameter_transfer|=input_regs.contains(inst.operands[position]);
         }
-        proven_indices_.clear();
-        if (has_indices) proven_indices_=detail::proven_array_indices(f);
+        verified_checks_=detail::verify_native_checks(f);
         // Carry provenance alongside lists through branches and loop backedges.
         // External inputs do not depend on host-specific reference counts.
         std::unordered_map<Reg,llvm::PHINode*> local_phis;
@@ -4563,6 +4561,9 @@ class Generator {
                         auto op=inst.op==Op::Add?llvm::Instruction::FAdd:inst.op==Op::Sub?llvm::Instruction::FSub:
                             inst.op==Op::Mul?llvm::Instruction::FMul:llvm::Instruction::FDiv;
                         value=float_bits(inst.result.type,b_.CreateBinOp(op,a,b));
+                    } else if ((inst.op==Op::Add || inst.op==Op::Mul) && verified_checks_.contains(inst.result.id)) {
+                        ++removed_arithmetic_;
+                        value=inst.op==Op::Add?b_.CreateAdd(args[0],args[1]):b_.CreateMul(args[0],args[1]);
                     } else value=arithmetic(inst.op,inst.result.type,args[0],args[1],error_site,location,f.result);
                     break;
                 case Op::Neg:
@@ -4583,7 +4584,11 @@ class Generator {
                         count=count_value(count,count_type,error_site,location,f.result);
                         count_type=Type::natural(64);
                     }
-                    value=shift(inst.op,inst.result.type,args[0],count_type,count,error_site,location,f.result);
+                    if (verified_checks_.contains(inst.result.id)) {
+                        ++removed_shifts_;
+                        auto* amount=b_.CreateZExtOrTrunc(count,ty(inst.result.type));
+                        value=inst.op==Op::Shl?b_.CreateShl(args[0],amount):b_.CreateLShr(args[0],amount);
+                    } else value=shift(inst.op,inst.result.type,args[0],count_type,count,error_site,location,f.result);
                     break;
                 }
                 case Op::ConvertExact:
@@ -5641,6 +5646,8 @@ public:
             fn->setVisibility(llvm::GlobalValue::HiddenVisibility);
         }
     }
+    std::size_t removed_arithmetic() const { return removed_arithmetic_; }
+    std::size_t removed_shifts() const { return removed_shifts_; }
     std::size_t removed_indices() const { return removed_indices_; }
     void promote_callbacks() const {
         if (callback_sites_.empty()) return;
@@ -5710,6 +5717,8 @@ detail::PreparedNative prepare(const NativeGraph& code,const Function& root,cons
         Generator generator(*generated.context,*generated.module,code,root,options,process,source);
         generated.entry=generator.run(mode,{},&stack);
         generated.removed_indices=generator.removed_indices();
+        generated.removed_arithmetic=generator.removed_arithmetic();
+        generated.removed_shifts=generator.removed_shifts();
         if (mode==detail::ResultBuffer::BareStack) {
             generator.capture_stack_names(generated);
             generator.promote_callbacks();
@@ -6155,6 +6164,8 @@ static NativeObject packed_object(const VerifiedModule& module,std::string_view 
     auto bytes=object_bytes(generated,bare_stack?&frame:nullptr,0,bare_stack?&guarded:nullptr);
     NativeObject object{generated.target->getTargetTriple().str(),std::move(generated.entry),std::move(bytes),
                         std::move(symbol),frame,generated.removed_indices};
+    object.removed_arithmetic=generated.removed_arithmetic;
+    object.removed_shifts=generated.removed_shifts;
     object.stack_machine_depth=guarded.machine.depth;
     if (bare_stack) {
         auto ir=detail::stack_path<std::string>("lang.stack.body",

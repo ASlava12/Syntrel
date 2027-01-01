@@ -797,6 +797,9 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_sv39 COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_sv39.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_sv39 PROPERTIES TIMEOUT 90)
+    add_test(NAME cli_verified_checks COMMAND "${Python3_EXECUTABLE}" -B
+        "${CMAKE_CURRENT_SOURCE_DIR}/cli_verified_checks.py" "$<TARGET_FILE:syntrel>")
+    set_tests_properties(cli_verified_checks PROPERTIES TIMEOUT 90)
     add_test(NAME cli_array_bounds COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_array_bounds.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_array_bounds PROPERTIES TIMEOUT 90)

@@ -81,6 +81,7 @@ struct NativeObject {
     bool stack_path_from_ir{};
     std::string stack_unknown{};
     std::vector<std::string> stack_unknown_path{};
+    std::size_t removed_arithmetic{},removed_shifts{};
 };
 // Conservative per-invocation limits. Throws E_STEP_BOUND if unknown.
 struct StepBound {

@@ -91,6 +91,9 @@ def smoke(root, work):
     assert metadata["formats"] == dict(module="lang-source-utf8-1", package_lock=1, registry=1)
     for name, digest in metadata["interface_sha256"].items():
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
+    packet_checks = root / "share/syntrel/examples/protocol/packet_checks.lsyn"
+    assert b"removed left shift" in run(cli, "prove", "--checks", packet_checks, "field").stdout
+    assert b"kept array index" in run(cli, "prove", "--checks", packet_checks, "byte_at").stdout
     lease = root / "share/syntrel/examples/edge/models/lease.lsyn"
     assert b"proved in model" in run(cli, "prove", "--model", lease, "lease").stdout
     assert b"counterexample" in run(cli, "prove", "--model", lease, "partition", status=1).stdout

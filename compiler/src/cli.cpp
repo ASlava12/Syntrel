@@ -3,6 +3,7 @@
 #include "find.hpp"
 #include "prove.hpp"
 #include "prove_model.hpp"
+#include "verified_checks.hpp"
 #include "prove_session.hpp"
 #include "prove_header.hpp"
 #include "header_samples.hpp"
@@ -2918,6 +2919,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  syntrel check --session [--trace] [--cache-bytes N] [file|directory]\n"
              <<"    :trace on or :trace off rechecks with detailed or compact diagnostics.\n"
              <<"  syntrel check-api <old-source> <new-source> --component <function> [--component <function>]...\n"
+             <<"  syntrel prove --checks <file> <function>    Explain native array and UInt[64] guards\n"
              <<"  syntrel prove --model [--depth N|--sample N] [--states N] <file> <name>    Explore name() and name_check(state)\n"
              <<"  syntrel prove --session [--cache-bytes N] <file> <function|type>\n"
              <<"    In prove --session, :changes explains the last recheck.\n"
@@ -3211,6 +3213,7 @@ int main(int argc,char** argv) {
         std::optional<NativeOptimization> optimization;
         bool session=false;
         ModelOptions model;
+        bool explain_checks=false;
         auto test_mode=TestMode::Interpret;
         std::optional<std::uint64_t> shrink_attempts;
         std::optional<std::string_view> sample_type;
@@ -3221,6 +3224,11 @@ int main(int argc,char** argv) {
             int first=2;
             for (;first<argc;++first) {
                 std::string_view option=argv[first];
+                if (command=="prove" && option=="--checks") {
+                    if (explain_checks) throw Diagnostic("E_ARGUMENT","duplicate --checks");
+                    explain_checks=true;
+                    continue;
+                }
                 if (command=="prove" && option=="--model") {
                     if (model.enabled) throw Diagnostic("E_ARGUMENT","duplicate --model");
                     model.enabled=true;
@@ -3308,6 +3316,8 @@ int main(int argc,char** argv) {
             argv+=first-2;
             if (argc<3 && !optional_input) {usage(); return 2;}
         }
+        if (explain_checks && (model.enabled || session))
+            throw Diagnostic("E_ARGUMENT","use prove --checks without --model or --session");
         if ((!model.enabled && (model.states || model.depth || model.sample)) ||
             (model.enabled && (session || (model.sample && model.depth))))
             throw Diagnostic("E_ARGUMENT","use prove --model [--depth N|--sample N] [--states N] without --session");
@@ -3429,6 +3439,34 @@ int main(int argc,char** argv) {
         const auto limits=frontend::local_input;
         auto functions=project.load(path,limits,packages?&*packages:nullptr);
         if (command=="prove") {
+            if (explain_checks) {
+                auto module=hir::compile(functions,{limits.numeric,limits.nesting});
+                const auto& fn=module.function(project.name_for_command(argv[3]));
+                std::vector<detail::CheckExplanation> checks;
+                detail::verify_native_checks(fn,&checks);
+                std::map<std::string,std::vector<std::size_t>> lines;
+                auto position=[&](const Span& span) {
+                    auto source=project.sources().find(span.file);
+                    if (source==project.sources().end() || span.begin>source->second.size())
+                        return span.file+"@"+std::to_string(span.begin);
+                    auto& starts=lines[span.file];
+                    if (starts.empty()) {
+                        starts.push_back(0);
+                        for (std::size_t i=0;i<source->second.size();++i)
+                            if (source->second[i]=='\n') starts.push_back(i+1);
+                    }
+                    const auto line=std::upper_bound(starts.begin(),starts.end(),span.begin)-starts.begin();
+                    const auto column=span.begin-starts[line-1]+1;
+                    return span.file+":"+std::to_string(line)+":"+std::to_string(column);
+                };
+                for (const auto& item:checks) {
+                    std::cout<<position(item.site)<<" "<<(item.removed?"removed ":"kept ")<<item.kind<<" ("<<item.reason<<")";
+                    for (const auto& contract:item.contracts) std::cout<<" requires at "<<position(contract);
+                    std::cout<<'\n';
+                }
+                if (checks.empty()) std::cout<<"no supported native checks in "<<argv[3]<<'\n';
+                return 0;
+            }
             if (model.enabled)
                 return prove_model(hir::compile(functions,{limits.numeric,limits.nesting}),project,argv[3],model,
                     [&](const Diagnostic& d){show_project_diagnostic(d,project,execution.trace_calls);});

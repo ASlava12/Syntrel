@@ -17,6 +17,7 @@ struct PreparedNative {
     NativeEntry entry;
     std::size_t removed_indices{};
     std::unordered_map<std::string,std::string> stack_names{};
+    std::size_t removed_arithmetic{},removed_shifts{};
 };
 std::vector<std::uint8_t> native_object_bytes(PreparedNative&);
 PreparedNative prepare_native(const VerifiedModule&,std::string_view entry,const NativeOptions&,ResultBuffer=ResultBuffer::Caller);
