@@ -59,3 +59,20 @@ function ragged(i: Int, j: Int):
 nested(0, 0, 0)
 nested(1, 1, 1)
 ragged(0, 1)
+
+function observe(inout trace: Int, index: Int) -> Int:
+    trace = trace * 10 + index
+    return index
+
+function mixed():
+    var trace = 0
+    var rows = [Quad(0, 10, 20, 30), Quad(1, 11, 21, 31), Quad(2, 12, 22, 32)]
+    val before = rows
+    shift(inout rows[observe(inout trace, 2)].a, inout rows[1].b, inout rows[observe(inout trace, 1)].c, inout rows[observe(inout trace, 2)].d)
+    assert trace == 212
+    assert rows[2].a == 3 and rows[2].d == 36
+    assert rows[1].b == 13 and rows[1].c == 24
+    assert rows[0].a == 0 and rows[0].d == 30
+    assert before[2].a == 2 and before[1].b == 11 and before[1].c == 21 and before[2].d == 32
+
+mixed()

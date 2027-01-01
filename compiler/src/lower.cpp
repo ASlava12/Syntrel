@@ -1868,35 +1868,49 @@ private:
         if (children.empty()) return source;
         if (type.is_collection()) {
             auto index=[&](PendingWrite w){return *w.update->place.path[depth].index;};
+            // If all writes initially share an activity flag, every equal
+            // index is consumed in the same iteration. An already consumed
+            // index can never match the next row. Nested ragged lists may
+            // instead inherit a different mask for each write.
+            const bool together=std::all_of(children.begin(),children.end(),[&](auto w) {
+                return w.active==children.front().active;
+            });
             for (auto& w:children) w.active=copy(w.active);
             auto header=block_like(state_,at);
             jump(header,at);
             state_=header;
-            auto found=flag(false);
+            // Each true edge feeds the shared body directly. Only the false
+            // edge continues the search for the first pending index.
             auto row=copy(index(children.front()));
-            for (auto it=children.rbegin();it!=children.rend();++it) {
-                when(it->active,[&]{
-                    set(row,copy(index(*it)));
-                    set(found,flag(true));
-                });
-            }
-            auto cond=reg(found);
-            remove(found);
             auto body=block_like(state_,at);
+            remove(row);
             auto done=state_;
-            done.values.erase(row);
             for (auto w:children) done.values.erase(w.active);
-            auto exit=block_like(done,at);
-            branch(cond,body,exit,at);
+            for (std::size_t i=0;i<children.size();++i) {
+                auto w=children[i];
+                auto skip=block_like(i+1==children.size()?done:state_,at);
+                state_.values.emplace(row,state_.values.at(index(w)));
+                branch(reg(w.active),body,skip,at);
+                state_=std::move(skip);
+            }
+            auto exit=std::move(state_);
             state_=std::move(body);
             std::vector<PendingWrite> selected;
             for (auto w:children) {
-                auto match=flag(false);
-                when(w.active,[&]{
-                    set(match,operation(Op::Equal,Type::boolean(),{copy(row),copy(index(w))},at));
-                    set(w.active,operation(Op::Not,Type::boolean(),{copy(match)},at));
-                });
-                selected.push_back({w.update,match});
+                auto matches=[&]{return operation(Op::Equal,Type::boolean(),{copy(row),copy(index(w))},at);};
+                if (together) {
+                    auto match=matches();
+                    // Toggle only matching flags, all of which are still set.
+                    set(w.active,operation(Op::NotEqual,Type::boolean(),{copy(w.active),copy(match)},at));
+                    selected.push_back({w.update,match});
+                } else {
+                    auto match=flag(false);
+                    when(w.active,[&]{
+                        set(match,matches());
+                        set(w.active,operation(Op::Not,Type::boolean(),{copy(match)},at));
+                    });
+                    selected.push_back({w.update,match});
+                }
             }
             auto child=operation(Op::Index,type.sequence_element(),{copy(source),copy(row)},at);
             auto value=grouped_writeback(child,type.elements[0],selected,depth+1,at);
