@@ -98,12 +98,57 @@ def run_case(root, name, level, *, control=False, probe=False):
     print(name, level, variant, "passed")
 
 
+# Each source below also runs as a valid instrumented program at O0 and O2.
+# The two vertical bars mark the exact diagnostic span in the edited source.
+rejections = [
+    ("ownership_conditions", "flag and false and gate(take a)", "flag and true and gate(take a)",
+     "E_MOVE", "assert a.|value| == 1"),
+    ("ownership_conditions", "update(inout key, inspect(borrow key) == 7)", "update(inout key, gate(take key))",
+     "E_ACCESS", "update(inout key, gate(take |key|))"),
+    ("closure_ownership", "() => () => snapshot", "() => () => key.value",
+     "E_COPY", "() => () => |key|.value"),
+    ("resource_arguments", "fail and false and attempt(fail)?", "fail and true and attempt(fail)?",
+     "E_RESOURCE", "fail and true and attempt(fail)|?|"),
+    ("task_take", "group.spawn(() => finish(take right))", "group.spawn(() => finish(take left))",
+     "E_MOVE", "val second = group.spawn(() => finish(take |left|))"),
+    ("task_resource_cleanup", "    defer:\n        Handle.close(take h)\n", "",
+     "E_RESOURCE", "(group.join(first)|?|, group.join(second))"),
+    ("task_resource_cleanup", "Handle.close(take h)", "Handle.close(take h)\n        Handle.close(take h)",
+     "E_MOVE", "Handle.close(take h)\n        Handle.close(take |h|)"),
+]
+
+
+def check_rejections(root):
+    for name, old, new, code, location in rejections:
+        if name not in cases:
+            if mode == "asan":
+                raise RuntimeError(f"{name}: missing positive control")
+            continue
+        original = (fixtures / f"{name}.lsyn").read_text()
+        if original.count(old) != 1:
+            raise RuntimeError(f"{name}: ambiguous edit {old!r}")
+        source = original.replace(old, new).encode()
+        before, token, after = location.encode().split(b"|")
+        anchor = before + token + after
+        if source.count(anchor) != 1:
+            raise RuntimeError(f"{name}: ambiguous diagnostic location {location!r}")
+        begin = source.index(anchor) + len(before)
+        expected = f"{code} {begin} {begin + len(token)}\n".encode()
+        path = root / f"{name}-invalid.lsyn"
+        path.write_bytes(source)
+        result = subprocess.run([emit, path, "--check"], capture_output=True, timeout=30)
+        if (result.returncode, result.stdout, result.stderr) != (3, b"", expected):
+            raise RuntimeError(f"{name}: expected {expected!r} at {location!r}, got {result}")
+        print(name, code, location, "rejected as expected")
+
+
 archive = subprocess.check_output([nm, "-A", "-u", runtime], text=True, timeout=15)
 for unit in ("process_runner", "bigint", "blob", "list", "tasks", "console", "cancel_probe"):
     member = f"{unit}.cpp.o"
     check_imports(member, "\n".join(line for line in archive.splitlines() if member in line), unit=unit)
 
 with tempfile.TemporaryDirectory() as work:
+    check_rejections(Path(work))
     for level in ("O0", "O2"):
         for name in cases:
             run_case(Path(work), name, level)

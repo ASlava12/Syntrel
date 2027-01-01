@@ -1636,6 +1636,7 @@ class Parser {
         if (calls.size()<2 || calls.size()>16) fail("E_TASK","expected 2 to 16 tasks",start);
         require("(");
         TaskJoins joins;
+        Span first_question;
         std::vector<Span> join_sites;
         for (std::size_t i=0;i<handles.size();++i) {
             if (i) require(",");
@@ -1644,7 +1645,10 @@ class Parser {
             auto task=name();
             if (task.text!=handles[i]) fail("E_TASK","join each task once in spawn order; expected "+handles[i],task);
             require(")");
-            if (take("?")) joins.checked|=1u<<i;
+            if (take("?")) {
+                if (!joins.checked) first_question=span(tokens_[pos_-1]);
+                joins.checked|=1u<<i;
+            }
             join_sites.push_back({file_,join.begin,tokens_[pos_-1].end});
         }
         require(")"); end_line(); require(Kind::Dedent,"expected end of task group");
@@ -1652,7 +1656,7 @@ class Parser {
         result.labels=std::move(handles);
         result.label_spans=std::move(join_sites);
         result.joins=joins;
-        if (joins.checked) return {ExprKind::Propagate,{std::move(result)},{},{},span(start)};
+        if (joins.checked) return {ExprKind::Propagate,{std::move(result)},{},{},std::move(first_question)};
         return result;
     }
     std::optional<Stmt> statement() {

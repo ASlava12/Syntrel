@@ -120,7 +120,7 @@ foreach(module text bytes numbers json csv result option list collections reader
     list(APPEND sdk_inputs "share/syntrel/stdlib/std/${module}.lsyn")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
     file(READ "${source}" content)
-    string(APPEND std_sources "{\"std.${module}\",R\"lang_std(${content})lang_std\"},\n")
+    string(APPEND std_sources "{\"std.${module}\",embedded_source(R\"lang_std(${content})lang_std\")},\n")
 endforeach()
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/std_sources.inc" CONTENT "@std_sources@" @ONLY)
 # Keep the release descriptor identical in the CLI and the installed SDK.

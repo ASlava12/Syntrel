@@ -12,16 +12,20 @@
 #include <iostream>
 
 int main(int argc,char** argv) try {
+    // Check negative twins with the exact frontend used for instrumented
+    // programs. Keep backend and process failures distinct from rejection.
+    const bool check=argc==3 && std::string_view(argv[2])=="--check";
     const bool probe=argc==6 && std::string_view(argv[5])=="cancel";
-    if (argc!=5 && !probe) return 2;
-    const std::string_view mode=argv[4];
+    if (argc!=5 && !probe && !check) return 2;
+    const std::string_view mode=check?"check":argv[4];
     const bool control=mode=="tsan-control";
-    if (!control && mode!="tsan" && mode!="asan") return 2;
+    if (!check && !control && mode!="tsan" && mode!="asan") return 2;
     const bool thread=mode!="asan";
     std::ifstream input(argv[1]);
     if (!input) return 2;
     std::string source(std::istreambuf_iterator<char>{input},{});
     auto verified=lang::hir::compile(lang::frontend::parse(source,argv[1]));
+    if (check) return 0;
     lang::NativeOptions options;
     options.process_limits=lang::ExecutionLimits::application();
     if (std::string_view(argv[2])=="O0") options.optimization=lang::NativeOptimization::O0;
@@ -82,6 +86,13 @@ int main(int argc,char** argv) try {
     out.write(reinterpret_cast<const char*>(bytes.data()),bytes.size());
     out.close();
     return out?0:1;
+} catch (const lang::Diagnostic& error) {
+    if (argc==3 && error.span.file==argv[1]) {
+        std::cerr<<error.code<<' '<<error.span.begin<<' '<<error.span.end<<'\n';
+        return 3;
+    }
+    std::cerr<<error.what()<<'\n';
+    return 1;
 } catch (const std::exception& error) {
     std::cerr<<error.what()<<'\n';
     return 1;
