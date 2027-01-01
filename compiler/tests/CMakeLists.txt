@@ -984,6 +984,10 @@ if(UNIX AND Python3_Interpreter_FOUND)
     add_test(NAME cli_file_limits COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_file_limits.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_file_limits PROPERTIES TIMEOUT 120)
+    add_test(NAME cli_ui_worker COMMAND syntrel test --both tests/worker_test.lsyn)
+    add_test(NAME cli_ui_worker_aot COMMAND syntrel test --aot tests/worker_test.lsyn)
+    set_tests_properties(cli_ui_worker cli_ui_worker_aot PROPERTIES
+        WORKING_DIRECTORY "${PROJECT_SOURCE_DIR}/examples/ui" TIMEOUT 60)
     add_test(NAME cli_ui_local COMMAND "${Python3_EXECUTABLE}" -B
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_ui_local.py" "$<TARGET_FILE:syntrel>")
     set_tests_properties(cli_ui_local PROPERTIES TIMEOUT 90)

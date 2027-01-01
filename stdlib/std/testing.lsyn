@@ -65,3 +65,44 @@ impl Input[Result[Bytes, FileError]] for FileInput:
         val data = self.pending?
         self.pending = None
         return Some(Ok(data))
+
+## Local monotonic milliseconds. No sleeping or global clock override.
+public struct Clock:
+    module var ticks: UInt[64] = 0
+
+extend Clock:
+    function now_ms(borrow self: Self) -> UInt[64]:
+        return self.ticks
+
+    function advance(inout self: Self, ms: UInt[64]):
+        self.ticks += ms
+
+## Script events at absolute clock times, in delivery order.
+public struct Arrival[T]:
+    at_ms: UInt[64]
+    event: T
+
+public struct Network[T]:
+    module script: List[Arrival[T]]
+    module var index: UInt[64] = 0
+
+public function network[T](script: List[Arrival[T]]) -> Network[T]:
+    var last: UInt[64] = 0
+    for item in script:
+        assert item.at_ms >= last
+        last = item.at_ms
+    return Network(script)
+
+extend[T] Network[T]:
+    ## Ready events win ties and a zero timeout only polls.
+    function wait_for(inout self: Self, inout clock: Clock, timeout_ms: UInt[32]) -> Option[T]:
+        val budget = timeout_ms as UInt[64]
+        if case Some(item) = self.script.get(self.index):
+            val now = clock.now_ms()
+            if item.at_ms <= now or item.at_ms - now <= budget:
+                if item.at_ms > now:
+                    clock.advance(item.at_ms - now)
+                self.index += 1
+                return Some(item.event)
+        clock.advance(budget)
+        return None

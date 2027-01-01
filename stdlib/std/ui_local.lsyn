@@ -152,43 +152,99 @@ function preview(data: Bytes) -> Text:
         end -= 1
     return ""
 
+const WORKER_TIMEOUT_MS: UInt[32] = 15000
+
+## Pure transitions shared by the local dialog and scripted tests.
+public struct WorkerRun:
+    started_ms: UInt[64]
+    module var data: Bytes = b""
+
+public enum WorkerStep:
+    Wait(ms: UInt[32])
+    Done(reply: Reply)
+
+public enum Control:
+    Page
+    Progress
+    Stale
+    Finish(reply: Reply)
+    Conflict
+
+extend WorkerRun:
+    function partial(borrow self: Self) -> Text:
+        return preview(self.data)
+
+    function poll(inout self: Self, now_ms: UInt[64], event: child.Event) -> WorkerStep:
+        val elapsed = now_ms - self.started_ms
+        if elapsed >= (WORKER_TIMEOUT_MS as UInt[64]):
+            return WorkerStep.Done(Reply.Failed(ProcessError.TimedOut))
+        match event:
+            case child.Event.Finished(status):
+                match self.data.decode_utf8():
+                    case Ok(answer):
+                        return WorkerStep.Done(Reply.Finished(answer, status))
+                    case Err(_):
+                        return WorkerStep.Done(Reply.InvalidText)
+            case child.Event.Data(block):
+                self.data = self.data + block
+                return WorkerStep.Wait(0)
+            case child.Event.Pending:
+                val left = (WORKER_TIMEOUT_MS as UInt[64]) - elapsed
+                if left < 20:
+                    return WorkerStep.Wait(left.try_as::[UInt[32]]().ok().value_or(0))
+                return WorkerStep.Wait(20)
+
+    function control(borrow self: Self, now_ms: UInt[64], revision: UInt[64], line: Bytes, body: Bytes) -> Control:
+        if line == b"GET / HTTP/1.1":
+            return Control.Page
+        if line == f"GET /progress/{revision} HTTP/1.1".encode_utf8():
+            return Control.Progress
+        if line.starts_with(b"GET /progress/"):
+            return Control.Stale
+        if line == f"POST /stop/{revision} HTTP/1.1".encode_utf8() and body.is_empty():
+            if now_ms - self.started_ms >= (WORKER_TIMEOUT_MS as UInt[64]):
+                return Control.Finish(Reply.Failed(ProcessError.TimedOut))
+            return Control.Finish(Reply.Stopped(self.partial()))
+        return Control.Conflict
+
+function elapsed_ms(start_ns: UInt[64]) -> UInt[64]:
+    return (net.monotonic_ns() - start_ns) // 1000000
+
 function generate(borrow server: net.Server, inout pending: Map[UInt[64], reader.HeaderBuffer[Head, Unit]], host: Text, title: Text, worker: Worker, revision: UInt[64], message: Text) -> Result[Reply, net.Error]:
-    match child.start(worker.path, stdin = message.encode_utf8(), timeout_ms = Some(15000), max_output_bytes = 16384):
+    val start_ns = net.monotonic_ns()
+    var run = WorkerRun(0)
+    match child.start(worker.path, stdin = message.encode_utf8(), timeout_ms = Some(WORKER_TIMEOUT_MS), max_output_bytes = 16384):
         case Err(reason):
             return Ok(Reply.Failed(reason))
         case Ok(stream):
             defer:
                 child.Stream.close(take stream)
-            var data = b""
             while true:
-                var delay: UInt[32] = 0
-                match stream.next(Some(0)):
+                val event = match stream.next(Some(0)):
                     case Err(reason):
                         return Ok(Reply.Failed(reason))
-                    case Ok(child.Event.Finished(status)):
-                        match data.decode_utf8():
-                            case Ok(answer):
-                                return Ok(Reply.Finished(answer, status))
-                            case Err(_):
-                                return Ok(Reply.InvalidText)
-                    case Ok(child.Event.Data(block)):
-                        data = data + block
-                    case Ok(child.Event.Pending):
-                        delay = 20
-                if case Some(event) = server.wait_for(delay)?:
-                    if case Some(req) = receive(server, inout pending, host, event)?:
-                        if req.line == b"GET / HTTP/1.1":
-                            val page = ui.progress(title, message, preview(data), revision, worker.sender, worker.agent, worker.stop)
-                            respond(server, req.peer, "200 OK", page)?
-                        elif req.line == f"GET /progress/{revision} HTTP/1.1".encode_utf8():
-                            respond(server, req.peer, "200 OK", "+" + preview(data), true)?
-                        elif req.line.starts_with(b"GET /progress/"):
-                            respond(server, req.peer, "200 OK", "", true)?
-                        elif req.line == f"POST /stop/{revision} HTTP/1.1".encode_utf8() and req.body.is_empty():
-                            respond(server, req.peer, "303 See Other")?
-                            return Ok(Reply.Stopped(preview(data)))
-                        else:
-                            respond(server, req.peer, "409 Conflict", "Reload the dialog before submitting again.")?
+                    case Ok(value):
+                        value
+                val delay = match run.poll(elapsed_ms(start_ns), event):
+                    case WorkerStep.Done(reply):
+                        return Ok(reply)
+                    case WorkerStep.Wait(ms):
+                        ms
+                if case Some(incoming) = server.wait_for(delay)?:
+                    if case Some(req) = receive(server, inout pending, host, incoming)?:
+                        match run.control(elapsed_ms(start_ns), revision, req.line, req.body):
+                            case Control.Page:
+                                val page = ui.progress(title, message, run.partial(), revision, worker.sender, worker.agent, worker.stop)
+                                respond(server, req.peer, "200 OK", page)?
+                            case Control.Progress:
+                                respond(server, req.peer, "200 OK", "+" + run.partial(), true)?
+                            case Control.Stale:
+                                respond(server, req.peer, "200 OK", "", true)?
+                            case Control.Finish(reply):
+                                respond(server, req.peer, "303 See Other")?
+                                return Ok(reply)
+                            case Control.Conflict:
+                                respond(server, req.peer, "409 Conflict", "Reload the dialog before submitting again.")?
     return Ok(Reply.InvalidText)
 
 ## Run a loopback-only dialog with one shared state, updating it once per accepted revision.

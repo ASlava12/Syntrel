@@ -1,0 +1,74 @@
+from std.testing import Clock, Arrival, network
+from std.ui_local import WorkerRun, WorkerStep, Control, Reply
+from std.child import Event
+
+@test
+function readiness():
+    var clock = Clock()
+    var wire = network([Arrival(5, b"a"), Arrival(5, b"b"), Arrival(7, b"c")])
+    assert wire.wait_for(inout clock, 4).is_none()
+    assert clock.now_ms() == 4
+    assert wire.wait_for(inout clock, 1) == Some(b"a")
+    assert wire.wait_for(inout clock, 0) == Some(b"b")
+    assert wire.wait_for(inout clock, 0).is_none()
+    clock.advance(3)
+    assert wire.wait_for(inout clock, 0) == Some(b"c")
+    assert clock.now_ms() == 8
+
+@test
+function deadline():
+    var run = WorkerRun(50)
+    val done = Event.Finished(ProcessStatus.Exited(0))
+    assert run.poll(15049, Event.Pending) == WorkerStep.Wait(1)
+    assert run.poll(15049, done) == WorkerStep.Done(Reply.Finished("", ProcessStatus.Exited(0)))
+    var late = WorkerRun(50)
+    assert late.control(15050, 7, b"GET /progress/7 HTTP/1.1", b"") == Control.Progress
+    assert late.control(15050, 7, b"POST /stop/6 HTTP/1.1", b"") == Control.Conflict
+    assert late.poll(15050, done) == WorkerStep.Done(Reply.Failed(ProcessError.TimedOut))
+
+@test
+function progress_does_not_extend_deadline():
+    var clock = Clock()
+    var run = WorkerRun(clock.now_ms())
+    var wire = network([Arrival(14980, b"GET /progress/7 HTTP/1.1"), Arrival(14999, b"GET /progress/7 HTTP/1.1"), Arrival(15000, b"POST /stop/7 HTTP/1.1")])
+    assert run.poll(clock.now_ms(), Event.Data(b"first")) == WorkerStep.Wait(0)
+    clock.advance(14960)
+    for i in range(3):
+        val delay = match run.poll(clock.now_ms(), Event.Pending):
+            case WorkerStep.Wait(ms):
+                ms
+            case WorkerStep.Done(_):
+                0 as UInt[32]
+        val line = wire.wait_for(inout clock, delay).value_or(b"")
+        val action = run.control(clock.now_ms(), 7, line, b"")
+        if i < 2:
+            assert action == Control.Progress
+        else:
+            assert action == Control.Finish(Reply.Failed(ProcessError.TimedOut))
+    assert clock.now_ms() == 15000
+
+@test
+function stop_during_character():
+    var clock = Clock()
+    var run = WorkerRun(clock.now_ms())
+    var wire = network([Arrival(10, b"POST /stop/6 HTTP/1.1"), Arrival(11, b"POST /stop/7 HTTP/1.1")])
+    assert run.poll(clock.now_ms(), Event.Data("Aя".encode_utf8()[:2])) == WorkerStep.Wait(0)
+    val stale = wire.wait_for(inout clock, 20).value_or(b"")
+    assert run.control(clock.now_ms(), 7, stale, b"") == Control.Conflict
+    val current = wire.wait_for(inout clock, 20).value_or(b"")
+    assert run.control(clock.now_ms(), 7, current, b"") == Control.Finish(Reply.Stopped("A"))
+
+@test
+function silent_worker():
+    var clock = Clock()
+    var wire = network::[Bytes]([])
+    var run = WorkerRun(clock.now_ms())
+    for i in range(750):
+        match run.poll(clock.now_ms(), Event.Pending):
+            case WorkerStep.Wait(ms):
+                assert ms == 20
+                assert wire.wait_for(inout clock, ms).is_none()
+            case WorkerStep.Done(_):
+                assert false
+    assert clock.now_ms() == 15000
+    assert run.poll(clock.now_ms(), Event.Pending) == WorkerStep.Done(Reply.Failed(ProcessError.TimedOut))

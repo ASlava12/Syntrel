@@ -161,6 +161,7 @@ function no_output():
     # for the host file. A test double never grants access to the latter.
     cases.write_text("""from std.storage import JournalFile, LocalFile, Write
 from std.testing import file
+from std import net
 
 function save[F: JournalFile](inout target: F) -> Result[Bool, FileError]:
     return target.publish(Write.Append(b"data"), 0, b"")
@@ -175,10 +176,23 @@ function memory():
 function disk():
     var target = LocalFile("forbidden.log")
     ignore save(inout target)
+
+@test
+function wall_clock():
+    assert net.monotonic_ns() >= 0
+
+@test
+function socket():
+    match net.client_local():
+        case Ok(client):
+            net.Client.close(take client)
+        case Err(_):
+            pass
 """)
     denied = run("test", "cases.lsyn", status=1)
     assert "PASS cases.lsyn memory" in denied.stdout and "FAIL cases.lsyn disk" in denied.stderr, denied
-    assert "requires I/O" in denied.stderr and not (root / "forbidden.log").exists(), denied
+    assert "FAIL cases.lsyn wall_clock" in denied.stderr and "FAIL cases.lsyn socket" in denied.stderr, denied
+    assert denied.stderr.count("requires I/O") == 3 and not (root / "forbidden.log").exists(), denied
 
     cases.write_text("""type Transform = (Int) -> Int effects []
 

@@ -93,6 +93,8 @@ def smoke(root, work):
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest, name
     ui = root / "share/syntrel/examples/ui"
     run(cli, "check", ui / "dialog.lsyn")
+    worker = run(cli, "test", "--both", ui / "tests/worker_test.lsyn")
+    assert b"silent_worker" in worker.stdout and b"5 passed" in worker.stdout, worker
     page = run(cli, "start", ui / "transcript.lsyn", stdin=(ui / "messages.jsonl").read_bytes()).stdout
     assert page.count(b"<article>") == 4 and b"&lt;button&gt;" in page
     portable = root / "share/syntrel/examples/portable"

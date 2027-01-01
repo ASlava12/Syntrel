@@ -56,6 +56,8 @@ function(install_sdk_tutorial)
         "${PROJECT_SOURCE_DIR}/examples/ui/dialog.lsyn"
         "${PROJECT_SOURCE_DIR}/examples/ui/messages.jsonl"
         DESTINATION share/syntrel/examples/ui COMPONENT SDK)
+    install(FILES "${PROJECT_SOURCE_DIR}/examples/ui/tests/worker_test.lsyn"
+        DESTINATION share/syntrel/examples/ui/tests COMPONENT SDK)
     # Keep runnable protocol examples and their local package dependencies together.
     set(protocol "${PROJECT_SOURCE_DIR}/examples/protocol")
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${protocol}/standards/README.md")
