@@ -112,6 +112,23 @@ jobs:
           done
           exit "$status"
 
+      - name: Export Windows x64 task probe
+        if: runner.os == 'Linux' && steps.safety.outcome == 'success'
+        run: |
+          set -eu
+          mkdir -p build/windows-memory
+          build/compiler/syntrel emit-object compiler/tests/fixtures/task_borrow.lsyn trial \
+            build/windows-memory/trial.obj windows-x64 --report
+          cp build/safety-matrix.json build/windows-memory/
+
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Linux' && steps.safety.outcome == 'success'
+        with:
+          name: windows-memory-input
+          path: build/windows-memory
+          if-no-files-found: error
+          retention-days: 1
+
       # Keep the general suite independent of the safety result (ADR 353, 1340).
       - name: Test
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
@@ -161,5 +178,25 @@ jobs:
             ctest-results.xml
             build/sanitizers.xml
             build/safety-matrix.json
+          if-no-files-found: warn
+          retention-days: 14
+
+  windows-memory:
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-memory-input
+          path: windows-memory
+      - name: Run Windows x64 memory and task ABI checks with MSVC
+        run: python compiler/check-task-target.py windows-memory --windows-native
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-memory-results
+          path: windows-memory/safety-matrix.json
           if-no-files-found: warn
           retention-days: 14

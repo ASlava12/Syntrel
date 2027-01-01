@@ -105,8 +105,23 @@ def main():
                        help="use QEMU with Zig on the host for mips, mipsle and ppc64, GNU cross tools otherwise")
     group.add_argument("--qemu-arm", dest="qemu", action="store_const", const="arm", help="alias for --qemu arm")
     parser.add_argument("--linux-arm64-image", help="run tools in an existing local Linux ARM64 Docker image")
+    group.add_argument("--wine", choices=("arm64", "x64"), help="test a Windows GNU object using Zig and Wine")
+    parser.add_argument("--wine-image", help="local Debian image with /usr/lib/wine/wine64")
+    group.add_argument("--windows-native", action="store_true", help="link an audited trial.obj on Windows with MSVC")
     args = parser.parse_args()
-    if args.qemu:
+    if bool(args.wine) != bool(args.wine_image):
+        parser.error("--wine and --wine-image must be used together")
+    if args.linux_arm64_image and (args.wine or args.windows_native):
+        parser.error("--linux-arm64-image is only for Linux targets")
+    if args.windows_native:
+        arch = {"amd64": "x64", "arm64": "arm64"}.get(platform.machine().lower())
+        if platform.system() != "Windows" or not arch:
+            parser.error("native MSVC tests require a Windows x64 or ARM64 host")
+        target, runner = "windows-" + arch, "windows/msvc"
+    elif args.wine:
+        arch = args.wine
+        target, runner = "windows-" + arch + "-gnu", "container/wine64"
+    elif args.qemu:
         profiles = ZIG_QEMU if args.qemu in ZIG_QEMU else QEMU
         target, runner = "linux-" + args.qemu, profiles[args.qemu][1]
         if args.linux_arm64_image:
@@ -124,20 +139,36 @@ def main():
     path = build / "safety-matrix.json"
     matrix = json.loads(path.read_text())
     cli = build / "compiler/syntrel"
-    if matrix["cli_sha256"] != digest(cli) or matrix["revision"] != os.getenv("GITHUB_SHA"):
+    if matrix["revision"] != os.getenv("GITHUB_SHA") or (
+            not args.windows_native and matrix["cli_sha256"] != digest(cli)):
         parser.error("compiler or revision changed, regenerate the safety matrix")
     row = matrix["targets"][target]
+    if args.wine or args.windows_native:
+        cpu = {"arm64": "aarch64", "x64": "x86_64"}[arch]
+        triple = cpu + ("-w64-windows-gnu" if args.wine else "-pc-windows-msvc")
+        if row["triple"] != triple:
+            parser.error(f"{target}: expected {triple} in safety matrix")
     if row["object"] != "emitted":
         parser.error(f"{target}: missing audited object")
     row.update(blob_runtime="not_run", runtime="not_run", aot="not_run", runner=runner, sanitized=False)
     path.write_text(json.dumps(matrix, indent=2) + "\n")
     with tempfile.TemporaryDirectory(dir=build) as temp:
-        obj = Path(temp) / "trial.o"
-        subprocess.run([cli, "emit-object", ROOT / "tests/fixtures/task_borrow.lsyn", "trial", obj,
-                        target, "--report"], check=True, stdout=subprocess.PIPE, timeout=60)
+        if args.windows_native:
+            obj = build / "trial.obj"
+        else:
+            obj = Path(temp) / "trial.o"
+            subprocess.run([cli, "emit-object", ROOT / "tests/fixtures/task_borrow.lsyn", "trial", obj,
+                            target, "--report"], check=True, stdout=subprocess.PIPE, timeout=60)
         if digest(obj) != row["object_sha256"]:
             parser.error("object changed, regenerate the safety matrix")
-        result = execute(obj, args.qemu, args.linux_arm64_image)
+        if args.wine or args.windows_native:
+            import windows_memory
+            if args.wine:
+                result = windows_memory.wine(obj, args.wine, args.wine_image, Path(temp))
+            else:
+                result = windows_memory.native(obj, arch, Path(temp))
+        else:
+            result = execute(obj, args.qemu, args.linux_arm64_image)
         try:
             record(row, result)
         finally:

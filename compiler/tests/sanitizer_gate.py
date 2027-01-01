@@ -1,10 +1,14 @@
 """Exercise the sanitizer result gate with tiny real CTest projects."""
 from pathlib import Path
+from types import SimpleNamespace
+import contextlib
+import io
+import platform
 import json
 import os
 import runpy
 import subprocess
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import sys
 import tempfile
 
@@ -178,3 +182,60 @@ with tempfile.TemporaryDirectory() as work:
     assert results["linux-arm64"] == untouched
     assert results["linux-s390x"]["runner"] == "container/qemu-s390x"
     assert all(results["linux-s390x"][key] == "passed" for key in untouched)
+
+    # Validate COFF and the console PE before running any Windows probe.
+    windows = runpy.run_path(str(gate.with_name("windows_memory.py")))
+    check_machine = windows["check_machine"]
+    pe = bytearray(256)
+    pe[:2] = b"MZ"
+    pe[60:64] = (64).to_bytes(4, "little")
+    pe[64:70] = b"PE\0\0\x64\x86"
+    pe[88:90] = b"\x0b\x02"
+    pe[156:158] = b"\x03\0"
+    exe = root / "probe.exe"
+    exe.write_bytes(pe)
+    check_machine(exe, "x64", executable=True)
+    for contents, arch in [(pe, "arm64"), (pe[:90], "x64"), (pe[:156] + b"\x02\0", "x64"),
+                           (pe[:88] + b"\x0b\x01" + pe[90:], "x64")]:
+        exe.write_bytes(contents)
+        try:
+            check_machine(exe, arch, executable=True)
+        except ValueError:
+            pass
+        else:
+            raise AssertionError("invalid Windows binary accepted")
+
+    # A GNU row must not satisfy a request for the MSVC ABI. Verify the
+    # producer's revision and object digest before invoking the linker.
+    trial = root / "trial.obj"
+    trial.write_bytes(b"\x64\x86" + bytes(18))
+    check_machine(trial, "x64")
+    msvc = dict(guest, triple="x86_64-pc-windows-msvc", object_sha256=target["digest"](trial))
+    revision = os.getenv("GITHUB_SHA")
+    native = Mock(return_value=subprocess.CompletedProcess([], 0, blob + both))
+    argv = ["check-task-target.py", str(root), "--windows-native"]
+    with patch.object(sys, "argv", argv), patch.object(platform, "system", return_value="Windows"), \
+            patch.object(platform, "machine", return_value="AMD64"), \
+            patch.dict(sys.modules, windows_memory=SimpleNamespace(native=native)):
+        for rev, row, reason in [
+            ("different-revision", msvc, "revision changed"),
+            (revision, dict(msvc, triple="x86_64-w64-windows-gnu"), "expected x86_64-pc-windows-msvc"),
+            (revision, dict(msvc, object_sha256="changed"), "object changed"),
+            (revision, msvc, None),
+        ]:
+            matrix.write_text(json.dumps(dict(revision=rev, targets={"windows-x64": row,
+                                                                      "windows-x64-gnu": untouched})))
+            errors = io.StringIO()
+            try:
+                with contextlib.redirect_stderr(errors):
+                    target["main"]()
+            except SystemExit as error:
+                assert error.code == 2 and reason and reason in errors.getvalue(), errors.getvalue()
+                native.assert_not_called()
+            else:
+                assert reason is None
+                native.assert_called_once()
+                results = json.loads(matrix.read_text())["targets"]
+                assert results["windows-x64-gnu"] == untouched
+                assert results["windows-x64"]["runner"] == "windows/msvc"
+                assert all(results["windows-x64"][key] == "passed" for key in untouched)
