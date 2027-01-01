@@ -9,7 +9,8 @@ import tempfile
 mode, emit, cxx, nm, runtime = sys.argv[1:]
 fixtures = Path(__file__).parent / "fixtures"
 env = os.environ.copy()
-cases = {"task_boundary": b"", "task_take": b"", "task_resource_cleanup": b"failed\nsuccess\n"}
+cases = {"task_boundary": b"", "task_borrow": b"", "task_take": b"",
+         "task_resource_cleanup": b"failed\nsuccess\n"}
 if mode == "asan":
     from resource_exit_cases import resource_cases
 
@@ -103,6 +104,16 @@ def run_case(root, name, level, *, control=False, probe=False):
 # Each source below also runs as a valid instrumented program at O0 and O2.
 # The two vertical bars mark the exact diagnostic span in the edited source.
 rejections = [
+    ("task_borrow", 'read(borrow parcel) + "!"', "consume(take parcel)",
+     "E_ACCESS", "second = group.spawn(() => consume(take |parcel|))"),
+    ("task_borrow", 'read(borrow parcel) + "!"', 'consume(take parcel) + "!"',
+     "E_ACCESS", '=> consume(take |parcel|) + "!"'),
+    ("task_borrow", "read(borrow parcel))", "consume(take parcel))",
+     "E_MOVE", '=> read(borrow |parcel|) + "!"'),
+    ("task_borrow", "read(borrow input)", "consume(take input)",
+     "E_MOVE", "=> consume(take |input|)"),
+    ("task_borrow", "return Ok(a + b)", "return Ok(a + consume(take input))",
+     "E_MOVE", "return Ok(a + consume(take |input|))"),
     ("task_boundary", "first = group.spawn(() => local(n))", "first = group.spawn(() => apply(f, n))",
      "E_TASK", "=> apply(|f|, n)"),
     ("task_boundary", "first = group.spawn(() => local(n))", "first = group.spawn(() => f(n) + 1)",

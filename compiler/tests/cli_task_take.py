@@ -20,12 +20,27 @@ def run(*args, error=None):
 with tempfile.TemporaryDirectory() as work:
     app = Path(work) / "app"
     boundary = fixture.with_name("task_boundary.lsyn")
-    for program in (fixture, fixture.with_name("task_scalar_join.lsyn"), boundary):
+    borrowed = fixture.with_name("task_borrow.lsyn")
+    for program in (fixture, fixture.with_name("task_scalar_join.lsyn"), boundary, borrowed):
         run(cli, "start", program)
         run(cli, "start-jit", program)
         run(cli, "build", "-O2", program, app)
         run(app)
     src = Path(work) / "bad.lsyn"
+    readers = borrowed.read_text()
+    for replacement in ("consume(take parcel)", 'consume(take parcel) + "!"', "parcel |> take consume"):
+        src.write_text(readers.replace('read(borrow parcel) + "!"', replacement))
+        err = run(cli, "check", src, error="E_ACCESS")
+        assert "another task borrows this value until the group finishes" in err, err
+        assert "conflicting place reserved here" in err and "=> read(borrow parcel)" in err, err
+    # Two arguments of a single worker are checked before the sibling loan starts.
+    same_call = readers.replace("function local():", """function both(borrow a: Message, take b: Message) -> Text:
+    return a.body + b.body
+
+function local():""")
+    src.write_text(same_call.replace("read(borrow parcel))", "both(borrow parcel, take parcel))"))
+    err = run(cli, "check", src, error="E_ACCESS")
+    assert "another task" not in err and "conflicting place reserved here" in err, err
     for expression, message in [
         ("apply(f, n)", "task input cannot contain a callback"),
         ("f(n) + 1", "task input cannot contain a callback"),

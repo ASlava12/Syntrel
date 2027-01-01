@@ -1,0 +1,45 @@
+@noncopyable
+struct Message:
+    body: Text
+
+function read(borrow msg: Message) -> Text:
+    return msg.body
+
+function consume(take msg: Message) -> Text:
+    return msg.body
+
+function inspect(borrow msg: Message, fail: Bool) -> Result[Text, Bool]:
+    if fail:
+        return Err(true)
+    return Ok(msg.body)
+
+function pair(borrow input: Message, fail: Bool) -> Result[Text, Bool]:
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => inspect(borrow input, fail))
+        val second = group.spawn(() => read(borrow input))
+        (group.join(first)?, group.join(second))
+    return Ok(a + b)
+
+function trial(fail: Bool):
+    val input = Message("value")
+    val output = pair(borrow input, fail)
+    val saved = consume(take input)
+    if fail:
+        assert output == Err(true)
+    else:
+        assert output == Ok(saved + saved)
+    assert saved == "value"
+
+trial(false)
+trial(true)
+
+function local():
+    val parcel = Message("local")
+    val (a, b) = with val group = tasks.scope():
+        val first = group.spawn(() => read(borrow parcel))
+        val second = group.spawn(() => read(borrow parcel) + "!")
+        (group.join(first), group.join(second))
+    val saved = consume(take parcel)
+    assert a == saved and b == saved + "!"
+
+local()

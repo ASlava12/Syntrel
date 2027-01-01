@@ -68,7 +68,7 @@ class Checker {
     ResolvedFunction& fn_;
     const Signatures& signatures_;
     Signatures& dependencies_;
-    struct Loan {Place place;Mode mode;bool root_reinit{};};
+    struct Loan {Place place;Mode mode;bool root_reinit{};bool task_borrow{};};
     // Pending reservations protect the logical identity through later
     // argument and RHS evaluation. Ordinary reads can snapshot the value.
     std::vector<Loan> reserved_;
@@ -178,6 +178,10 @@ class Checker {
         return noncopyable_type(type,at,signatures_,dependencies_);
     }
     [[noreturn]] void conflict(const Place& p,const Loan& old) {
+        if (old.task_borrow)
+            throw Diagnostic("E_ACCESS","another task borrows this value until the group finishes. "
+                "Borrow it here too or move the operation after the task group",
+                p.span,{{"conflicting place reserved here",old.place.span}});
         throw Diagnostic("E_ACCESS","exclusive access or ownership transfer overlaps a reserved place; use disjoint locations or separate the operations",
             p.span,{{"conflicting place reserved here",old.place.span}});
     }
@@ -278,6 +282,12 @@ class Checker {
                 indices(*p);
             }
             if (!parent || parent->kind!=ExprKind::TaskScope) release(mark);
+            else {
+                // Only subsequent workers conflict with a sibling task.
+                // Conflicts within this call retain ordinary argument diagnostics.
+                for (auto i=mark;i<reserved_.size();++i)
+                    reserved_[i].task_borrow=reserved_[i].mode==Mode::Borrow;
+            }
             return;
         }
         for (const auto& arg:e.args) expression(arg,&e);
