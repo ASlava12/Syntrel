@@ -363,6 +363,70 @@ void unchanged_payloads() {
     check(!first.pins && !second.pins && !account.live && !syntrel_list_live(c.get()) &&
           !syntrel_list_physical(c.get()),"release unchanged and replaced children");
 }
+void payload_permutations() {
+    struct Probe {int pins=0,retains=0,drops=0;};
+    Probe objects[2];
+    const syntrel_payload_ops ops{
+        [](const void*)->uint64_t{return 1;},
+        [](void* p){auto& b=*static_cast<Probe*>(p);++b.pins;++b.retains;},
+        [](void*,void* p){auto& b=*static_cast<Probe*>(p);--b.pins;++b.drops;}
+    };
+    syntrel_payload_account account{16,0,0};
+    const syntrel_payload_domain blobs{objects,&account,&ops,1};
+    auto c=context(1,512,UINT64_MAX,nullptr,&blobs);
+    std::array<syntrel_list_leaf,5> leaves{};
+    for (unsigned i=0;i<5;++i) leaves[i]={i*sizeof(Probe*),SYNTREL_PAYLOAD_BLOB};
+    using Row=std::array<Probe*,4>;
+    const syntrel_list_descriptor d{sizeof(Row),160,4,leaves.data(),[](const uint8_t*)->uint64_t{return 4;}};
+    auto decode=[&](unsigned code) {
+        Row row{};
+        for (auto& field:row) {
+            if (code%3) field=&objects[code%3-1];
+            code/=3;
+        }
+        return row;
+    };
+    for (unsigned i=0;i<81;++i) for (unsigned j=0;j<81;++j) {
+        auto from=decode(i),to=decode(j);
+        auto* list=syntrel_list_create(c.get(),&d,bytes(from),1,1);
+        for (auto& obj:objects) obj.retains=obj.drops=0;
+        check(list && syntrel_list_replace_cow(c.get(),list,0,bytes(to),1)==list &&
+              load<Row>(list,0)==to,"permutation content");
+        for (auto& obj:objects) {
+            int before=0,after=0;
+            for (auto p:from) before+=p==&obj;
+            for (auto p:to) after+=p==&obj;
+            check(obj.pins==after && obj.retains==(after>before?after-before:0) &&
+                  obj.drops==(before>after?before-after:0),"permutation occurrence delta");
+        }
+        release(c.get(),ref(list));
+        check(!account.live && !objects[0].pins && !objects[1].pins,"permutation release");
+    }
+    // A fifth changed field must fall back without losing any occurrence.
+    using Wide=std::array<Probe*,5>;
+    const syntrel_list_descriptor wide{sizeof(Wide),192,5,leaves.data(),[](const uint8_t*)->uint64_t{return 5;}};
+    Wide from{objects,objects,objects+1,nullptr,objects+1},to{objects+1,nullptr,objects,objects,objects};
+    auto* list=syntrel_list_create(c.get(),&wide,bytes(from),1,1);
+    check(list && syntrel_list_replace_cow(c.get(),list,0,bytes(to),1)==list &&
+          load<Wide>(list,0)==to && objects[0].pins==3 && objects[1].pins==1,"wide replacement");
+    release(c.get(),ref(list));
+    check(!objects[0].pins && !objects[1].pins && !account.live,"wide release");
+
+    // Equal opaque handle bits across two domains are not interchangeable.
+    syntrel_payload_account big_account{16,0,0};
+    const syntrel_payload_domain big{objects,&big_account,&ops,1};
+    auto typed=context(1,512,UINT64_MAX,&big,&blobs);
+    leaves[0].kind=SYNTREL_PAYLOAD_BIG;
+    Probe shared;
+    Row left{&shared,nullptr,nullptr,nullptr},right{nullptr,&shared,nullptr,nullptr};
+    auto* entry=syntrel_list_create(typed.get(),&d,bytes(left),1,1);
+    check(entry && big_account.live==1 && !account.live,"typed initial charge");
+    check(syntrel_list_replace_cow(typed.get(),entry,0,bytes(right),1)==entry &&
+          !big_account.live && account.live==1 && shared.pins==1 &&
+          shared.retains==2 && shared.drops==1,"same bits in different domains require transfer");
+    release(typed.get(),ref(entry));
+    check(!shared.pins && !account.live && !big_account.live,"typed release");
+}
 void fixed() {
     const syntrel_list_descriptor d{sizeof(uint32_t),36,0,nullptr,[](const uint8_t*)->uint64_t{return 4;}};
     auto c=context(5,1024,4096);
@@ -946,6 +1010,6 @@ void shared_slots() {
 
 }
 int main() {
-    try {cow_remove();cow_insert();cow_updates();unchanged_payloads();cow_append();reserved_append();owned_append();array_repeat();array_slices();fixed();limits();mixed();direct_transfers();atomic_cross_kind();builders();prescan();shared_slots();deep_release();std::cout<<"List runtime: "<<checks<<" checks, 0 failures\n";}
+    try {cow_remove();cow_insert();cow_updates();unchanged_payloads();payload_permutations();cow_append();reserved_append();owned_append();array_repeat();array_slices();fixed();limits();mixed();direct_transfers();atomic_cross_kind();builders();prescan();shared_slots();deep_release();std::cout<<"List runtime: "<<checks<<" checks, 0 failures\n";}
     catch (const std::exception& e){std::cerr<<"FAILED: "<<e.what()<<'\n';return 1;}
 }

@@ -25,17 +25,28 @@ def program(n, iterations, case="checked", payload="plain"):
     lines = ["struct Row:"]
     lines += [f"    var f{i}: UInt[64]" for i in fields]
     lines += [f"    {field}" for field, _, _ in extras]
+    if case == "swap":
+        lines += ["    var left: Text", "    var right: Text"]
     # Retain joint writeback in the control. LLVM folds the reflexive
     # comparison, whereas removing the invariant changes the lowering.
     lines += ["    invariant f0 <= f0" if case == "control" else "    invariant f0 <= f1", ""]
     params = ", ".join(f"inout v{i}: UInt[64]" for i in fields)
+    if case == "swap":
+        params += ", inout left: Text, inout right: Text"
     lines.append(f"function bump({params}):")
     lines += [f"    v{i} += 1" for i in fields]
     values = ", ".join(str(i * iterations) for i in fields)
     for _, initial, _ in extras:
         values += ", " + initial
+    if case == "swap":
+        lines += ["    val saved = left", "    left = right", "    right = saved"]
+        values += ', "red", "blue"'
     rows = ", ".join(["initial"] * n)
     args = ", ".join(f"inout rows[indices[{i}]].f{i}" for i in fields)
+    if case == "swap":
+        # One distinct row permutes two handles. With multiple rows, each
+        # of the first two changes one handle and keeps its other fields.
+        args += ", inout rows[indices[0]].left, inout rows[indices[1]].right"
     lines += ["", "@entry", "function main(args: List[Text]):",
               f"    val initial = Row({values})", f"    var rows = [{rows}]",
               f"    var indices: List[UInt[64]] = [{', '.join(map(str, fields))}]",
@@ -48,6 +59,12 @@ def program(n, iterations, case="checked", payload="plain"):
         old = "before[0].f0" if case == "snapshot" else "before"
         lines.append(f"        assert {old} + 1 == rows[0].f0")
     lines += [f"    assert rows[indices[{i}]].f{i} == {(i + 1) * iterations}" for i in fields]
+    if case == "swap":
+        left, right = ("blue", "red") if iterations % 2 else ("red", "blue")
+        lines += [f'    assert rows[indices[0]].left == "{left}"',
+                  f'    assert rows[indices[1]].right == "{right}"',
+                  '    if indices[0] != indices[1]:',
+                  '        assert rows[indices[0]].right == "blue" and rows[indices[1]].left == "red"']
     if extras:
         lines.append(f"    for item in range({n}):")
         lines += [f"        assert rows[item].{test}" for _, _, test in extras]
@@ -110,8 +127,8 @@ if __name__ == "__main__":
                         help="time start or a compiled program, or compare AOT data-cost reports")
     parser.add_argument("--payload", choices=["plain", *PAYLOADS, "mixed"], default="plain",
                         help="additional unchanged fields kept in every row")
-    parser.add_argument("--case", choices=["checked", "control", "scalar", "snapshot"], default="checked",
-                        help="compare a live invariant with a folded control, or retain one scalar vs a list")
+    parser.add_argument("--case", choices=["checked", "control", "scalar", "snapshot", "swap"], default="checked",
+                        help="compare invariants, retained values or swaps of two text fields")
     parser.add_argument("--fields", type=int, nargs="+", default=[4, 8, 16])
     parser.add_argument("--iterations", type=int)
     parser.add_argument("--repeats", type=int, default=5)

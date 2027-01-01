@@ -109,3 +109,31 @@ function edit(i: Int, j: Int):
 
 edit(0, 1)
 edit(1, 1)
+
+struct Rotation:
+    var a: List[Text]
+    var b: List[Text]
+    var c: List[Text]
+    var low: UInt[64]
+    var high: UInt[64]
+    invariant low == high
+
+function rotate(inout a: List[Text], inout b: List[Text], inout c: List[Text]):
+    val saved = a
+    a = b
+    b = c
+    c = saved
+
+function permute(i: Int):
+    val repeated = ["first"]
+    var rows = [Rotation(repeated, ["second"], repeated, 1, 1)]
+    val saved = rows
+    rotate(inout rows[i].a, inout rows[i].b, inout rows[i].c)
+    assert rows[i].a[0] == "second" and rows[i].b[0] == "first"
+    rotate(inout rows[i].a, inout rows[i].b, inout rows[i].c)
+    assert rows[i].c[0] == "second"
+    rows[i].a[0] = "changed"
+    assert rows[i].b[0] == "first" and rows[i].a[0] == "changed"
+    assert saved[i].a[0] == "first" and saved[i].b[0] == "second"
+
+permute(0)

@@ -687,7 +687,11 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
     // A unique slot already pins each occurrence, including duplicates.
     // Compare handles at the same typed offset, never charges or slot bytes.
     // Even unchanged references count towards the full replacement work.
-    bool changed=false;
+    // Bound the match work and stack space independently of record width.
+    // Save only changed pairs. No pin changes until every check succeeds.
+    constexpr unsigned capacity=4;
+    Ref acquire[capacity],release[capacity];
+    uint64_t changed=0;
     for (uint64_t i=0;i<d->leaf_count;++i) {
         const auto incoming=slot_ref(slot,d->leaves[i]);
         const auto outgoing=slot_ref(old,d->leaves[i]);
@@ -696,10 +700,19 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
         add(after,charge);
         if (incoming.value==outgoing.value) add(before,charge);
         else {
-            changed=true;
+            if (changed<capacity) {
+                acquire[changed]=incoming;
+                release[changed]=outgoing;
+            }
+            ++changed;
             add(before,measure(c,outgoing));
         }
     }
+    // A swap preserves both the live charges and the existing pins.
+    // The two positions must belong to the same payload domain.
+    if (changed==2 && acquire[0].kind==acquire[1].kind &&
+        acquire[0].value==release[1].value && acquire[1].value==release[0].value)
+        changed=0;
     if (changed) {
         if (auto code=preflight(c,after,before,post);code!=SYNTREL_OK) return fail(c,code);
     }
@@ -725,9 +738,27 @@ syntrel_list* syntrel_list_replace_cow(syntrel_list_context* c,syntrel_list* a,i
         a->wire_bytes=sat_add(a->wire_bytes-d->encoded_size(old),d->encoded_size(slot));
     }
     if (changed) {
-        // Pin first: the incoming element may reference the outgoing one.
-        each_leaf(d,slot,[&](Ref r){pin(c,r);});
-        each_leaf(d,old,[&](Ref r){unpin(c,r);});
+        // A moved handle keeps one existing pin per matched occurrence.
+        // Match by domain as well as address, including repeated handles.
+        // Acquire every new owner before releasing any previous one.
+        if (changed==1) {
+            pin(c,acquire[0]);
+            unpin(c,release[0]);
+        } else if (changed<=capacity) {
+            for (uint64_t i=0;i<changed;++i) {
+                if (!acquire[i].value) continue;
+                for (uint64_t j=0;j<changed;++j) {
+                    if (acquire[i].value!=release[j].value || acquire[i].kind!=release[j].kind) continue;
+                    acquire[i].value=release[j].value=nullptr;
+                    break;
+                }
+            }
+            for (uint64_t i=0;i<changed;++i) pin(c,acquire[i]);
+            for (uint64_t i=0;i<changed;++i) if (release[i].value) unpin(c,release[i]);
+        } else {
+            each_leaf(d,slot,[&](Ref r){pin(c,r);});
+            each_leaf(d,old,[&](Ref r){unpin(c,r);});
+        }
         a->charge.bigint-=before.bigint;a->charge.blob-=before.blob;a->charge.list-=before.list;
         add(a->charge,after);
         commit(c,post);
