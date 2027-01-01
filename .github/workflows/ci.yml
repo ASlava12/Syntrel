@@ -65,20 +65,36 @@ jobs:
         run: |
           set -eu
           cmake -S . -B build -G Ninja \
+            -DLANG_ASAN_RUNTIME=ON -DLANG_TSAN_RUNTIME=ON \
+            -DLANG_ASAN_AOT=ON -DLANG_TSAN_AOT=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER="$CXX" \
             -DLLVM_DIR="$("$LLVM_CONFIG" --cmakedir)"
 
       - name: Build
+        id: build
         run: cmake --build build --parallel 4
 
-      # Tests are reported, not enforced, outside release tags (ADR 353).
+      - name: Runtime and AOT memory safety
+        id: safety
+        timeout-minutes: 20
+        env:
+          CTEST_PARALLEL_LEVEL: "2"
+        run: |
+          set -eu
+          llvm_bin=$("$LLVM_CONFIG" --bindir)
+          export PATH="$llvm_bin:$PATH"
+          python3 compiler/check-sanitizers.py build
+
+      # Keep the general suite independent of the safety result (ADR 353, 1340).
       - name: Test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: tests
         continue-on-error: true
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error \
-            --output-junit ctest-results.xml
+            -E '^(runtime_asan_ubsan|runtime_tsan|aot_asan|aot_tsan)$' \
+            --output-junit "$GITHUB_WORKSPACE/ctest-results.xml"
 
       - name: ARMv7 and MIPS under QEMU
         id: routers
@@ -93,29 +109,16 @@ jobs:
           sh compiler/run-arm-check.sh build/frame-arm.o
           CLANG=clang-23 LD_LLD=ld.lld-23 sh examples/portable/mips/check.sh build/compiler/syntrel
 
-      - name: Runtime ASan and UBSan
-        id: asan
-        continue-on-error: true
-        timeout-minutes: 10
-        run: compiler/run-runtime-sanitizers.sh
-
-      - name: Runtime TSan
-        id: tsan
-        continue-on-error: true
-        timeout-minutes: 10
-        run: compiler/run-runtime-sanitizers.sh --thread
-
       - name: Summarise
         if: always()
         run: |
           {
             echo "### ${{ matrix.os }}"
             echo ""
-            echo "Build: ${{ job.status }}"
+            echo "Build: ${{ steps.build.outcome }}"
+            echo "Runtime and AOT safety: ${{ steps.safety.outcome }}"
             echo "Tests: ${{ steps.tests.outcome }} (non-blocking)"
             echo "ARMv7 and MIPS under QEMU: ${{ steps.routers.outcome }} (non-blocking)"
-            echo "Runtime ASan and UBSan: ${{ steps.asan.outcome }} (non-blocking)"
-            echo "Runtime TSan: ${{ steps.tsan.outcome }} (non-blocking)"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload test log
@@ -126,5 +129,6 @@ jobs:
           path: |
             build/Testing/Temporary/LastTest.log
             ctest-results.xml
+            build/sanitizers.xml
           if-no-files-found: warn
           retention-days: 14

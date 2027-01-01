@@ -550,6 +550,9 @@ add_test(NAME cli_collections COMMAND "${CMAKE_COMMAND}"
 
 find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
+    add_test(NAME sanitizer_gate COMMAND "${Python3_EXECUTABLE}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/sanitizer_gate.py")
+    set_tests_properties(sanitizer_gate PROPERTIES TIMEOUT 90)
     add_test(NAME cli_repl_modules COMMAND "${Python3_EXECUTABLE}"
         "${CMAKE_CURRENT_SOURCE_DIR}/cli_repl_modules.py"
         "$<TARGET_FILE:syntrel>" "${CMAKE_CURRENT_BINARY_DIR}")

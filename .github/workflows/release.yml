@@ -89,20 +89,37 @@ jobs:
         run: |
           set -eu
           cmake -S . -B build -G Ninja \
+            -DLANG_ASAN_RUNTIME=ON -DLANG_TSAN_RUNTIME=ON \
+            -DLANG_ASAN_AOT=ON -DLANG_TSAN_AOT=ON \
             -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_CXX_COMPILER="$CXX" \
             -DLLVM_DIR="$("$LLVM_CONFIG" --cmakedir)"
 
       - name: Build
+        id: build
         run: cmake --build build --parallel 4
 
-      # Release candidates keep tests advisory; a stable release is gated by them.
+      - name: Runtime and AOT memory safety
+        id: safety
+        continue-on-error: ${{ needs.meta.outputs.prerelease == 'true' }}
+        timeout-minutes: 20
+        env:
+          CTEST_PARALLEL_LEVEL: "2"
+        run: |
+          set -eu
+          llvm_bin=$("$LLVM_CONFIG" --bindir)
+          export PATH="$llvm_bin:$PATH"
+          python3 compiler/check-sanitizers.py build
+
+      # Keep the general suite independent of the safety result (ADR 353, 1340).
       - name: Test
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         id: tests
         continue-on-error: ${{ needs.meta.outputs.prerelease == 'true' }}
         run: |
           ctest --test-dir build --output-on-failure --no-tests=error \
-            --output-junit ctest-results.xml
+            -E '^(runtime_asan_ubsan|runtime_tsan|aot_asan|aot_tsan)$' \
+            --output-junit "$GITHUB_WORKSPACE/ctest-results.xml"
 
       - name: Stage and verify SDK
         run: |
@@ -121,6 +138,7 @@ jobs:
           {
             echo "### ${{ matrix.target }}"
             echo ""
+            echo "Runtime and AOT safety: ${{ steps.safety.outcome }}"
             echo "Tests: ${{ steps.tests.outcome }}"
             echo "Prerelease: ${{ needs.meta.outputs.prerelease }}"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -133,6 +151,7 @@ jobs:
             syntrel-sdk-*.tar.gz
             sdk-version.json
             ctest-results.xml
+            build/sanitizers.xml
             build/Testing/Temporary/LastTest.log
           if-no-files-found: warn
           retention-days: 30
