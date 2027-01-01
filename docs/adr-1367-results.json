@@ -1,0 +1,513 @@
+{
+  "revision": null,
+  "cli_sha256": "a8d5067ed3c06e64a378b59df1586a344b9d614dbf62b43ab78fcdae72925d5f",
+  "probe": "task_borrow.lsyn:trial",
+  "host": {
+    "system": "Darwin",
+    "machine": "arm64",
+    "ctest_exit": 0,
+    "tests": {
+      "runtime_asan_ubsan": "passed",
+      "runtime_tsan": "passed",
+      "aot_asan": "passed",
+      "native_result_asan": "passed",
+      "aot_tsan": "passed"
+    }
+  },
+  "targets": {
+    "js-wasm": {
+      "triple": "wasm32-unknown-unknown",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 4687,
+      "object_sha256": "1645487e5f790f2c7a38fed9758c74ad680e1653bffcdfbecf05ddc7535ebe19"
+    },
+    "wasip1-wasm": {
+      "triple": "wasm32-unknown-wasi",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 4687,
+      "object_sha256": "1645487e5f790f2c7a38fed9758c74ad680e1653bffcdfbecf05ddc7535ebe19"
+    },
+    "plan9-386": {
+      "triple": "i686-unknown-plan9",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6276,
+      "object_sha256": "90e04d743925d78a2990cba2c0de3f2a74d48be14f6ff13bbf9e3dbd203ef79f"
+    },
+    "plan9-x64": {
+      "triple": "x86_64-unknown-plan9",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6208,
+      "object_sha256": "9d42f53fa639e08823a97ce9169f3a39019728a7a02a95bfbc227c32bd12d8ce"
+    },
+    "plan9-arm": {
+      "triple": "armv7-unknown-plan9-eabi",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6552,
+      "object_sha256": "b14d4d245df35cb0ea0f0332a77fb642edd7ed83d29d747437ae95622efa352d"
+    },
+    "macos-arm64": {
+      "triple": "arm64-apple-macosx11.0",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 5552,
+      "object_sha256": "8c0238c86b8d2b582b1d47e855f0e719f948231440f20ca96a3b41a2002a5b93",
+      "runner": "native",
+      "sanitized": false
+    },
+    "macos-x64": {
+      "triple": "x86_64-apple-macosx11.0",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5328,
+      "object_sha256": "d38384067e3425c793d49f7b1c5bfd647e0d1da18b69e087be83ebf4925de921"
+    },
+    "linux-386": {
+      "triple": "i686-unknown-linux-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 7144,
+      "object_sha256": "4be47e066974c948c9cd8cae0a4bc7fcb426d459c8ecc8910b21bb9bd6529f67",
+      "runner": "container/qemu-i386",
+      "sanitized": false
+    },
+    "linux-s390x": {
+      "triple": "s390x-unknown-linux-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 6472,
+      "object_sha256": "3a89a11eb06565b313a40a8112fc449ffcb6b550a0fdfb3bff67c34272167901",
+      "runner": "container/qemu-s390x",
+      "sanitized": false
+    },
+    "linux-arm64": {
+      "triple": "aarch64-unknown-linux-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 6408,
+      "object_sha256": "a4a3846f9256ae1b7bbeede220ec3a28d18c7ddd913e1bf416112babbd5ea88a",
+      "runner": "container",
+      "sanitized": false
+    },
+    "linux-x64": {
+      "triple": "x86_64-unknown-linux-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 6184,
+      "object_sha256": "d6dba90bf66b7edf23cdc060b27fea776d94a7d487160e07f19d402c42d0b902",
+      "runner": "container/qemu-x86_64",
+      "sanitized": false
+    },
+    "linux-arm": {
+      "triple": "armv7-unknown-linux-gnueabihf",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 6536,
+      "object_sha256": "340bb20f53d435f5bf062c283cc308bc178bf4355a607b2982db408619f93a7c",
+      "runner": "container/qemu-arm",
+      "sanitized": false
+    },
+    "android-arm": {
+      "triple": "armv7-unknown-linux-android24",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6472,
+      "object_sha256": "a05a5b3a6902887377d0fefbef8f69b2f3fb1be90219b9bee76aaefe9c4ab47c"
+    },
+    "linux-mips64le": {
+      "triple": "mips64el-unknown-linux-gnuabi64",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 9336,
+      "object_sha256": "cca48d49f9e333bff665afcc9d4693c7caf72a0d1abc1ceaeaed4709bba45daa",
+      "runner": "container/qemu-mips64el",
+      "sanitized": false
+    },
+    "linux-mips64": {
+      "triple": "mips64-unknown-linux-gnuabi64",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 9336,
+      "object_sha256": "0e63f00af9118f7b6fd64d40c1bab9e2d0ddcee9f39720f15b61f3c08668d886",
+      "runner": "container/qemu-mips64",
+      "sanitized": false
+    },
+    "linux-mipsle": {
+      "triple": "mipsel-unknown-linux-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 8864,
+      "object_sha256": "4edbb0008975ec68e4814aa52ea3e25e1617684d20c2fb6e3e7fe0e92e320e64",
+      "runner": "container/qemu-mipsel",
+      "sanitized": false
+    },
+    "linux-mips": {
+      "triple": "mips-unknown-linux-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 8864,
+      "object_sha256": "e032e43b1c9c61733b14c39b2d03a2e55259ad57d718b94a77ecceac4fa197d4",
+      "runner": "container/qemu-mips",
+      "sanitized": false
+    },
+    "riscv64-none": {
+      "triple": "riscv64-unknown-none-elf",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "unsupported",
+      "reason": "error[E_TARGET]: riscv64-unknown-none-elf cannot use runtime blob via trial"
+    },
+    "riscv64-virt": {
+      "triple": "riscv64-virt-none-elf",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "unsupported",
+      "reason": "error[E_TARGET]: riscv64-virt-none-elf cannot use runtime blob via trial"
+    },
+    "linux-riscv64": {
+      "triple": "riscv64-unknown-linux-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 6176,
+      "object_sha256": "e77c6e9b55710edfe5a177a814e35a62dcd9a629082db13dff82d16c97cc3b9d",
+      "runner": "container/qemu-riscv64",
+      "sanitized": false
+    },
+    "linux-loong64": {
+      "triple": "loongarch64-unknown-linux-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 7064,
+      "object_sha256": "470232453a888533ad8246c83c916fe147753c044300b4eb1506b57cf220595f",
+      "runner": "container/qemu-loongarch64",
+      "sanitized": false
+    },
+    "aix-ppc64": {
+      "triple": "powerpc64-ibm-aix7.2.0.0",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6488,
+      "object_sha256": "628870af88824435d93947128eaecfc19804df5c59bc878841e12507d227bdad"
+    },
+    "linux-ppc64": {
+      "triple": "powerpc64-unknown-linux-musl",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 7128,
+      "object_sha256": "190858e4dd16623cc62248072c05c5801f1e4657e29f839b0e0bbf7b578f01ca",
+      "runner": "container/qemu-ppc64",
+      "sanitized": false
+    },
+    "linux-ppc64le": {
+      "triple": "powerpc64le-unknown-linux-gnu",
+      "blob_runtime": "passed",
+      "runtime": "passed",
+      "aot": "passed",
+      "object": "emitted",
+      "object_bytes": 6984,
+      "object_sha256": "51fb096f0cd2c218075cdf7e054348d579202d38fe5b3d8d961e7858670d7be3",
+      "runner": "container/qemu-ppc64le",
+      "sanitized": false
+    },
+    "illumos-x64": {
+      "triple": "x86_64-unknown-solaris",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6104,
+      "object_sha256": "3f4f833a4c9f2c443ff98064a8e1f05bcd1049fd8f2ac048678f2336ceee80a3"
+    },
+    "solaris-x64": {
+      "triple": "x86_64-unknown-solaris2.11",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6104,
+      "object_sha256": "3f4f833a4c9f2c443ff98064a8e1f05bcd1049fd8f2ac048678f2336ceee80a3"
+    },
+    "dragonfly-x64": {
+      "triple": "x86_64-unknown-dragonfly",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184,
+      "object_sha256": "d6dba90bf66b7edf23cdc060b27fea776d94a7d487160e07f19d402c42d0b902"
+    },
+    "freebsd-386": {
+      "triple": "i686-unknown-freebsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6584,
+      "object_sha256": "db41dea0c7dc58b91cd98b12964ec536d38963a0dd07fcb303f9211519e33a98"
+    },
+    "freebsd-x64": {
+      "triple": "x86_64-unknown-freebsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184,
+      "object_sha256": "6351ffbe95e4c7b5517ccfcdaaf06566cd9d19fb91af2deb484974704a8ad6dd"
+    },
+    "freebsd-arm64": {
+      "triple": "aarch64-unknown-freebsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6408,
+      "object_sha256": "b0092199edaeff2a479a4fc10f678d0fc18eea28953380ab2112861c1efe961e"
+    },
+    "netbsd-386": {
+      "triple": "i686-unknown-netbsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6584,
+      "object_sha256": "218b3a3956bccc82f80523aefd55e116c971f9d9d8606dfa919f36a99f4a099e"
+    },
+    "netbsd-x64": {
+      "triple": "x86_64-unknown-netbsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184,
+      "object_sha256": "d6dba90bf66b7edf23cdc060b27fea776d94a7d487160e07f19d402c42d0b902"
+    },
+    "netbsd-arm64": {
+      "triple": "aarch64-unknown-netbsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6408,
+      "object_sha256": "a4a3846f9256ae1b7bbeede220ec3a28d18c7ddd913e1bf416112babbd5ea88a"
+    },
+    "openbsd-386": {
+      "triple": "i686-unknown-openbsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6584,
+      "object_sha256": "72a5426c49bf0bcde9f0e7943d8a42211758a4f9f027382e1a2257701cdbebe4"
+    },
+    "openbsd-x64": {
+      "triple": "x86_64-unknown-openbsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184,
+      "object_sha256": "072411c8f1c285cb645f597bedae40da11005447630011c420160b1eb13a9ca2"
+    },
+    "openbsd-arm64": {
+      "triple": "aarch64-unknown-openbsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6408,
+      "object_sha256": "221e239c5ddaf483721a22ca81c683202d5d8f5181b462e7e000047dce3732cc"
+    },
+    "freebsd-arm": {
+      "triple": "armv7-unknown-freebsd-gnueabihf",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6536,
+      "object_sha256": "8729a7ca9d72ed9b03bbaaa8073cff31dbd9309a09bfc8021f570b4c86d866b8"
+    },
+    "netbsd-arm": {
+      "triple": "armv7-unknown-netbsd-eabihf",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6640,
+      "object_sha256": "8bfa0d6b83759f94bdc6f1a60c23c23f1bbcd130f83df00800428f23003972fc"
+    },
+    "openbsd-arm": {
+      "triple": "armv7-unknown-openbsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6532,
+      "object_sha256": "545437d39c58c912cbb092f351076eff77fa9339bfc1573b804cc278a00407f4"
+    },
+    "openbsd-ppc64": {
+      "triple": "powerpc64-unknown-openbsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 7128,
+      "object_sha256": "f76b9762b654ebbd14200e536a056a48fadb1f96dfef87e6df196f9ef94c0228"
+    },
+    "openbsd-riscv64": {
+      "triple": "riscv64-unknown-openbsd",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6176,
+      "object_sha256": "7811de27f18e672116181b93781e47dadee7187e4596ad9c5f12d54758267adf"
+    },
+    "windows-arm64": {
+      "triple": "aarch64-pc-windows-msvc",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5326,
+      "object_sha256": "273873bd61bdd182aac6466236ccc9ff2595d85164644b7bd5a00816654975a7"
+    },
+    "windows-x64": {
+      "triple": "x86_64-pc-windows-msvc",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5295,
+      "object_sha256": "d21c7e4ac2e9acd244a8fac27fcf75aef3d5d6ffcf8791b351e60923a352aa8f"
+    },
+    "windows-386": {
+      "triple": "i686-w64-windows-gnu",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6286,
+      "object_sha256": "ece0ef1e12f2eaa8975fa6364b3799d2f1b7b28ecff26133e7f48a65c5e11dfc"
+    },
+    "windows-arm64-gnu": {
+      "triple": "aarch64-w64-windows-gnu",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5326,
+      "object_sha256": "273873bd61bdd182aac6466236ccc9ff2595d85164644b7bd5a00816654975a7"
+    },
+    "windows-x64-gnu": {
+      "triple": "x86_64-w64-windows-gnu",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5308,
+      "object_sha256": "25876c8da4f38048aebb7e602b37b6ee8732d31e315f21600a1271767e812867"
+    },
+    "android-386": {
+      "triple": "i686-linux-android24",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 7144,
+      "object_sha256": "4be47e066974c948c9cd8cae0a4bc7fcb426d459c8ecc8910b21bb9bd6529f67"
+    },
+    "android-arm64": {
+      "triple": "aarch64-linux-android24",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6408,
+      "object_sha256": "a4a3846f9256ae1b7bbeede220ec3a28d18c7ddd913e1bf416112babbd5ea88a"
+    },
+    "android-x64": {
+      "triple": "x86_64-linux-android24",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 6184,
+      "object_sha256": "d6dba90bf66b7edf23cdc060b27fea776d94a7d487160e07f19d402c42d0b902"
+    },
+    "ios-arm64": {
+      "triple": "arm64-apple-ios15.0",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5552,
+      "object_sha256": "ee1656d8977bc1a98110391798eb603fd9d2c1474ae834351b0a6c41f0910b8e"
+    },
+    "ios-simulator-arm64": {
+      "triple": "arm64-apple-ios15.0-simulator",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5552,
+      "object_sha256": "434fc418745b8caf5ce023c92a6547c065f18252572f50b554094446fe45f2d8"
+    },
+    "ios-simulator-x64": {
+      "triple": "x86_64-apple-ios15.0-simulator",
+      "blob_runtime": "not_run",
+      "runtime": "not_run",
+      "aot": "not_run",
+      "object": "emitted",
+      "object_bytes": 5056,
+      "object_sha256": "c58770b4c077292afc6714b20356587b5cdffb849fa8a483a99a0191e5a69bdf"
+    }
+  }
+}
