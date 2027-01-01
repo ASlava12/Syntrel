@@ -2020,7 +2020,8 @@ val a = array.fill(0 as UInt[8], 32)
 assert pack(a, 3) == 16
 """, "--blob-bytes", "5")
         assert "2 to 7 bytes on success | may exceed --blob-bytes limit 5" in plan, plan
-        assert "return 2" not in plan and "return 7" not in plan, plan
+        assert "return 2" not in plan and "return 7" in plan, plan
+        assert "branch with the highest estimated size:" in plan and "main.lsyn:4:5" in plan, plan
         for report in profiles():
             assert "Bytes from array (output) | 16 bytes | calls 3 | max 7" in report, report
 
@@ -2645,6 +2646,76 @@ assert pack(block, 3).byte_length() == 3
         assert upper in report and "requires fits(n)" in report and "n == 3 or n == 7" not in report, report
 
     check_bound_sources()
+
+    def check_branch_sources():
+        label = "branch with the highest estimated size:"
+        length = """function encoded_length(n: UInt[64]) -> UInt[64]:
+    if n == 11:
+        return 7
+    return 1 + n * 2
+
+"""
+        packet = """function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires encoded_length(n) <= 7
+    return block.to_bytes(n)
+
+val block = array.fill(65 as UInt[8], 32)
+assert pack(block, 11).byte_length() == 11
+"""
+        for flags in ((), ("--optimize-data",)):
+            report = plan_for(length + packet, "--blob-bytes", "3", *flags)
+            assert "at most 11 bytes" in report and report.count(label) == 1, report
+            assert "condition on this path:" in report and "if n == 11:" in report, report
+            assert "main.lsyn:3:16" in report and "return 7" in report, report
+            assert "return 1 + n * 2" not in report, report
+            assert label not in plan_for(length + packet, "--blob-bytes", "11", *flags)
+        run("start", source)
+        # Another arm may supply a larger argument even with a smaller return.
+        extra = length.replace("    return 1 +", "    if n == 17:\n        return 2\n    return 1 +")
+        report = plan_for(extra + packet, "--blob-bytes", "10")
+        assert "at most 17 bytes" in report and "return 2" in report and "return 7" not in report, report
+        rejected = extra.replace("return 2", "return 8")
+        report = plan_for(rejected + packet, "--blob-bytes", "10")
+        assert "at most 11 bytes" in report and "return 7" in report and "return 8" not in report, report
+        tighter = packet.replace("    return block", "    assert n <= 6\n    return block")
+        report = plan_for(length + tighter.replace("11", "3"), "--blob-bytes", "4")
+        assert "assert n <= 6" in report and label not in report, report
+
+        helper = """function size(flag: Bool) -> UInt[64]:
+    if flag:
+        return 3
+    return 11
+
+"""
+        body = """function pack(borrow block: Array[UInt[8], 32], flag: Bool) -> Bytes:
+    val n: UInt[64] = size(flag)
+    return block.to_bytes(n)
+
+val block = array.fill(65 as UInt[8], 32)
+ignore pack(block, false)
+"""
+        for expr, limit, line in [("size(flag)", 5, "return 11"), ("size(flag) + 1", 6, "return 11"),
+                                  ("20 - size(flag)", 12, "return 3")]:
+            report = plan_for(helper + body.replace("size(flag)", expr), "--blob-bytes", str(limit))
+            assert report.count(label) == 1 and line in report, report
+            run("start", source)
+        for limit in ("2", "11"):
+            assert label not in plan_for(helper + body, "--blob-bytes", limit)
+        tied = helper.replace("return 3", "return 11")
+        assert label not in plan_for(tied + body, "--blob-bytes", "5")
+        rounded = helper.replace("return 3", "return 10") + body.replace("size(flag)", "size(flag) // 2")
+        assert label not in plan_for(rounded, "--blob-bytes", "4")
+        tied_max = helper.replace("    return 11", "    if other:\n        return 11\n    return 11")
+        tied_max = tied_max.replace("size(flag: Bool)", "size(flag: Bool, other: Bool)")
+        tied_max += body.replace("size(flag)", "size(flag, flag)")
+        report = plan_for(tied_max, "--blob-bytes", "5")
+        assert "3 to 11 bytes" in report and label not in report, report
+        for a, b, line in [(3, 11, 5), (11, 3, 3)]:
+            local = body.replace("size(flag)", f"if flag:\n        {a}\n    else:\n        {b}")
+            report = plan_for(local, "--blob-bytes", "5")
+            assert label in report and f"main.lsyn:{line}:9" in report, report
+
+    check_branch_sources()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:

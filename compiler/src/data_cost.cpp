@@ -954,9 +954,14 @@ using BlobFacts=std::unordered_map<Reg,BlobSize>;
 
 // Closed intervals for checked UInt[64] prefix counts. Facts describe values
 // reaching a conversion, never a proof that preceding instructions succeed.
+struct Alternative {
+    const Span* value{};
+    const Span* guard{};
+};
 struct BoundSource {
     const Instruction* condition{};
     const Instruction* formula{};
+    Alternative alternative{};
 };
 
 struct PrefixRange {
@@ -992,6 +997,27 @@ struct PrefixRange {
         }
     }
 };
+// Only a unique extremum identifies an alternative. On a tie neither
+// predecessor is a better explanation, regardless of iteration order.
+void trace_alternative(PrefixRange& range,const PrefixRange& other,
+                       Alternative first,Alternative next) {
+    auto merge=[&](BoundSource& source,bool wins,bool tied) {
+        Alternative site;
+        if (!tied) site=wins?next:(first.value?first:source.alternative);
+        source={nullptr,nullptr,site};
+    };
+    merge(range.lower,other.lo<range.lo,other.lo==range.lo);
+    merge(range.upper,other.hi>range.hi,other.hi==range.hi);
+    range.path.clear();
+}
+
+void include_alternative(PrefixRange& range,const PrefixRange& other,
+                         Alternative first,Alternative next) {
+    trace_alternative(range,other,first,next);
+    range.lo=std::min(range.lo,other.lo);
+    range.hi=std::max(range.hi,other.hi);
+}
+
 using PrefixFacts=std::unordered_map<Reg,PrefixRange>;
 using RegisterTypes=std::unordered_map<Reg,const Type*>;
 
@@ -1015,7 +1041,10 @@ void trace_bounds(const Instruction& test,PrefixFacts& changes,const auto& get) 
     for (auto& [r,v]:changes) {
         auto old=get(r);
         auto changed=[&](BoundSource nested) {
-            return test.op==Op::Call && nested.condition?nested:source;
+            if (test.op==Op::Call && nested.condition) return nested;
+            auto result=source;
+            result.alternative=nested.alternative;
+            return result;
         };
         v.lower=v.lo>old.lo?changed(v.lower):old.lower;
         v.upper=v.hi<old.hi?changed(v.upper):old.upper;
@@ -1023,12 +1052,19 @@ void trace_bounds(const Instruction& test,PrefixFacts& changes,const auto& get) 
 }
 
 void explain_bound(BlobNotes& notes,Reg id,BoundSource source,bool lower,const LengthPath& path) {
-    if (!source.condition) return;
+    if (!source.condition && (lower || !source.alternative.value)) return;
     auto& related=notes.related[id];
-    related.push_back({lower?"lower bound from this condition":"upper bound from this condition",
-                       source.condition->span});
+    if (source.condition)
+        related.push_back({lower?"lower bound from this condition":"upper bound from this condition",
+                           source.condition->span});
     if (source.formula && std::find(path.begin(),path.end(),source.formula)==path.end())
         related.push_back({"calculation used by this condition",source.formula->span});
+    const auto& branch=source.alternative;
+    if (!lower && branch.value && !branch.value->file.empty()) {
+        if (branch.guard && !branch.guard->file.empty() && *branch.guard!=*branch.value)
+            related.push_back({"condition on this path",*branch.guard});
+        related.push_back({"branch with the highest estimated size",*branch.value});
+    }
 }
 
 bool byte_parts(const Type& type) {
@@ -1097,8 +1133,8 @@ bool refine_comparison(Op op,Reg x,Reg y,bool truth,const auto& get,PrefixFacts&
             auto exclude=[&](Reg r,PrefixRange other) {
                 auto v=get(r);
                 if (!other.single() || v.single()) return;
-                if (other.lo==v.lo) ++v.lo;
-                else if (other.lo==v.hi) --v.hi;
+                if (other.lo==v.lo) {++v.lo;v.lower={};}
+                else if (other.lo==v.hi) {--v.hi;v.upper={};}
                 out[r]=v;
             };
             exclude(x,get(y));
@@ -1117,6 +1153,8 @@ bool refine_comparison(Op op,Reg x,Reg y,bool truth,const auto& get,PrefixFacts&
     const unsigned delta=(op==Op::Less || op==Op::Greater)==truth;
     auto a=get(x),b=get(y);
     if (a.lo>b.hi || b.hi-a.lo<delta) return false;
+    if (a.hi>b.hi-delta) a.upper={};
+    if (b.lo<a.lo+delta) b.lower={};
     a.hi=std::min(a.hi,b.hi-delta);
     b.lo=std::max(b.lo,a.lo+delta);
     out[x]=a;
@@ -1158,8 +1196,13 @@ bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const auto& defs
             PrefixFacts args,refined;
             for (auto arg:inst.operands) args[arg]=read(origin(arg));
             if (!analysis->assume(inst,read(r),args,refined)) return false;
-            for (const auto& [arg,bound]:refined)
-                if (!narrow(origin(arg),bound.lo,bound.hi)) return false;
+            for (const auto& [arg,bound]:refined) {
+                auto source=origin(arg);
+                auto prior=read(source);
+                if (!narrow(source,bound.lo,bound.hi)) return false;
+                if (bound.lo>prior.lo) changes.at(source).lower.alternative=bound.lower.alternative;
+                if (bound.hi<prior.hi) changes.at(source).upper.alternative=bound.upper.alternative;
+            }
             continue;
         }
         if (inst.operands.size()!=2) continue;
@@ -1229,6 +1272,8 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
     struct Incoming {
         PrefixFacts values;
         BlobFacts payloads;
+        bool single_path{};
+        const Span* guard{};
         unsigned visits{};
         bool queued{};
     };
@@ -1244,6 +1289,10 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
         for (const auto& block:fn.blocks)
             for (const auto& edge:block.exit.edges) ++predecessors[edge.target];
     }
+    // Only inputs reached without a previous merge are final on first
+    // arrival. Never schedule an extra dataflow visit for diagnostic detail.
+    std::unordered_map<Reg,Alternative> first_arm;
+    inputs[0].single_path=trace;
     inputs[0].values=numbers;
     inputs[0].payloads=blobs;
     // Resolve only blob calls feeding a length query. The normal payload
@@ -1368,6 +1417,9 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                     !right.lower.condition && !right.upper.condition) {
                     value.lower=left.lower;
                     value.upper=left.upper;
+                    // Floor division can collapse distinct extrema to a tie.
+                    if (inst.op==Op::FloorDiv && right.lo>1)
+                        value.lower.alternative=value.upper.alternative={};
                 } else if (left.single() && (inst.op==Op::Add || inst.op==Op::Sub ||
                            (inst.op==Op::Mul && left.lo)) &&
                            !left.lower.condition && !left.upper.condition) {
@@ -1410,6 +1462,9 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 } else if (block.exit.kind==ExitKind::Jump && !refine(*required,true,adjusted)) continue;
             }
             bool changed=!target.visits;
+            target.single_path=trace && in.single_path && predecessors[edge.target]==1;
+            if (target.single_path)
+                target.guard=block.exit.kind==ExitKind::Branch?&block.exit.span:in.guard;
             for (std::size_t i=0;i<params.size();++i) {
                 auto arg=edge.arguments[i];
                 if (byte_parts(params[i].type)) {
@@ -1433,6 +1488,16 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 if (trace && predecessors[edge.target]>1) {
                     next.path.clear();
                     next.lower=next.upper={};
+                    // Two arms evaluated before their join, e.g. a local
+                    // if-expression. Only cite values defined in the arm.
+                    if (in.single_path && predecessors[edge.target]==2 && !target.visits &&
+                        params[i].type==u64 && defs.contains(arg)) {
+                        auto key=params[i].id;
+                        Alternative site{&defs.at(arg)->span,in.guard};
+                        if (!target.values.contains(key)) first_arm.emplace(key,site);
+                        else if (first_arm.contains(key))
+                            trace_alternative(target.values.at(key),next,first_arm.at(key),site);
+                    }
                 }
                 auto [it,first]=target.values.emplace(params[i].id,next);
                 if (first) {changed=true;continue;}
@@ -1451,15 +1516,15 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
         if (calls && !calls->selected.empty()) calls->selected[id]=selected;
     }
     if (tracked(fn.result) && !exits.empty()) {
-        auto result=exits.begin()->second;
-        // An edge excluded by a comparison is reconsidered on every widening.
-        for (const auto& [id,range]:exits) {
-            result.lo=std::min(result.lo,range.lo);
-            result.hi=std::max(result.hi,range.hi);
-        }
-        if (exits.size()>1) {
-            result.path.clear();
-            result.lower=result.upper={};
+        auto it=exits.begin();
+        auto result=it->second;
+        auto site=[&](BlockId id) {
+            return Alternative{trace?&fn.blocks[id].exit.span:nullptr,inputs[id].guard};
+        };
+        auto first=site(it->first);
+        for (++it;it!=exits.end();++it) {
+            include_alternative(result,it->second,first,site(it->first));
+            first={};
         }
         summary.returned=result;
     }
@@ -1693,6 +1758,7 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
         std::unordered_map<Reg,Reg> origins;
         std::unordered_set<BlockId> seen;
         std::vector<std::pair<Reg,std::uint64_t>> exclusions;
+        const Span* guard{};
         Reg origin(Reg r) const {return origins.contains(r)?origins.at(r):r;}
     };
     std::vector<Path> paths(1);
@@ -1726,6 +1792,7 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
         return true;
     };
     PrefixFacts joined;
+    Alternative first_exit;
     bool matched=false;
     while (!paths.empty()) {
         auto path=std::move(paths.back());
@@ -1834,20 +1901,25 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                 }
                 if (!feasible) continue;
             }
-            matched=true;
-            for (const auto& [r,original]:initial) {
-                auto range=path.ranges.at(r);
-                auto [it,fresh]=joined.emplace(r,range);
-                if (!fresh) {
-                    it->second.lower=it->second.upper={};
-                    it->second.lo=std::min(it->second.lo,range.lo);
-                    it->second.hi=std::max(it->second.hi,range.hi);
-                }
+            Alternative site;
+            if (notes && fn->result==u64) {
+                auto r=path.origin(*block.exit.value);
+                site={defs.contains(r)?&defs.at(r)->span:&block.exit.span,path.guard};
             }
+            for (const auto& [r,original]:initial) {
+                const auto& range=path.ranges.at(r);
+                auto [it,fresh]=joined.emplace(r,range);
+                if (!fresh) include_alternative(it->second,range,first_exit,site);
+            }
+            first_exit=matched?Alternative{}:site;
+            matched=true;
         }
         for (std::size_t k=0;k<block.exit.edges.size();++k) {
             auto next=path;
-            if (block.exit.kind==ExitKind::Branch && !constrain(next,*block.exit.value,{k==0,k==0})) continue;
+            if (block.exit.kind==ExitKind::Branch) {
+                if (!constrain(next,*block.exit.value,{k==0,k==0})) continue;
+                if (notes) next.guard=&block.exit.span;
+            }
             const auto& edge=block.exit.edges[k];
             const auto& params=fn->blocks[edge.target].parameters;
             next.id=edge.target;
