@@ -19,6 +19,7 @@ def run(*args, error=None):
     else:
         assert not p.stdout, (args, p)
     assert (f"error[{error}]" in p.stderr if error else not p.stderr), (args, p)
+    return p.stderr
 
 
 with tempfile.TemporaryDirectory() as work:
@@ -28,6 +29,21 @@ with tempfile.TemporaryDirectory() as work:
     run(cli, "build", "-O2", fixture, app)
     run(app)
     src = Path(work) / "bad.lsyn"
+    transfer = fixture.with_name("ownership_transfer.lsyn")
+    run(cli, "start", transfer)
+    run(cli, "start-jit", transfer)
+    run(cli, "build", "-O2", transfer, app)
+    run(app)
+    # Omit callers so an argument-mode mismatch cannot mask an invalid move.
+    functions = transfer.read_text().split("val token =")[0]
+    for mode in ("borrow", "inout"):
+        for name in ("token", "pending", "outcome"):
+            src.write_text(functions.replace(f"take {name}:", f"{mode} {name}:"))
+            err = run(cli, "check", src, error="E_MOVE")
+            assert f"cannot take '{name}' because the caller owns this '{mode}' parameter" in err, err
+            assert "loan declared here" in err and f"{mode} {name}:" in err, err
+            assert "use 'take' at the declaration and call site" in err, err
+
     for body in [
         "ignore flag and gate(take key) and false\n    ignore key.value",
         "ignore gate(take key) or true\n    ignore key.value",

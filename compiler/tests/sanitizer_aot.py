@@ -18,6 +18,7 @@ if mode == "asan":
     program, events = resource_cases()
     cases["resource_exits"] = "".join(line + "\n" for line, _ in events).encode()
     cases["interface_ownership"] = b""
+    cases["ownership_transfer"] = b""
     cases.update(grouped_writeback=b"", joint_writeback=b"", nested_access=b"",
                  closure_ownership=b"", ownership_conditions=b"", result_reachability=b"")
     cases["resource_arguments"] = (b"attempt\nouter\nattempt\nacquire\ninner\nouter\n"
@@ -104,6 +105,15 @@ def run_case(root, name, level, *, control=False, probe=False):
 # Each source below also runs as a valid instrumented program at O0 and O2.
 # The two vertical bars mark the exact diagnostic span in the edited source.
 rejections = [
+    ("ownership_transfer", "val Envelope(payload) = take box\n    return Some(consume(take payload??))",
+     "return Some(consume(take box.wrapped??))", "E_MOVE", "consume(take box.|wrapped|??)"),
+    ("ownership_transfer", "return Ok(consume(take outcome??))",
+     "ignore consume(take outcome??)\n    return Ok(consume(take outcome??))",
+     "E_MOVE", "return Ok(consume(take |outcome|??))"),
+    *[("ownership_transfer", f"take {name}:", f"{mode} {name}:", "E_MOVE",
+       f"consume(take |{name}|{suffix})")
+      for mode in ("borrow", "inout")
+      for name, suffix in (("token", ""), ("pending", "??"), ("outcome", "??"))],
     ("task_borrow", 'read(borrow parcel) + "!"', "consume(take parcel)",
      "E_ACCESS", "second = group.spawn(() => consume(take |parcel|))"),
     ("task_borrow", 'read(borrow parcel) + "!"', 'consume(take parcel) + "!"',

@@ -264,9 +264,13 @@ class Checker {
                     if (!p->path.empty())
                         throw Diagnostic("E_MOVE","cannot move a partial place. Transfer the whole binding and unpack its fields first",arg.span);
                     auto parameter=p->root<fn_.signature.parameters.size()?fn_.signature.mode(p->root):Mode::Value;
-                    if (parameter==Mode::Borrow || parameter==Mode::Inout)
-                        throw Diagnostic("E_MOVE","cannot take a caller-owned borrow/inout parameter",arg.span,
-                            {{"loan declared here",fn_.locals[p->root].span}});
+                    if (parameter==Mode::Borrow || parameter==Mode::Inout) {
+                        const auto& loan=fn_.locals.at(p->root);
+                        const auto* mode_name=parameter==Mode::Borrow?"borrow":"inout";
+                        throw Diagnostic("E_MOVE","cannot take '"+loan.name+"' because the caller owns this '"+mode_name+
+                            "' parameter. If this function needs ownership, use 'take' at the declaration and call site",
+                            arg.span,{{"loan declared here",loan.span}});
+                    }
                     check_conflict(*p,Mode::Take);
                     // Move is an immediate state transition, not a loan
                     // held until invocation. Availability analysis checks

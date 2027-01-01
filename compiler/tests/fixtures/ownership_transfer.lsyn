@@ -1,0 +1,40 @@
+@noncopyable
+struct Key:
+    text: Text
+
+function consume(take key: Key) -> Text:
+    return key.text
+
+function direct(take token: Key) -> Text:
+    return consume(take token)
+
+function optional(take pending: Option[Option[Key]]) -> Option[Text]:
+    return Some(consume(take pending??))
+
+function checked(take outcome: Result[Result[Key, Text], Text]) -> Result[Text, Text]:
+    return Ok(consume(take outcome??))
+
+struct Envelope:
+    wrapped: Option[Option[Key]]
+
+function unpack(take box: Envelope) -> Option[Text]:
+    val Envelope(payload) = take box
+    return Some(consume(take payload??))
+
+val token = Key("direct")
+val names = [direct(take token)]
+assert names[0] == "direct"
+val present = Some(Some(Key("present")))
+val missing: Option[Option[Key]] = None
+val empty: Option[Option[Key]] = Some(None)
+assert optional(take present) == Some("present")
+assert optional(take missing) == None
+assert optional(take empty) == None
+val success: Result[Result[Key, Text], Text] = Ok(Ok(Key("ready")))
+val outer: Result[Result[Key, Text], Text] = Err("outer")
+val inner: Result[Result[Key, Text], Text] = Ok(Err("inner"))
+assert checked(take success) == Ok("ready")
+assert checked(take outer) == Err("outer")
+assert checked(take inner) == Err("inner")
+val box = Envelope(Some(Some(Key("inside"))))
+assert unpack(take box) == Some("inside")
