@@ -1,0 +1,10 @@
+function frame(borrow text: Text) -> Text:
+    return "[" + text + "]"
+
+function label(borrow name: Text) -> Text:
+    return frame(name) + "!"
+
+val name = "Ada"
+val result = label(name)
+assert result == "[Ada]!"
+assert name == "Ada"

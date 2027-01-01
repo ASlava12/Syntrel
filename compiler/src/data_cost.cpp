@@ -3161,30 +3161,50 @@ void live_drop(LiveBytes& used,const LiveBytes& bytes) {
     for (unsigned k=0;k<3;++k) used[k]-=bytes[k];
 }
 
-// Follow the verified range factory and next method. Their internal
-// temporaries coexist with the suspended caller. Only owned inputs are supported.
+// A suspended caller still owns loans. Value parameters acquire a copy,
+// transfers retain their charge, and a return replaces the entire frame.
+struct LiveCalls {
+    std::unordered_map<std::string_view,const Function*> functions;
+    std::unordered_map<const Function*,Conversions> conversions;
+    std::vector<const Span*> sites;
+    std::size_t work=65536;
+};
+
 template<class Charge>
-std::optional<LiveFact> live_cursor(const Function& fn,const Instruction& call,
-                                    const LiveFacts& caller,std::size_t& work,Charge charge) {
-    if (!iteration_core(fn) || (call.result.type.nominal!="Range" &&
-        !(call.result.type.nominal=="Option" && fn.parameters.size()==1 &&
-          fn.parameters[0].type.nominal=="Range"))) return {};
-    LiveFacts params;
-    LiveBytes permanent{},copied{},moved{};
+std::optional<LiveFact> live_call(LiveCalls& calls,const Instruction& call,const LiveFacts& caller,
+                                  LiveBytes suspended,Charge& charge) {
+    auto found=calls.functions.find(call.callee);
+    if (found==calls.functions.end() || calls.sites.size()>32) return {};
+    const auto& fn=*found->second;
+    if (fn.blocks.empty() || fn.parameters.size()!=call.operands.size()) return {};
+    auto& work=calls.work;
+    if (fn.parameters.size()>work) return {};
+    work-=fn.parameters.size();
+    auto [cache,fresh]=calls.conversions.try_emplace(&fn);
+    if (fresh) cache->second=conversion_sizes(fn);
+    const auto& conversions=cache->second;
+    LiveFacts params,facts;
+    std::unordered_set<Reg> loans;
+    LiveBytes permanent=suspended,copied{},before=suspended;
+    std::vector<bool> transfers(fn.parameters.size());
+    for (auto pos:call.transferred) transfers[pos]=true;
     for (std::size_t i=0;i<fn.parameters.size();++i) {
-        if (fn.borrowed(i) || fn.entry_local(i)) return {};
-        const auto& input=caller.at(call.operands.at(i));
-        const bool transfer=std::ranges::find(call.transferred,i)!=call.transferred.end();
-        if (!add_live(permanent,input.bytes) || !add_live(transfer?moved:copied,input.bytes)) return {};
-        params.emplace(fn.parameters[i].id,input);
+        auto r=fn.parameters[i].id;
+        const auto& input=caller.at(call.operands[i]);
+        facts.emplace(r,input);
+        if (!fn.entry_local(i)) params.emplace(r,input);
+        if (fn.borrowed(i)) {loans.insert(r);continue;}
+        if (!add_live(transfers[i]?before:copied,input.bytes)) return {};
+        if (!fn.entry_local(i) && !add_live(permanent,input.bytes)) return {};
     }
-    if (!charge(moved,copied)) return {};
-    LiveFacts facts=params;
-    LiveBytes used=permanent;
+    LiveBytes used=before;
+    if (!charge(before,copied,call.span) || !add_live(used,copied)) return {};
+    auto detach=[&](Reg r) {
+        if (params.erase(r) && !loans.contains(r)) live_drop(permanent,facts.at(r).bytes);
+    };
     auto drop=[&](Reg r) {
-        const auto& bytes=facts.at(r).bytes;
-        if (params.erase(r)) live_drop(permanent,bytes);
-        live_drop(used,bytes);
+        detach(r);
+        if (!loans.contains(r)) live_drop(used,facts.at(r).bytes);
     };
     BlockId id=0;
     for (;;) {
@@ -3193,27 +3213,37 @@ std::optional<LiveFact> live_cursor(const Function& fn,const Instruction& call,
         work-=block.instructions.size()+1;
         std::size_t release=0,pc=0;
         for (const auto& inst:block.instructions) {
-            while (release<block.releases.size() && block.releases[release].first==pc) {
-                auto r=block.releases[release++].second;
-                drop(r);
-            }
-            auto out=live_result(inst,facts,{});
-            if (!out) return {};
-            auto request=out->bytes;
+            while (release<block.releases.size() && block.releases[release].first==pc)
+                drop(block.releases[release++].second);
+            const bool replace=inst.op==Op::Project || inst.op==Op::VariantProject || inst.op==Op::Call;
+            LiveBytes moved{};
             for (auto pos:inst.transferred) {
                 auto r=inst.operands[pos];
-                if (inst.op==Op::Project || inst.op==Op::VariantProject) drop(r);
+                if (replace) drop(r);
                 else {
-                    if (params.erase(r)) live_drop(permanent,facts.at(r).bytes);
-                    live_drop(request,facts.at(r).bytes);
+                    detach(r);
+                    if (!add_live(moved,facts.at(r).bytes)) return {};
                 }
             }
-            if (!charge(used,request) || !add_live(used,request)) return {};
+            std::optional<LiveFact> out;
+            if (inst.op==Op::Call) {
+                calls.sites.push_back(&inst.span);
+                out=live_call(calls,inst,facts,used,charge);
+                calls.sites.pop_back();
+            } else out=live_result(inst,facts,conversions);
+            if (!out) return {};
+            auto request=out->bytes;
+            live_drop(request,moved);
+            if ((inst.op!=Op::Call && !charge(used,request,inst.span)) || !add_live(used,request)) return {};
             facts.emplace(inst.result.id,std::move(*out));
             ++pc;
         }
         const auto& exit=block.exit;
-        if (exit.kind==ExitKind::Return) return facts.at(*exit.value);
+        if (exit.kind==ExitKind::Return) {
+            const auto& result=facts.at(*exit.value);
+            if (!charge(suspended,result.bytes,exit.span)) return {};
+            return result;
+        }
         if (exit.edges.empty()) return {};
         unsigned index=0;
         if (exit.kind==ExitKind::Branch) {
@@ -3222,6 +3252,8 @@ std::optional<LiveFact> live_cursor(const Function& fn,const Instruction& call,
             index=cond->bits.isZero();
         }
         const auto& edge=exit.edges[index];
+        if (params.size()>work || edge.arguments.size()>work-params.size()) return {};
+        work-=params.size()+edge.arguments.size();
         id=edge.target;
         LiveBytes acquired{};
         auto next=params;
@@ -3231,7 +3263,7 @@ std::optional<LiveFact> live_cursor(const Function& fn,const Instruction& call,
             next.emplace(fn.blocks[id].parameters[j].id,input);
         }
         used=permanent;
-        if (!charge(used,acquired) || !add_live(used,acquired)) return {};
+        if (!charge(used,acquired,exit.span) || !add_live(used,acquired)) return {};
         facts=std::move(next);
     }
 }
@@ -3253,8 +3285,8 @@ void live_choices(std::vector<RelatedSpan>& notes,const Function& fn,const LiveP
 }
 
 EntryEstimate live_paths(const Module& module,const Function& fn,const ExecutionLimits& limits) {
-    std::unordered_map<std::string_view,const Function*> functions;
-    for (const auto& f:module.functions) if (iteration_core(f)) functions.emplace(f.name,&f);
+    LiveCalls calls;
+    for (const auto& f:module.functions) calls.functions.emplace(f.name,&f);
     const auto conversions=conversion_sizes(fn);
     LiveBytes peak{},caps{limits.bigint_live_bytes,limits.blob_live_bytes,limits.list_live_bytes};
     std::array<std::vector<RelatedSpan>,3> witnesses;
@@ -3264,7 +3296,8 @@ EntryEstimate live_paths(const Module& module,const Function& fn,const Execution
     std::vector<LivePath> pending(1);
     // Keep distinct payloads through joins. Bound additional work even for
     // chains of diamonds, and never extrapolate from a single loop iteration.
-    std::size_t visits=512,work=65536;
+    std::size_t visits=512;
+    auto& work=calls.work;
     bool split=false;
     const Span* stop=nullptr;
     auto incomplete=[&](const Span& site){if (!stop) stop=&site;};
@@ -3276,6 +3309,15 @@ EntryEstimate live_paths(const Module& module,const Function& fn,const Execution
         auto& facts=path.facts;
         LiveBytes used{};
         std::array<std::optional<std::size_t>,3> peaks{};
+        std::array<std::vector<RelatedSpan>,3> traces;
+        auto trace=[&](std::vector<RelatedSpan>& notes,const Span& at) {
+            const Span* previous=&at;
+            for (auto it=calls.sites.rbegin();it!=calls.sites.rend();++it) {
+                if ((*it)->file.starts_with("<") || **it==*previous) continue;
+                notes.push_back({"live data call site",**it});
+                previous=*it;
+            }
+        };
         auto charge=[&](const LiveBytes& request,const Span& at,std::size_t pc) {
             auto post=used;
             if (!add_live(post,request)) {incomplete(at);return false;}
@@ -3285,11 +3327,17 @@ EntryEstimate live_paths(const Module& module,const Function& fn,const Execution
                         std::to_string(request[k])+" logical bytes, "+std::to_string(used[k])+
                         " charged, "+std::to_string(caps[k]-used[k])+" remaining, limit "+
                         std::to_string(caps[k])+(pc==code.size()?" (interpreter block transfer)":""),at});
+                    trace(result.notes,at);
                     live_choices(result.notes,fn,path);
                     if (pc<code.size()) live_retained(result.notes,block,facts,pc,k,names[k]);
                     return false;
                 }
-                if (post[k]>peak[k]) {peak[k]=post[k];peaks[k]=pc;}
+                if (post[k]>peak[k]) {
+                    peak[k]=post[k];
+                    peaks[k]=pc;
+                    traces[k]={{std::string(names[k])+" peak",at}};
+                    trace(traces[k],at);
+                }
             }
             used=post;
             return true;
@@ -3313,23 +3361,31 @@ EntryEstimate live_paths(const Module& module,const Function& fn,const Execution
             std::optional<LiveFact> out;
             LiveBytes moved{};
             for (auto pos:inst.transferred) add_live(moved,facts.at(inst.operands[pos]).bytes);
-            if (inst.op==Op::Call && functions.contains(inst.callee)) {
+            if (inst.op==Op::Call) {
                 auto suspended=used;
                 live_drop(suspended,moved);
-                auto nested=[&](const LiveBytes& locals,const LiveBytes& request) {
-                    used=suspended;
-                    return add_live(used,locals) && charge(request,inst.span,pc);
+                auto nested=[&](const LiveBytes& current,const LiveBytes& request,const Span& at) {
+                    used=current;
+                    return charge(request,at.file.starts_with("<")?inst.span:at,pc);
                 };
-                out=live_cursor(*functions.at(inst.callee),inst,facts,work,nested);
+                calls.sites.push_back(&inst.span);
+                out=live_call(calls,inst,facts,suspended,nested);
+                calls.sites.pop_back();
                 if (!result.notes.empty()) return result;
                 used=suspended;
             } else out=live_result(inst,facts,conversions);
             if (!out) {incomplete(inst.span);break;}
             auto request=out->bytes;
+            if (inst.op==Op::Call) {
+                // live_call already checked the return against the suspended caller.
+                if (!add_live(used,request)) {incomplete(inst.span);break;}
+                facts.emplace(inst.result.id,std::move(*out));
+                continue;
+            }
             if (inst.op==Op::Project || inst.op==Op::VariantProject) {
                 // A moved projection drops the unselected fields.
                 live_drop(used,moved);
-            } else if (inst.op!=Op::Call) live_drop(request,moved);
+            } else live_drop(request,moved);
             if (!charge(request,inst.span,pc)) {
                 if (!result.notes.empty()) return result;
                 break;
@@ -3339,8 +3395,7 @@ EntryEstimate live_paths(const Module& module,const Function& fn,const Execution
         for (unsigned k=0;k<3;++k) if (peaks[k]) {
             auto pos=*peaks[k];
             auto& notes=witnesses[k];
-            const auto& site=pos<code.size()?code[pos].span:fn.blocks[path.ancestors.back()].exit.span;
-            notes={{std::string(names[k])+" peak",site}};
+            notes=std::move(traces[k]);
             live_choices(notes,fn,path);
             if (pos<code.size()) live_retained(notes,block,facts,pos,k,names[k]);
         }
@@ -3389,7 +3444,25 @@ EntryEstimate live_paths(const Module& module,const Function& fn,const Execution
                 "  entry peak live if completed: ";
     result.text+="List "+std::to_string(peak[2])+", Text/Bytes "+std::to_string(peak[1])+
                  ", Int "+std::to_string(peak[0])+" logical bytes";
-    for (const auto& notes:witnesses) result.notes.insert(result.notes.end(),notes.begin(),notes.end());
+    // Several budgets may peak at the same operation. Share a trace only
+    // when the call sites, branch choices and retained-value notes also agree.
+    for (unsigned k=0;k<3;++k) {
+        auto& notes=witnesses[k];
+        if (notes.empty()) continue;
+        std::string domains=names[k];
+        for (unsigned j=k+1;j<3;++j) {
+            auto& other=witnesses[j];
+            if (other.size()!=notes.size() || other.front().span!=notes.front().span) continue;
+            if (std::equal(notes.begin()+1,notes.end(),other.begin()+1,[](const auto& x,const auto& y) {
+                    return x.span==y.span && x.label==y.label;
+                })) {
+                domains+=std::string(", ")+names[j];
+                other.clear();
+            }
+        }
+        notes.front().label=domains+" peak";
+        result.notes.insert(result.notes.end(),notes.begin(),notes.end());
+    }
     return result;
 }
 

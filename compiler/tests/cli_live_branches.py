@@ -1,4 +1,4 @@
-"""Static live charges across joins and loops match the execution engines."""
+"""Static live charges across joins, loops and calls match the execution engines."""
 from itertools import product
 from pathlib import Path
 import re
@@ -118,7 +118,77 @@ else:
     "b"
 assert text.byte_length() == 1
 """
-    for text in [long_loop, unknown_loop, diamonds, call]:
+    exact(call, "List 0, Text/Bytes 1, Int 0")
+    nested = lesson.with_name("live_calls.lsyn").read_text()
+    exact(nested, "List 0, Text/Bytes 15, Int 0")
+    plan = denied(12, "needs 5 logical bytes, 8 charged, 4 remaining", "main.lsyn:2:23")
+    assert plan.count("live data call site") == 2, plan
+    assert plan.index("main.lsyn:5:12") < plan.index("main.lsyn:8:14"), plan
+    # Two domains can peak at one update. Print its call chain once.
+    source.write_text(lesson.with_name("data_cost_owner.lsyn").read_text())
+    plan = run("check", "--data-cost", source)
+    assert "Int, List peak:" in plan and plan.count("live data call site") == 1, plan
+
+    exact("""function pair(borrow a: Text, borrow b: Text) -> Text:
+    return a + b
+val a = "abcd"
+assert pair(a,a).byte_length() == 8
+""", "List 0, Text/Bytes 12, Int 0")
+    exact("""function identity(borrow a: Text) -> Text:
+    return a
+val a = "abcd"
+assert identity(a).byte_length() == 4
+""", "List 0, Text/Bytes 8, Int 0")
+    for mode, keep, peak in [("", True, 14), ("borrow ", True, 10), ("take ", False, 10), ("", False, 10)]:
+        argument = "take a" if mode == "take " else "a"
+        program = f"""function wrap({mode}a: Text) -> Text:
+    return a + "!"
+val a = "abcd"
+assert wrap({argument}).byte_length() == 5
+"""
+        if keep:
+            program += "assert a.byte_length() == 4\n"
+        exact(program, f"List 0, Text/Bytes {peak}, Int 0")
+    for outer, inner, keep in product(["", "borrow ", "take "], ["", "borrow ", "take "], [False, True]):
+        if (outer == "take " and keep) or (outer == "borrow " and inner == "take "):
+            continue
+        program = nested.replace("borrow text", inner + "text").replace("borrow name", outer + "name")
+        if outer == "take ":
+            program = program.replace("label(name)", "label(take name)")
+        if inner == "take ":
+            program = program.replace("frame(name)", "frame(take name)")
+        if not keep:
+            program = program.split("assert name ==")[0]
+        source.write_text(program)
+        reports = [run(mode, "--data-cost", source) for mode in ("check", "start", "start-jit")]
+        peaks = [re.search(r"peak live(?: if completed)?: List 0, Text/Bytes (\d+), Int 0", r) for r in reports]
+        assert all(peaks) and len({peak[1] for peak in peaks}) == 1, (program, reports)
+
+    exact("""function add_one(inout a: List[Int]):
+    a.append(2)
+var a = [1]
+add_one(inout a)
+assert a.length() == 2
+""", "List 192, Text/Bytes 0, Int 32")
+    exact("""function grow(borrow a: Text, n: UInt[64]) -> Text:
+    var text = a
+    for i in range(n):
+        text = text + "!"
+    return text
+val a = "abcd"
+assert grow(a,3).byte_length() == 7
+""", "List 0, Text/Bytes 18, Int 0")
+    recursive = """function nest(borrow a: Text, n: UInt[64]) -> Text:
+    if n == 0:
+        return a
+    return nest(a,n-1) + "!"
+val a = "abcd"
+assert nest(a,3).byte_length() == 7
+"""
+    exact(recursive, "List 0, Text/Bytes 18, Int 0")
+    deep = recursive.replace("nest(a,3)", "nest(a,100)").replace("== 7", "== 104")
+    unknown_call = recursive.replace("n == 0", "a.scalar_length() == 4")
+    for text in [long_loop, unknown_loop, diamonds, deep, unknown_call]:
         source.write_text(text)
         plan = run("check", "--data-cost", "--blob-live-bytes", "256", source)
         assert "live estimate stops here" in plan and "if completed" not in plan, plan

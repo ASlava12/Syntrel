@@ -290,8 +290,15 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
             for (const auto& note:it->second) show(note.span,note.label);
     };
     auto live=detail::entry_live(module,live_limits);
-    if (!live.text.empty()) std::cerr<<live.text<<"\n";
-    for (const auto& note:live.notes) show(note.span,note.label);
+    auto show_live=[&] {
+        if (!live.text.empty()) std::cerr<<live.text<<"\n";
+        for (const auto& note:live.notes) show(note.span,note.label);
+    };
+    // Keep an explicit live limit first. Otherwise show the peak and
+    // its call chain together after the ranked operation diagnostics.
+    const bool live_first=live_limits.bigint_live_bytes!=SIZE_MAX ||
+        live_limits.list_live_bytes!=SIZE_MAX || live_limits.blob_live_bytes!=SIZE_MAX;
+    if (live_first) show_live();
     auto entry=detail::entry_list_work(module,budget,estimates);
     if (!entry.text.empty()) std::cerr<<entry.text<<"\n";
     for (const auto& note:entry.notes) show(note.span,note.label);
@@ -451,6 +458,7 @@ void show_data_plan(const VerifiedModule& module,const SourceProject& project,st
         for (const auto& note:detail::previous_value_uses(module,*site.fn,site.block,site.pc,estimate))
             show(note.span,note.label);
     }
+    if (!live_first) show_live();
 }
 void show_data_summary(const ExecutionMetrics& metrics,bool partial,bool jit) {
     std::cerr<<"Data cost"<<(partial?" (partial)":"")<<(jit?" | JIT totals":"")<<(jit?" | logical bytes, buffers shown separately\n":" | logical bytes, not heap allocations\n")
@@ -3250,7 +3258,7 @@ bool command_help(std::ostream& out,std::string_view command) {
     if (command=="check" || command=="start-jit" || command=="build")
         out<<"  --reserve-list-growth requests one native buffer for eligible range appends (check with --data-cost).\n"
            <<"  --reserve-blob-growth reuses native storage for linear Text/Bytes concatenation in range loops.\n";
-    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n  --blob-bytes N checks known Text/Bytes concatenation, join and conversion sizes.\n  --list-live-bytes N, --blob-live-bytes N and --bigint-live-bytes N check known live peaks across entry branches and bounded loops.\n";
+    if (command=="check") out<<"  --data-cost explains storage reuse and materialization without running the program.\n  --list-work-bytes N compares entry and range estimates with a list work budget.\n  --list-elements N bounds predicted list growth and native buffer reservations.\n  --blob-bytes N checks known Text/Bytes concatenation, join and conversion sizes.\n  --list-live-bytes N, --blob-live-bytes N and --bigint-live-bytes N check known live peaks across branches, bounded loops and direct calls.\n";
     if (command=="build") out<<"  --data-cost builds an executable that reports data costs on stderr at each run.\n";
     if (command=="start-jit") out<<"  --data-cost reports logical work, output sizes, copies and shared bytes by source site on stderr.\n";
     if (command=="start") out<<"  --data-cost reports logical list work, concat/join/slice and UTF-8 range output, and peak payloads on stderr.\n";

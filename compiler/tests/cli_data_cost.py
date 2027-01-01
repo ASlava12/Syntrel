@@ -709,6 +709,10 @@ ignore a
         observed = run("start", "--data-cost", source)[1]
         assert (owner in plan) == ("(detach shared)" in observed), (source.read_text(), plan, observed)
 
+    def ownership_report(report):
+        # A peak can refer to the same update as the ownership diagnostic.
+        return report.partition("  entry peak live")[0]
+
     # Both the holder and its child must survive the join with the same origin.
     captured = lesson.with_name("data_cost_owner.lsyn").read_text()
     shared = "append (detach shared) needs 152 logical bytes, 142 remaining"
@@ -716,7 +720,7 @@ ignore a
         source.write_text(captured.replace("change(true)", f"change({flag})"))
         for report in [run("check", "--data-cost", source)[1], *check_credit(430, shared)]:
             for marker in (owner, "returned list retains the argument here", ":9:5", ":6:13", ":2:12"):
-                assert report.count(marker) == 1, report
+                assert ownership_report(report).count(marker) == 1, report
 
     divergent = captured.replace("val b = keep(a)", "var b = [a]").replace(
         "assert b.length() == 1", "b = [[9]]").replace("b[0].length() == 2", "b.length() == 1")
@@ -737,7 +741,7 @@ ignore a
     denied = "append (detach shared) needs 152 logical bytes, 40 remaining"
     for report in [run("check", "--data-cost", source)[1], *check_credit(472, denied)]:
         for marker in (possible, yes, ":5:5", ":6:19", ":9:5"):
-            assert report.count(marker) == 1, report
+            assert ownership_report(report).count(marker) == 1, report
         assert no not in report and owner not in report, report
     source.write_text(conditional.replace("change(true)", "change(false)"))
     for mode in ("start", "start-jit"):
@@ -798,7 +802,8 @@ change({flag})
     # Drop the more recent holder, leaving the first one live.
     source.write_text("var a = [1, 2]\nval b = [a]\nval c = [a]\nassert c.length() == 1\n"
                       "a.append(3)\nassert b.length() == 1\n")
-    peak, boundary, updates = run("check", "--data-cost", source)[1].partition("  entry list work:")
+    updates, boundary, peak = run("check", "--data-cost", source)[1].partition("  entry peak live")
+    assert "  entry list work:" in updates, updates
     # c raises the earlier peak, but only b still holds a at append.
     assert boundary and "main.lsyn:3:9" in peak and "main.lsyn:6:8" in peak, peak
     totals = "List 416, Text/Bytes 0, Int 48"
@@ -1164,7 +1169,7 @@ probe(b"abcd", 1)
                    *check_credit(152, denied, ("--trace", "--steps", "10000"))]:
         for marker in (":7:5", ":9:16", ":2:12", "previous value may be used here",
                        "parameter used here", "save length()"):
-            assert report.count(marker) == 1, report
+            assert ownership_report(report).count(marker) == 1, report
     run("start", branch)
     source.write_text(branch.read_text().replace("change(true)", "change(false)"))
     run("start", source)
