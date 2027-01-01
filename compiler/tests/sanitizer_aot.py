@@ -19,6 +19,7 @@ if mode == "asan":
     cases["resource_exits"] = "".join(line + "\n" for line, _ in events).encode()
     cases["interface_ownership"] = b""
     cases["ownership_transfer"] = b""
+    cases["callback_ownership"] = b""
     cases.update(grouped_writeback=b"", joint_writeback=b"", nested_access=b"",
                  closure_ownership=b"", ownership_conditions=b"", result_reachability=b"")
     cases["resource_arguments"] = (b"attempt\nouter\nattempt\nacquire\ninner\nouter\n"
@@ -105,6 +106,12 @@ def run_case(root, name, level, *, control=False, probe=False):
 # Each source below also runs as a valid instrumented program at O0 and O2.
 # The two vertical bars mark the exact diagnostic span in the edited source.
 rejections = [
+    ("callback_ownership", "(Int, take Key)", "(Int, borrow Key)", "E_COPY", "[] = |Parcel|"),
+    ("callback_ownership", "second, label", "second, read", "E_TYPE", "second, |read|)"),
+    ("callback_ownership", "[] = read", "[] = label", "E_TYPE", "[] = |label|"),
+    ("callback_ownership", "borrow parcel.item", "take parcel.item", "E_ACCESS", "|take| parcel.item"),
+    ("callback_ownership", "f(id, take item)", "f(id, item)", "E_ACCESS", "f(id, |item|)"),
+    ("callback_ownership", "take second", "take first", "E_MOVE", "apply(7, take |first|, label)"),
     ("ownership_transfer", "val Envelope(payload) = take box\n    return Some(consume(take payload??))",
      "return Some(consume(take box.wrapped??))", "E_MOVE", "consume(take box.|wrapped|??)"),
     ("ownership_transfer", "return Ok(consume(take outcome??))",

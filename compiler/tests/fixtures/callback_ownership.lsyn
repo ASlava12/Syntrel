@@ -1,0 +1,28 @@
+@noncopyable
+struct Key:
+    text: Text
+
+struct Parcel[T]:
+    id: Int
+    item: T
+
+function apply[T, U](id: Int, take item: T, f: (Int, take T) -> U effects []) -> U:
+    return f(id, take item)
+
+function label(id: Int, take key: Key, suffix: Text = "!") -> Text:
+    assert id == 7
+    return key.text + suffix
+
+function read(id: Int, borrow key: Key) -> Text:
+    assert id == 8
+    return key.text
+
+val pack: (Int, take Key) -> Parcel[Key] effects [] = Parcel
+val inspect: (Int, borrow Key) -> Text effects [] = read
+val first = Key("first")
+val second = Key("second")
+val parcel = apply(8, take first, pack)
+assert inspect(parcel.id, borrow parcel.item) == "first"
+assert parcel.item.text == "first"
+val labels = [apply(7, take second, label)]
+assert labels[0] == "second!"

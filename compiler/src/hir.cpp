@@ -1,4 +1,5 @@
 #include <llvm/ADT/SmallVector.h>
+#include <llvm/Support/ErrorHandling.h>
 #include <llvm/Support/SaveAndRestore.h>
 #include <llvm/ADT/StringExtras.h>
 #include <llvm/Support/SHA256.h>
@@ -3279,14 +3280,36 @@ bool transposed_types(const Type& option,const Type& result) {
            inner.type_arguments[0]==success.type_arguments[0] &&
            inner.type_arguments[1]==result.type_arguments[1];
 }
-std::string transpose_hint(const Type& actual,const Type& wanted) {
+std::string type_mismatch_hint(const Type& actual,const Type& wanted) {
+    // A generic callback's result or input may still be a type variable
+    // when its ownership contract rejects a concrete function.
+    if (actual.is_callable() && wanted.is_callable() &&
+        std::equal(actual.elements.begin(),actual.elements.end(),wanted.elements.begin(),wanted.elements.end(),
+            [](const Type& a,const Type& w){return w.kind==TypeKind::GenericParam || a==w;})) {
+        auto access=[](ParameterMode mode) {
+            switch (mode) {
+            case ParameterMode::Value:return "passing by value";
+            case ParameterMode::Borrow:return "read-only access ('borrow')";
+            case ParameterMode::Inout:return "exclusive mutable access ('inout')";
+            case ParameterMode::Take:return "ownership transfer ('take')";
+            case ParameterMode::Share:return "shared access ('share')";
+            }
+            llvm_unreachable("unknown parameter mode");
+        };
+        for (std::size_t i=0;i<actual.parameter_count();++i) {
+            auto required=wanted.parameter_mode(i),provided=actual.parameter_mode(i);
+            if (required!=provided)
+                return ". Callback parameter "+std::to_string(i+1)+" expects "+access(required)+
+                    ", found "+access(provided);
+        }
+    }
     if (transposed_types(actual,wanted) || transposed_types(wanted,actual))
         return ". Use .transpose() to keep both absence and errors";
     return {};
 }
 void expect(const Type& actual,const Type& wanted,const Span& span,const Span* origin=nullptr) {
     if (actual!=wanted)
-        fail("E_TYPE","expected "+wanted.display()+", found "+actual.display()+transpose_hint(actual,wanted),span,inferred_from(origin,span));
+        fail("E_TYPE","expected "+wanted.display()+", found "+actual.display()+type_mismatch_hint(actual,wanted),span,inferred_from(origin,span));
 }
 std::string display_pattern(const Type& hint,const Signature* signature,const Span& at) {
     if (!signature || !symbolic(hint)) return hint.display();
@@ -3380,7 +3403,7 @@ std::string display_pattern(const Type& hint,const Signature* signature,const Sp
             related.push_back({"inferred '"+signature->type_parameters[slot]+"' from this argument",*origin});
     }
     fail("E_TYPE","argument "+label+" expected "+expected+", found "+actual.type.display()+
-         transpose_hint(actual.type,hint),site,std::move(related));
+         type_mismatch_hint(actual.type,hint),site,std::move(related));
 }
 void check_literal(const Value& value, Limits limits, const Span& span) {
     check_type(value.type, limits, span);

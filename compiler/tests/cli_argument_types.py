@@ -283,6 +283,41 @@ assert data_byte([record(item = "a", key = 2), record(key = 3, item = "b")]) == 
             assert "$" not in result.stderr and "<pending-error>" not in result.stderr, result.stderr
         return result.stderr
 
+    # Keep data types and effects identical in all 25 mode combinations.
+    access = {"": "passing by value", "borrow ": "read-only access ('borrow')",
+              "inout ": "exclusive mutable access ('inout')", "take ": "ownership transfer ('take')",
+              "share ": "shared access ('share')"}
+    for want, have in product(access, repeat=2):
+        sample = f"""function test(id: Int, {have}n: Shared[Int]) -> Int:
+    effects [mutate, identity]
+    return id
+val callback: (Int, {want}Shared[Int]) -> Int effects [mutate, identity] = test
+"""
+        if want == have:
+            src.write_text(sample)
+            subprocess.run([cli, "check", src], capture_output=True, check=True, timeout=10)
+        else:
+            rejected(sample, "E_TYPE", f"Callback parameter 2 expects {access[want]}, found {access[have]}")
+
+    transferred = Path(__file__).with_name("fixtures") / "callback_ownership.lsyn"
+    for mode in ("start", "start-jit"):
+        subprocess.run([cli, mode, transferred], check=True, timeout=30)
+    subprocess.run([cli, "build", "-O2", transferred, app], check=True, timeout=30)
+    subprocess.run([app], check=True, timeout=10)
+    calls = transferred.read_text()
+    for name in ("read", "inspect"):
+        rejected(calls.replace("second, label", f"second, {name}"), "E_TYPE",
+                 "Callback parameter 2 expects ownership transfer ('take'), found read-only access ('borrow')",
+                 "27:37")
+    rejected(calls.replace("[] = read", "[] = label"), "E_TYPE",
+             "Callback parameter 2 expects read-only access ('borrow'), found ownership transfer ('take')")
+    multiple = rejected(calls.replace("(Int, borrow Key)", "(borrow Int, take Key)"), "E_TYPE",
+                        "Callback parameter 1 expects read-only access ('borrow'), found passing by value")
+    assert "Callback parameter 2" not in multiple, multiple
+    # A different parameter type should still report the type problem first.
+    wrong = rejected(calls.replace("borrow Key) -> Text", "take Int) -> Text"), "E_TYPE", "Key")
+    assert "Callback parameter" not in wrong, wrong
+
     # Report the required ownership mode even when the callable has no parameter names.
     modes = """function change(inout n: Int):
     n += 1
