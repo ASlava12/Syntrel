@@ -6315,6 +6315,32 @@ assert count == 5
 `with val rows = stdin.lines()` положение в потоке может меняться,
 поэтому при поиске можно передать `inout rows`.
 
+**Можно ли читать другое поле той же строки?** Да. Сохраните пример
+в `restore.lsyn` и выполните `syntrel start restore.lsyn`.
+
+```syntrel
+struct Row:
+    var current: Int
+    var saved: Int
+
+function restore(inout dest: Int, borrow src: Int):
+    dest = src
+
+function example(i: Int, j: Int):
+    var rows = [Row(1, 7), Row(2, 8)]
+    restore(inout rows[i].current, rows[j].saved)
+    assert rows[i].current == rows[j].saved
+
+example(0, 0)
+example(0, 1)
+```
+
+Даже если `i` и `j` совпадают, функция читает `saved` и меняет `current`.
+Замените в вызове второй аргумент на `rows[j].current` и выполните
+`syntrel check restore.lsyn`. Теперь оба аргумента могут обозначать одно
+поле. Компилятор покажет оба места. Если нужно прочитать значение до
+изменения, сначала сохраните его в отдельной переменной.
+
 **Если компилятор предлагает убрать `inout`**, сверьте вызов с объявлением
 функции. Например, сохраните этот код в `double.lsyn`.
 

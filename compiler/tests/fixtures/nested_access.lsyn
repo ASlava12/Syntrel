@@ -1,0 +1,32 @@
+struct Pair:
+    var a: Int
+    var b: Int
+
+struct Row:
+    var pair: Pair
+
+function copy(inout dest: Int, borrow src: Int):
+    dest = src
+
+function fill(borrow src: Int, inout dest: Int):
+    dest = src
+
+function load(borrow first: Int, borrow second: Int, inout dest: Int):
+    dest = first + second
+
+function exercise(i: Int, j: Int):
+    var xs = [Row(Pair(1, 2)), Row(Pair(3, 4))]
+    copy(inout xs[i].pair.a, xs[j].pair.b)
+    assert xs[i].pair.a == xs[j].pair.b
+    fill(xs[j].pair.a, inout xs[i].pair.b)
+    assert xs[i].pair.b == xs[j].pair.a
+    load(xs[i].pair.a, xs[j].pair.a, inout xs[i].pair.b)
+    assert xs[i].pair.b == xs[i].pair.a + xs[j].pair.a
+
+    var grid = [[1, 2], [3, 4]]
+    copy(inout grid[i][0], grid[j][1])
+    assert grid[i][0] == grid[j][1]
+
+for i in range(2):
+    for j in range(2):
+        exercise(i, j)

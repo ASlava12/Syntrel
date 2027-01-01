@@ -502,3 +502,27 @@ function bad():
         assert opaque_accepted == opaque_safe, opaque_accepted
         print(f"Branch sequences ({length} guards, {error}): {accepted}/{safe} safe accepted, {400-safe} unsafe rejected, "
               f"{opaque_accepted}/{opaque_safe} accepted for arbitrary writes")
+
+    # Compare alias analysis with the concrete addresses for every assignment
+    # of i and j. A third row would introduce no additional equality patterns.
+    fixture = Path(__file__).parent / "fixtures" / "nested_access.lsyn"
+    prefix = fixture.read_text().split("    copy(inout xs")[0]
+    rows = list(product(range(2), repeat=2))
+    invoke = "".join(f"exercise({i}, {j})\n" for i, j in rows)
+    for left, right in product(("0", "1", "i", "j"), repeat=2):
+        indices = [{"0": 0, "1": 1, "i": i, "j": j} for i, j in rows]
+        for a, b, reverse in product("ab", "ab", (False, True)):
+            dest = f"xs[{left}].pair.{a}"
+            read = f"xs[{right}].pair.{b}"
+            call = f"fill({read}, inout {dest})" if reverse else f"copy(inout {dest}, {read})"
+            src.write_text(prefix + f"    {call}\n    assert {dest} == {read}\n" + invoke)
+            if any((v[left], a) == (v[right], b) for v in indices):
+                run(cli, "check", src, error="E_ACCESS")
+            else:
+                run(cli, "start", src)
+
+    # Simultaneous writes may need joint invariant validation on the same row.
+    for index, error in [("0", None), ("i", "E_ACCESS")]:
+        src.write_text(prefix.replace("inout dest: Int, borrow src", "inout dest: Int, inout src") +
+                       f"    copy(inout xs[{index}].pair.a, inout xs[0].pair.b)\n" + invoke)
+        run(cli, "check", src, error=error)

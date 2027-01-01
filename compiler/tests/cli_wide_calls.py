@@ -428,7 +428,7 @@ use(0)
 
 
     # A borrow of a parent conflicts with a write into one of its fields.
-    # An unknown array index aliases even a different descendant field.
+    # Dynamic indices can coincide. A read of a sibling field is still disjoint.
     mixed = """struct Pair:
     var a: Int
     var b: Int
@@ -449,12 +449,26 @@ use(1)
 """
     src.write_text(mixed)
     run(cli, "start", src)
+    for safe in ("move_to(inout xs[i].a, xs[0].b)", "move_to(inout xs[0].a, xs[i].b)"):
+        src.write_text(mixed.replace("touch(inout xs[0].a, xs[1])", safe).replace("use(1)", "use(0)").replace("a == 4", "a == 2"))
+        run(cli, "start", src)
+        run(cli, "start-jit", src)
     for conflict in ("touch(inout xs[0].a, xs[0])",
-                     "move_to(inout xs[i].a, xs[0].b)",
-                     "move_to(inout xs[0].a, xs[i].b)",
+                     "touch(inout xs[i].a, xs[0])",
+                     "move_to(inout xs[i].a, xs[0].a)",
+                     "move_to(inout xs[0].a, xs[i].a)",
                      "move_to(inout xs[0].a, xs[0].a)"):
         src.write_text(mixed.replace("touch(inout xs[0].a, xs[1])", conflict))
         run(cli, "check", src, error="E_ACCESS")
+
+    nested = Path(__file__).parent / "fixtures" / "nested_access.lsyn"
+    for mode in ("start", "start-jit"):
+        run(cli, mode, nested)
+    # The first read is disjoint. Report the second as the conflicting one.
+    src.write_text(nested.read_text().replace("load(xs[i].pair.a, xs[j].pair.a,", "load(xs[i].pair.a, xs[j].pair.b,"))
+    error = run(cli, "check", src, error="E_ACCESS").stderr
+    line = next(line for line in src.read_text().splitlines() if "load(xs[" in line)
+    assert f":{line.index('pair.b') + 6}" in error.split("conflicting place reserved here:")[1].splitlines()[0], error
 
     # Grow both vectors while retaining the parameter, constructed value,
     # block argument and a local result across many branch joins.

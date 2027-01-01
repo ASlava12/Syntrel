@@ -73,7 +73,7 @@ class Checker {
     // argument and RHS evaluation. Ordinary reads can snapshot the value.
     std::vector<Loan> reserved_;
     bool contract_{};
-    // A dynamic index aliases every continuation of its array prefix.
+    // The reservation index stops at the first dynamic subscript.
     // For a fixed root and prefix the type determines whether the next
     // component is a field or an index, so their numbers share one key.
     static std::optional<std::uint64_t> component(const PlaceStep& step) {
@@ -89,11 +89,6 @@ class Checker {
         void pop(Mode mode) {
             all.pop_back();
             if (mode==Mode::Inout) writes.pop_back();
-        }
-        std::size_t first(bool writes_only,std::size_t start) const {
-            const auto& ids=writes_only?writes:all;
-            auto it=std::lower_bound(ids.begin(),ids.end(),start);
-            return it==ids.end()?SIZE_MAX:*it;
         }
     };
     struct Node {
@@ -139,8 +134,21 @@ class Checker {
             reserved_.pop_back();
         }
     }
-    // Ancestor reservations and the final subtree are exactly the
-    // overlapping places. Preserve the earliest conflicting source site.
+    // For a read and a write, distinct fields or literal indices below
+    // a dynamic index are disjoint even when the outer indices coincide.
+    // Two writes still require statically grouped writeback so that an
+    // enclosing invariant is checked only after all sibling updates.
+    static bool disjoint_read(const Place& p,Mode mode,const Loan& old,std::size_t depth) {
+        if (mode!=Mode::Borrow && old.mode!=Mode::Borrow) return false;
+        const auto& other=old.place.path;
+        for (auto i=depth;i<std::min(p.path.size(),other.size());++i) {
+            auto a=component(p.path[i]),b=component(other[i]);
+            if (a && b && *a!=*b) return true;
+        }
+        return false;
+    }
+    // Preserve the earliest actual conflict, even if a candidate in the
+    // same subtree is only a borrow of a disjoint sibling.
     void check_conflict(const Place& p,Mode mode=Mode::Inout,std::size_t start=0) {
         const bool writes_only=mode==Mode::Borrow;
         auto root=roots_.find(p.root);
@@ -148,16 +156,25 @@ class Checker {
         auto* node=&root->second;
         if (mode==Mode::Take && reserved_[node->subtree.all.front()].root_reinit)
             start=node->subtree.all.front()+1;
-        std::size_t first=SIZE_MAX;
+        std::size_t first=SIZE_MAX,depth=0;
+        auto consider=[&](const Positions& positions) {
+            const auto& ids=writes_only?positions.writes:positions.all;
+            for (auto it=std::lower_bound(ids.begin(),ids.end(),start);it!=ids.end() && *it<first;++it) {
+                if (disjoint_read(p,mode,reserved_[*it],depth)) continue;
+                first=*it;
+                break;
+            }
+        };
         for (const auto& step:p.path) {
             auto key=component(step);
             if (!key) break;
-            first=std::min(first,node->here.first(writes_only,start));
+            consider(node->here);
             auto child=node->children.find(*key);
             if (child==node->children.end()) {node=nullptr;break;}
             node=&child->second;
+            ++depth;
         }
-        if (node) first=std::min(first,node->subtree.first(writes_only,start));
+        if (node) consider(node->subtree);
         if (first!=SIZE_MAX) conflict(p,reserved_[first]);
     }
     bool noncopyable(const Type& type,const Span& at) {
