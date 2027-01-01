@@ -1,4 +1,4 @@
-"""Generate and replay ordinary Syntrel tests against Edge's HTTP/2 codec."""
+"""Generate and replay ordinary Syntrel tests for HTTP/2 and ARP wire layouts."""
 from pathlib import Path
 import shutil
 import subprocess
@@ -6,7 +6,8 @@ import sys
 import tempfile
 
 cli = Path(sys.argv[1]).resolve()
-edge = Path(__file__).resolve().parents[2] / "examples/edge/http/http2"
+examples = Path(__file__).resolve().parents[2] / "examples"
+edge = examples / "edge/http/http2"
 
 
 def run(*args, error=None):
@@ -91,3 +92,50 @@ public struct Wide:
     assert "18446744073709551615" in wide
     (root / "wide_test.lsyn").write_text(wide)
     assert "1 passed" in run("test", "--both", "wide_test.lsyn")
+
+    # ARP interleaves four addresses that share two length words.
+    shutil.copy(examples / "protocol/standards/arp.lsyn", root)
+    arp = ("samples", "arp.lsyn", "Packet")
+    suite = run(*arp)
+    assert suite.count("@test") == 9
+    mixed = run(*arp, "payload_binary")
+    assert mixed[mixed.index("@test"):] in suite
+    assert r'b"\xa5\xa5\xa5\xa5\x03\x02\xa5\xa5"' in mixed
+    assert "expected, 18" in mixed
+    assert mixed.count("== None") == 8
+    isolated = run(*arp, "payload_only_protocol_size")
+    assert 'data0 = b""' in isolated and 'data2 = b""' in isolated
+    assert r'data1 = b"\x66"' in isolated and r'data3 = b"\xb0"' in isolated
+    (root / "addresses_test.lsyn").write_text(suite)
+    (root / "isolated_test.lsyn").write_text(isolated)
+    for backend in ("--both", "--aot"):
+        assert "9 passed" in run("test", backend, "addresses_test.lsyn")
+        assert "1 passed" in run("test", backend, "isolated_test.lsyn")
+    # Swapping equal-length byte strings must fail even though the size is right.
+    swapped = mixed.replace("data0 + data1 + data2", "data2 + data1 + data0")
+    (root / "swapped_test.lsyn").write_text(swapped)
+    result = subprocess.run([cli, "test", "--both", "swapped_test.lsyn"], cwd=root,
+                            text=True, capture_output=True)
+    assert result.returncode == 1 and "E_ASSERT" in result.stderr, result
+    assert "codec.encode_Packet(expected)" in result.stderr, result
+
+    # A nested prefix can supply a single packed length shared by both fields.
+    (root / "pair.lsyn").write_text("""module pair
+@derive(BinaryHeader)
+public struct Prefix:
+    flags: UInt[7]
+    n: UInt[1]
+
+@derive(BinaryHeader)
+public struct Pair:
+    meta: Prefix
+    @length(meta.n)
+    first: Bytes
+    @length(meta.n)
+    second: Bytes
+""")
+    pair = run("samples", "pair.lsyn", "Pair")
+    assert pair.count("@test") == 3 and "payload_declared_max_n" in pair
+    assert "codec.Pair(codec.Prefix(37, 1), data0, data1)" in pair
+    (root / "pair_test.lsyn").write_text(pair)
+    assert "3 passed" in run("test", "--both", "pair_test.lsyn")

@@ -11,28 +11,51 @@ inline void append_sample_byte(std::string& literal,unsigned byte) {
 }
 
 inline void emit_payload_test(std::ostream& out,const std::string& name,const std::string& head,
-                              const std::string& wire,std::size_t prefix_size,std::optional<std::string_view> data) {
-    const auto make="codec."+name+"("+head+", ";
+                              const std::string& wire,std::size_t prefix_size,
+                              const std::vector<std::size_t>& sizes,bool declared_only) {
     const auto scan="codec.scan_"+name;
     const auto encode="codec.encode_"+name;
     const auto large="Err(codec."+name+"ReadError.TooLarge)";
     out<<"    val prefix = b\""<<wire<<"\"\n";
-    if (!data) {
+    auto variable=[&](std::size_t i) {
+        return sizes.size()==1?std::string("data"):"data"+std::to_string(i);
+    };
+    auto record=[&](std::size_t changed=SIZE_MAX,const std::string& suffix="") {
+        std::string result="codec."+name+"("+head;
+        for (std::size_t i=0;i<sizes.size();++i) {
+            result+=", "+(declared_only?std::string("b\"\""):variable(i));
+            if (i==changed) result+=suffix;
+        }
+        return result+")";
+    };
+    if (declared_only) {
         // Check the announced size without ever allocating that many bytes.
-        out<<"    assert "<<encode<<"("<<make<<"b\"\")) == None\n"
+        out<<"    assert "<<encode<<"("<<record()<<") == None\n"
            <<"    assert "<<scan<<"(prefix, 0, "<<prefix_size<<") == "<<large<<"\n";
         return;
     }
-    const auto end=prefix_size+data->size();
-    std::string literal;
-    for (unsigned char c:*data) append_sample_byte(literal,c);
-    out<<"    val data = b\""<<literal<<"\"\n"
-       <<"    val expected = "<<make<<"data)\n"
-       <<"    val raw = prefix + data\n"
-       <<"    assert "<<encode<<"(expected) == Some(raw)\n"
-       <<"    assert "<<encode<<"("<<make<<"data + b\"!\")) == None\n";
-    if (!data->empty())
-        out<<"    assert "<<encode<<"("<<make<<"data[:"<<data->size()-1<<"])) == None\n";
+    auto end=prefix_size;
+    std::string raw="prefix";
+    for (std::size_t i=0;i<sizes.size();++i) {
+        std::string literal;
+        // Distinguish same-sized fields, including those sharing a length.
+        for (std::size_t j=0;j<sizes[i];++j) {
+            constexpr unsigned binary[]={0,255,33};
+            auto byte=sizes[i]==1?65:sizes[i]==3?binary[j]:j;
+            append_sample_byte(literal,(byte+37*i)&255);
+        }
+        out<<"    val "<<variable(i)<<" = b\""<<literal<<"\"\n";
+        raw+=" + "+variable(i);
+        end+=sizes[i];
+    }
+    out<<"    val expected = "<<record()<<"\n"
+       <<"    val raw = "<<raw<<"\n"
+       <<"    assert "<<encode<<"(expected) == Some(raw)\n";
+    for (std::size_t i=0;i<sizes.size();++i) {
+        out<<"    assert "<<encode<<"("<<record(i," + b\"!\"")<<") == None\n";
+        if (sizes[i])
+            out<<"    assert "<<encode<<"("<<record(i,"[:"+std::to_string(sizes[i]-1)+"]")<<") == None\n";
+    }
     out<<"    assert "<<scan<<"(raw) == Ok(Some((expected, "<<end<<")))\n"
        <<"    assert "<<scan<<"(b\"!\" + raw + b\"!\", 1, "<<end<<") == Ok(Some((expected, "<<end+1<<")))\n"
        <<"    assert "<<scan<<"(raw, 0, "<<end-1<<") == "<<large<<"\n"
@@ -56,7 +79,7 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
     if (decl==program.structures.end() || !decl->header_layout)
         throw Diagnostic("E_ARGUMENT","samples expects a public BinaryHeader type",symbol->second.span);
     auto unsupported=[](const Span& span) {
-        return Diagnostic("E_ARGUMENT","samples expects fixed big-endian UInt fields up to 64 bits, optionally followed by @length(field) Bytes",span);
+        return Diagnostic("E_ARGUMENT","samples expects fixed big-endian UInt fields up to 64 bits, optionally followed by one or more @length(field) Bytes fields",span);
     };
     auto plain=[](const hir::HeaderField& o) {
         return !o.little && !o.extended && !o.until && !o.uleb128 && !o.rest && !o.prefix_int &&
@@ -65,19 +88,15 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
     if (decl->header_layout->signature || !decl->invariants.empty() || decl->fields.empty())
         throw unsupported(decl->span);
 
-    // A final byte string can refer to an earlier integer directly or through
-    // the fixed prefix record. Resolve the reference before producing output.
+    // Resolve each trailing byte string to its length word. Several strings
+    // may share a word, and their wire order need not match the word order.
     auto prefix=decl;
     std::size_t count=decl->fields.size();
+    while (count && decl->fields[count-1].type.kind==TypeKind::Bytes) --count;
+    const auto first_payload=count;
+    const bool payload=count!=decl->fields.size();
     std::string path,constructor;
-    const auto& last=decl->fields.back();
-    const auto& tail=decl->header_layout->fields.back();
-    const bool payload=last.type.kind==TypeKind::Bytes;
     if (payload) {
-        const auto& len=tail.length;
-        if (!plain(tail) || last.module_only || len.source.empty() || len.bits || len.offset ||
-            len.scale!=1 || !len.other.empty() || len.subtract || tail.body_length) throw unsupported(last.span);
-        --count;
         const auto& first=decl->fields.front();
         if (count==1 && first.type.kind==TypeKind::Named) {
             const auto& option=decl->header_layout->fields.front();
@@ -102,13 +121,25 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         if (f.type.kind!=TypeKind::Unsigned || !f.type.bits || f.type.bits>64 || f.module_only ||
             !plain(o) || o.length) throw unsupported(f.span);
         bits+=f.type.bits;
-        if (payload ? tail.length.source==path+f.name : o.body_length) body=i;
+        if (!payload && o.body_length) body=i;
     }
-    if (!bits || bits%8 || (payload && !body)) throw unsupported(decl->span);
+    if (!bits || bits%8) throw unsupported(decl->span);
+    std::vector<std::size_t> sources,groups;
+    for (auto i=first_payload;i<decl->fields.size();++i) {
+        const auto& field=decl->fields[i];
+        const auto& option=decl->header_layout->fields.at(i);
+        const auto& len=option.length;
+        if (!plain(option) || field.module_only || len.source.empty() || len.bits || len.offset ||
+            len.scale!=1 || !len.other.empty() || len.subtract || option.body_length) throw unsupported(field.span);
+        std::size_t index=0;
+        while (index<count && path+fields[index].name!=len.source) ++index;
+        if (index==count) throw unsupported(field.span);
+        sources.push_back(index);
+        if (std::find(groups.begin(),groups.end(),index)==groups.end()) groups.push_back(index);
+    }
     bool found=false;
     using Values=std::vector<std::uint64_t>;
-    auto emit=[&](const std::string& id,const Values& values,bool frame=false,
-                  std::optional<std::string_view> data=std::nullopt) {
+    auto emit=[&](const std::string& id,const Values& values,bool frame=false,bool declared_only=false) {
         if (selected && *selected!=id) return;
         if (!found) out<<"import "<<module<<" as codec\n";
         found=true;
@@ -130,7 +161,9 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
         out<<"\n@test\nfunction "<<id<<"():\n";
         if (payload) {
             const auto head=constructor.empty()?args:constructor+"("+args+")";
-            emit_payload_test(out,name,head,wire,bits/8,data);
+            std::vector<std::size_t> sizes;
+            for (auto source:sources) sizes.push_back(declared_only?0:values[source]);
+            emit_payload_test(out,name,head,wire,bits/8,sizes,declared_only);
             return;
         }
         out<<"    val expected = codec."<<name<<"("<<args<<")\n"
@@ -149,24 +182,41 @@ inline void header_samples(std::ostream& out,const hir::Program& program,std::st
     };
     Values values(count);
     if (payload) {
-        const auto maximum=UINT64_MAX>>(64-fields[*body].type.bits);
-        auto packet=[&](const std::string& id,std::string_view bytes) {
-            if (bytes.size()>maximum) return;
-            values[*body]=bytes.size();
-            emit(id,values,false,bytes);
+        auto maximum=[&](std::size_t i){return UINT64_MAX>>(64-fields[i].type.bits);};
+        emit("payload_empty",values);
+        auto suffix=[&](std::size_t group) {
+            return sources.size()==1?std::string{}:"_"+fields[group].name;
         };
-        packet("payload_empty","");
-        values[*body]=maximum;
-        emit("payload_declared_max",values);
+        // Vary one source at a time instead of taking a Cartesian product.
+        for (auto group:groups) {
+            values[group]=maximum(group);
+            emit("payload_declared_max"+suffix(group),values,false,true);
+            if (groups.size()>1) {
+                values[group]=1;
+                emit("payload_only"+suffix(group),values);
+            }
+            values[group]=0;
+        }
         for (std::size_t i=0;i<count;++i)
-            values[i]=(UINT64_MAX>>(64-fields[i].type.bits)) & UINT64_C(0xa5a5a5a5a5a5a5a5);
-        packet("payload_one","A");
-        packet("payload_binary",std::string_view("\x00\xff!",3));
-        if (maximum>=255) {
-            std::string bytes;
-            for (unsigned i=0;i<256;++i) bytes+=static_cast<char>(i);
-            packet("payload_255",std::string_view(bytes).substr(0,255));
-            packet("payload_256",bytes);
+            values[i]=maximum(i) & UINT64_C(0xa5a5a5a5a5a5a5a5);
+        for (auto group:groups) values[group]=1;
+        emit("payload_one",values);
+        bool changed=false;
+        for (std::size_t i=0;i<groups.size();++i) {
+            auto group=groups[i];
+            if (maximum(group)>=3) {
+                values[group]=i%2?2:3;
+                changed=true;
+            }
+        }
+        if (changed) emit("payload_binary",values);
+        for (auto group:groups) values[group]=0;
+        for (auto group:groups) {
+            for (unsigned n:{255u,256u}) if (n<=maximum(group)) {
+                values[group]=n;
+                emit("payload_"+std::to_string(n)+suffix(group),values);
+            }
+            values[group]=0;
         }
     } else {
         emit("header_zero",values,body.has_value());
