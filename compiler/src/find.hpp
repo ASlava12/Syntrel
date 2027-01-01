@@ -83,7 +83,13 @@ inline void methods(std::string_view module,std::string_view source,const hir::P
 }
 
 // Only the CLI's embedded sources and validated SDK examples are consulted.
-inline void find(std::ostream& out,const std::vector<std::string>& terms,bool tsv,bool example) {
+struct Match {
+    std::string kind,name,use,declaration,note;
+    const Recipe* recipe;
+    bool selected;
+};
+inline void find(std::ostream& out,const std::vector<std::string>& terms,bool tsv,bool example,
+                 std::vector<Match>* catalog=nullptr) {
     std::vector<const Recipe*> candidates;
     auto show=[&](std::string_view kind,const std::string& name,const std::string& use,
                   const std::string& declaration,const std::string& note) {
@@ -94,7 +100,12 @@ inline void find(std::ostream& out,const std::vector<std::string>& terms,bool ts
         if (example && !recipe) return;
         auto key=name+" "+use+" "+declaration+(kind!="profile"?" "+note:"");
         if (recipe) key+=" "+std::string(recipe->words);
-        if (!terms.empty() && !matches(terms,fold(key))) return;
+        const bool selected=terms.empty() || matches(terms,fold(key));
+        if (catalog) {
+            catalog->push_back({std::string(kind),name,use,declaration,note,recipe,selected});
+            return;
+        }
+        if (!selected) return;
         if (example) {
             candidates.push_back(recipe);
             return;

@@ -2560,6 +2560,22 @@ static std::string signature_at(std::string_view source,const Span& site,
     return result;
 }
 
+std::map<std::size_t,std::string> describe_functions(std::string_view source,const std::vector<Span>& sites) {
+    std::map<std::size_t,std::string> result;
+    if (sites.empty()) return result;
+    const auto tokens=lex(source,sites.front().file,local_input);
+    for (const auto& site:sites) {
+        auto first=std::lower_bound(tokens.begin(),tokens.end(),site.begin,
+            [](const Token& token,std::size_t offset){return token.begin<offset;});
+        auto last=std::find_if(first,tokens.end(),[](const Token& token){return token.kind==Kind::Newline;});
+        auto signature=signature_at(source,site,tokens,last);
+        auto docs=documentation(source,site.begin);
+        if (!docs.empty()) signature+='\n'+docs;
+        result.emplace(site.begin,std::move(signature));
+    }
+    return result;
+}
+
 std::map<std::size_t,std::string> method_signatures(std::string_view source,const hir::Program& program) {
     std::map<std::size_t,std::string> result;
     if (program.method_groups.empty() && program.interfaces.empty()) return result;

@@ -1,5 +1,6 @@
 """Offline catalog, imports and noncopyable resources in a directory with no project."""
 from pathlib import Path
+import json
 import re
 import subprocess
 import sys
@@ -17,6 +18,92 @@ def run(*args, status=0):
 
 with tempfile.TemporaryDirectory() as work:
     source = Path(work) / "main.lsyn"
+    source.write_text("invalid project content\n")
+    def search(*args):
+        text = run("find", "--json", *args).stdout
+        assert len(text.splitlines()) == 1, text
+        return json.loads(text)
+
+    for args in [(), ("--in",), ("--in", source), ("--tsv", "http"), ("--in", "--example", "x")]:
+        assert not run("find", "--json", *args, status=2).stdout
+    assert search("zzz_unknown") == {"matches": []}
+    assert not run("find", "--json", "--in", source, "http", status=1).stdout
+    profile, = search("coap", "8323")["matches"]
+    assert profile["kind"] == "profile" and profile["path"].endswith("coap.lsyn")
+    assert "Блочная" in profile["limitations"] and "опции" in profile["scope"]
+    assert search("coap", "блочная")["matches"] == []
+    parser, = search("РАЗОБРАТЬ HTTP Range")["matches"]
+    assert parser["name"] == "std.http.select_range" and "analysis" not in parser
+    assert parser["import"] == "from std.http import select_range"
+    assert "multiple ranges" in parser["note"] and "exclusive end" in parser["note"]
+    assert parser["example"] == run("find", "--example", parser["name"]).stdout
+    assert source.read_text() == "invalid project content\n"
+    source.write_text(parser["example"])
+    run("start", source)
+    run("start-jit", source)
+    edge = repo / "examples/edge/tests/range_test.lsyn"
+    report = search("--in", edge, "разобрать HTTP Range")
+    assert report["source"] == str(edge) and report["graph"] == "direct_calls"
+    row, = report["matches"]
+    analysis = row.pop("analysis")
+    assert row == parser and analysis["effects"] == []
+    assert "std.http.ByteRange.response" in analysis["callers"]
+    assert "range_test.ranges" in analysis["callers"]
+    assert "range_test.range_validator" in analysis["tests"]
+    assert "range_test.range_conditions" not in analysis["tests"]
+    assert analysis["data_checks"] == dict.fromkeys(["no-blob-copy", "no-list-buffer", "no-list-copy"], "proved")
+    method, = search("--in", edge, "std.http.ByteRange.response")["matches"]
+    assert "std.http.select_range" in method["analysis"]["uses_std"]
+    source.write_text("""from std import net
+
+## Local replacement
+function select_range(raw: Bytes) -> Bytes:
+    requires raw.byte_length() > 0
+    return raw + b"!"
+
+function helper(raw: Bytes) -> Bytes:
+    return select_range(raw)
+
+function clock_read() -> UInt[64]:
+    return net.monotonic_ns()
+
+@test
+function local_test():
+    assert helper(b"abc") == b"abc!"
+""")
+    local, standard = search("--in", source, "select_range")["matches"]
+    assert local["kind"] == "project" and local["same_name_std"] == [standard["name"]]
+    assert "requires raw.byte_length()" in local["declaration"] and "Local replacement" in local["declaration"]
+    assert local["analysis"]["callers"] == ["main.helper"]
+    assert local["analysis"]["tests"] == ["main.local_test"]
+    assert local["analysis"]["data_checks"]["no-blob-copy"] == "unproven"
+    assert "analysis" not in standard
+    clock, = search("--in", source, "clock_read")["matches"]
+    assert clock["analysis"]["effects"] == ["io"] and clock["analysis"]["uses_std"] == ["std.net.monotonic_ns"]
+    source.write_text("invalid project content\n")
+    # Discover tests by reverse reachability, including cycles. Calls through
+    # a function value must not be attributed to an invented direct caller.
+    source.write_text("""function cycle(n: Int) -> Int:
+    if n < 1:
+        return 0
+    return cycle(n - 1)
+
+function apply(f: (Int) -> Int effects [], n: Int) -> Int:
+    return f(n)
+
+@test
+function reach():
+    assert cycle(1) == 0
+
+@test
+function callback():
+    assert apply(cycle, 2) == 0
+""")
+    graph = search("--in", source, "cycle")
+    assert graph["has_indirect_calls"], graph
+    cycle = next(item for item in graph["matches"] if item["name"] == "cycle")
+    assert cycle["analysis"]["tests"] == ["reach"], cycle
+    assert cycle["analysis"]["callers"] == ["cycle", "reach"], cycle
     source.write_text("invalid project content\n")
     assert "find" in run("--help").stdout and "--tsv" in run("--help", "find").stdout
     for args in [(), ("--wrong",), ("",)]:

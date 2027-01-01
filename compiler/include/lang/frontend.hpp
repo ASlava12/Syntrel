@@ -20,6 +20,8 @@ inline constexpr Limits local_input{.source_bytes=SIZE_MAX,.tokens=SIZE_MAX,.ite
 std::string documentation(std::string_view source,std::size_t begin);
 // Reads a parsed declaration's signature, contract clauses and preceding ## comments.
 std::string describe_function(std::string_view source,const hir::Definition& function);
+// Declarations from a single source, keyed by their source byte offsets.
+std::map<std::size_t,std::string> describe_functions(std::string_view source,const std::vector<Span>& sites);
 // Batch form for catalogs. Keys are method declaration offsets. Comments are separate.
 std::map<std::size_t,std::string> method_signatures(std::string_view source,const hir::Program& program);
 std::string describe_requirement(std::string_view source,const Span& site,std::string_view resolved);

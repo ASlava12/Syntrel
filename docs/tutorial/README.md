@@ -7271,6 +7271,52 @@ assert base64_decode(b"YQ==") == Some(b"a")
 
 Сохраните пример в main.lsyn и запустите `syntrel start`. Для поиска примера протокола попробуйте `syntrel find coap`. Совпадать должны все слова. Поиск использует простое сопоставление Unicode без учёта регистра.
 
+### Как найти парсер и проверить его использование
+
+Нужно обработать заголовок `Range` при скачивании файла. Найдите готовую
+функцию и сохраните её пример в новом каталоге.
+
+```sh
+syntrel find --json "разобрать HTTP Range"
+syntrel find --example std.http.select_range > range_example.lsyn
+syntrel start range_example.lsyn
+```
+
+В `matches` найден парсер `std.http.select_range`. Его `note` описывает
+ограничения. Парсер принимает один диапазон байтов. В запросе `bytes=1-2`
+обе границы включены, а в `Selection.Part(1, 3)` правая граница исключена.
+Для нескольких диапазонов функция вернёт `Selection.Full`. Код из `example`
+проверяет эти случаи через `assert`.
+
+Теперь сохраните в `range_test.lsyn` небольшой тест.
+
+```syntrel
+from std.http import Selection, select_range
+
+function tail() -> Selection:
+    return select_range(b"bytes=-2", 5)
+
+@test
+function last_two_bytes():
+    assert tail() == Selection.Part(3, 5)
+```
+
+```sh
+syntrel find --json --in range_test.lsyn std.http.select_range
+syntrel test --both range_test.lsyn
+```
+
+В `analysis.callers` найдите `range_test.tail`, а в `analysis.tests`
+найдите `range_test.last_two_bytes`. Поиск показывает цепочку вызовов
+статически. Вторая команда действительно запускает тест.
+`effects` перечисляет выведенные эффекты. Значение `proved` у `no-blob-copy`
+подтверждает отсутствие копирования производных данных `Text` и `Bytes`
+в рамках проверки компилятора. При `unproven` для вывода о реальных
+копированиях нужны дополнительные данные.
+
+В репозитории можно заменить путь на `examples/edge/tests/range_test.lsyn`
+и повторить запрос для Edge. Подробнее о [составе ответа и границах анализа](../implementation.md#поиск-с-контекстом-программы-adr-1328).
+
 ### Как найти пример по задаче
 
 Попробуйте `syntrel find "посчитать частоту слов"` или `syntrel find "count words"`. Поиск учитывает названия, комментарии и словарь задач. Если у функции есть готовый пример, в выводе будет команда для его получения.

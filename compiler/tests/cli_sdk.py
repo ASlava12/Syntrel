@@ -155,6 +155,11 @@ def smoke(root, work):
     assert b"from std.collections import Map" in run(cli, "find", "Map.put").stdout
     assert b"Option[Result[T, E]]" in run(cli, "find", "core.Option.transpose").stdout
     recipe = work / "recipe.lsyn"
+    parser, = json.loads(run(cli, "find", "--json", "разобрать HTTP Range").stdout)["matches"]
+    recipe.write_text(parser["example"], encoding="utf-8")
+    run(cli, "start", recipe)
+    delta, = json.loads(run(cli, "find", "--json", "--in", packet_checks, "delta").stdout)["matches"]
+    assert "packet_edges" in delta["analysis"]["tests"] and "requires" in delta["declaration"]
     recipe.write_bytes(run(cli, "find", "--example", "убрать повторы из списка").stdout)
     assert b"from std.collections import unique" in recipe.read_bytes()
     run(cli, "start", recipe)

@@ -100,6 +100,8 @@ function single(borrow raw: Bytes, size: UInt[64]) -> Option[Selection]:
         return Some(Selection.Unsatisfied)
     return Some(Selection.Part(offset, stop))
 
+## HTTP Range, RFC 9110. Supports one byte range. Part uses an exclusive end.
+## Malformed or multiple ranges return Full. A valid range outside the body returns Unsatisfied.
 public function select_range(borrow raw: Bytes, size: UInt[64]) -> Selection:
     return single(raw, size).value_or(Selection.Full)
 

@@ -1,0 +1,9 @@
+# std.http.select_range
+# разобрать заголовок диапазон байтов HTTP Range RFC 9110 parse byte range request partial content
+
+from std.http import Selection, select_range
+
+assert select_range(b"bytes=1-2", 5) == Selection.Part(1, 3)
+assert select_range(b"bytes=-2", 5) == Selection.Part(3, 5)
+assert select_range(b"bytes=5-", 5) == Selection.Unsatisfied
+assert select_range(b"bytes=0-1,3-4", 5) == Selection.Full

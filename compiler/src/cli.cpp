@@ -1,6 +1,7 @@
 #include "data_cost.hpp"
 #include "object_targets.hpp"
 #include "find.hpp"
+#include "find_context.hpp"
 #include "prove.hpp"
 #include "prove_model.hpp"
 #include "verified_checks.hpp"
@@ -2899,6 +2900,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  Optional application limits: --wall-ms N --process-attempts N\n"
              <<"  syntrel init [directory]\n"
              <<"  syntrel find <term>...\n"
+             <<"  syntrel find --json [--in <file>] <term>...\n"
              <<"  syntrel find --tsv [term...]\n"
              <<"  syntrel find --example <term>...\n"
              <<"  syntrel --version [--json]\n"
@@ -2991,6 +2993,7 @@ bool command_help(std::ostream& out,std::string_view command) {
              "  --report lists ABI, runtime requirements and undefined symbols. No linking is performed.\n";
     if (command=="find") out<<"  Search public standard declarations and protocol examples offline. All terms must match.\n"
         "  Use --example to print one runnable program without executing it.\n"
+        "  --json --in adds direct callers, tests, inferred effects and static data checks for a source file.\n"
         "  Kinds: std, method, associated, core (no import), profile. Search for Map.put or Option.map.\n"
         "  TSV columns: kind, name, import or path, declaration or scope, note or exclusions.\n";
     if (command=="init") out<<"  Create main.lsyn here or in a new directory. Existing entries are preserved.\n";
@@ -3039,8 +3042,14 @@ int main(int argc,char** argv) {
         if (driver=="find") {
             const bool tsv=argc>2 && std::string_view(argv[2])=="--tsv";
             const bool example=argc>2 && std::string_view(argv[2])=="--example";
+            const bool json=argc>2 && std::string_view(argv[2])=="--json";
+            int first=(tsv || example || json)?3:2;
+            if (json && first<argc && std::string_view(argv[first])=="--in") {
+                if (++first>=argc || !*argv[first] || argv[first][0]=='-') {usage(); return 2;}
+                path=argv[first++];
+            }
             std::vector<std::string> terms;
-            for (int i=(tsv || example)?3:2;i<argc;++i) {
+            for (int i=first;i<argc;++i) {
                 if (!*argv[i] || argv[i][0]=='-') { usage(); return 2; }
                 std::istringstream words(argv[i]);
                 std::string word;
@@ -3048,7 +3057,8 @@ int main(int argc,char** argv) {
                 do { terms.push_back(catalog::fold(word)); } while (words>>word);
             }
             if (terms.empty() && !tsv) { usage(); return 2; }
-            catalog::find(std::cout,terms,tsv,example);
+            if (json) catalog::find_json(std::cout,terms,project,path);
+            else catalog::find(std::cout,terms,tsv,example);
             return 0;
         }
         if (driver=="init") {
