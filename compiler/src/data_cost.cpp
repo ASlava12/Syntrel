@@ -969,10 +969,108 @@ struct PrefixRange {
     U lo{},hi{UINT64_MAX};
     LengthPath path{};
     BoundSource lower{},upper{};
-    bool operator==(const PrefixRange& other) const {return lo==other.lo && hi==other.hi;}
+    // Empty means one interval [lo,hi]. Otherwise keep a sorted union
+    // of disjoint closed intervals with the same outer endpoints.
+    using Part=std::pair<U,U>;
+    using Parts=std::vector<Part>;
+    Parts parts{};
+    bool operator==(const PrefixRange& other) const {
+        return lo==other.lo && hi==other.hi && parts==other.parts;
+    }
     bool single() const { return lo==hi; }
+    void each(const auto& visit) const {
+        if (parts.empty()) visit(lo,hi);
+        else for (auto [a,b]:parts) visit(a,b);
+    }
 
-    PrefixRange arithmetic(Op op,PrefixRange b) const {
+    bool assign(Parts values) {
+        if (values.empty()) return false;
+        std::sort(values.begin(),values.end());
+        std::size_t count=0;
+        for (auto [a,b]:values) {
+            if (!count || (a>values[count-1].second && a-values[count-1].second>1))
+                values[count++]={a,b};
+            else values[count-1].second=std::max(values[count-1].second,b);
+        }
+        lo=values[0].first;
+        hi=values[count-1].second;
+        // Bound both storage and the Cartesian product in arithmetic.
+        // Fall back to the full hull, never drop an alternative.
+        if (count==1 || count>4) parts.clear();
+        else {
+            values.resize(count);
+            parts=std::move(values);
+        }
+        return true;
+    }
+
+    bool intersect(const PrefixRange& other) {
+        if (lo>other.hi || hi<other.lo) return false;
+        if (parts.empty() && other.parts.empty()) {
+            lo=std::max(lo,other.lo);
+            hi=std::min(hi,other.hi);
+            return true;
+        }
+        Parts result;
+        each([&](U a,U b) {
+            other.each([&](U c,U d) {
+                if (a<=d && c<=b) result.emplace_back(std::max(a,c),std::min(b,d));
+            });
+        });
+        // An intersection must never reintroduce a hole in the input.
+        // If the exact result needs more slots, keep the old gaps.
+        if (result.size()>4) return intersect({result.front().first,result.back().second});
+        return assign(std::move(result));
+    }
+
+    void include(const PrefixRange& other) {
+        if (parts.empty() && other.parts.empty() &&
+            (lo<=other.hi || lo-other.hi==1) && (other.lo<=hi || other.lo-hi==1)) {
+            lo=std::min(lo,other.lo);
+            hi=std::max(hi,other.hi);
+            return;
+        }
+        Parts result;
+        auto add=[&](U a,U b){result.emplace_back(a,b);};
+        each(add);
+        other.each(add);
+        assign(std::move(result));
+    }
+
+    bool exclude(U n) {
+        if (n<lo || n>hi) return true;
+        Parts result;
+        each([&](U a,U b) {
+            if (n<a || n>b) result.emplace_back(a,b);
+            else {
+                if (a<n) result.emplace_back(a,n-1);
+                if (n<b) result.emplace_back(n+1,b);
+            }
+        });
+        if (result.size()>4) return true;
+        return assign(std::move(result));
+    }
+
+    PrefixRange arithmetic(Op op,const PrefixRange& other) const {
+        if (parts.empty() && other.parts.empty()) return interval_op(op,other);
+        Parts result;
+        each([&](U a,U b) {
+            other.each([&](U c,U d) {
+                // Pairs for which checked arithmetic always fails cannot
+                // contribute to a successful conversion.
+                if ((op==Op::Add && a>UINT64_MAX-c) || (op==Op::Sub && b<c) ||
+                    (op==Op::Mul && c && a>UINT64_MAX/c) ||
+                    ((op==Op::FloorDiv || op==Op::Mod) && !d)) return;
+                auto v=PrefixRange{a,b}.interval_op(op,{c,d});
+                result.emplace_back(v.lo,v.hi);
+            });
+        });
+        PrefixRange range;
+        range.assign(std::move(result));
+        return range;
+    }
+
+    PrefixRange interval_op(Op op,const PrefixRange& b) const {
         switch (op) {
         case Op::Add:
             if (lo>UINT64_MAX-b.lo) return {};
@@ -1014,8 +1112,7 @@ void trace_alternative(PrefixRange& range,const PrefixRange& other,
 void include_alternative(PrefixRange& range,const PrefixRange& other,
                          Alternative first,Alternative next) {
     trace_alternative(range,other,first,next);
-    range.lo=std::min(range.lo,other.lo);
-    range.hi=std::max(range.hi,other.hi);
+    range.include(other);
 }
 
 using PrefixFacts=std::unordered_map<Reg,PrefixRange>;
@@ -1128,25 +1225,24 @@ bool refine_comparison(Op op,Reg x,Reg y,bool truth,const auto& get,PrefixFacts&
     if (op==Op::Equal || op==Op::NotEqual) {
         if (truth!=(op==Op::Equal)) {
             if (get(x).single() && get(x)==get(y)) return false;
-            // A hole inside an interval cannot be represented, but a
-            // disequality can exclude one of its endpoints.
-            auto exclude=[&](Reg r,PrefixRange other) {
+            auto exclude=[&](Reg r,const PrefixRange& other) {
                 auto v=get(r);
-                if (!other.single() || v.single()) return;
-                if (other.lo==v.lo) {++v.lo;v.lower={};}
-                else if (other.lo==v.hi) {--v.hi;v.upper={};}
-                out[r]=v;
+                if (!other.single() || v.single()) return true;
+                if (!v.exclude(other.lo)) return false;
+                if (other.lo<v.lo) v.lower={};
+                if (other.lo>v.hi) v.upper={};
+                out[r]=std::move(v);
+                return true;
             };
-            exclude(x,get(y));
-            exclude(y,get(x));
-            return true;
+            return exclude(x,get(y)) && exclude(y,get(x));
         }
-        PrefixRange both{std::max(get(x).lo,get(y).lo),std::min(get(x).hi,get(y).hi)};
-        if (both.lo<=both.hi) {
-            out[x]={both.lo,both.hi,get(x).path};
-            out[y]={both.lo,both.hi,get(y).path};
-        }
-        return both.lo<=both.hi;
+        auto both=get(x);
+        if (!both.intersect(get(y))) return false;
+        both.lower=both.upper={};
+        out[x]=both;
+        both.path=get(y).path;
+        out[y]=std::move(both);
+        return true;
     }
     if (!is_ordering(op)) return true;
     if ((op==Op::Greater || op==Op::GreaterEqual)==truth) std::swap(x,y);
@@ -1155,8 +1251,7 @@ bool refine_comparison(Op op,Reg x,Reg y,bool truth,const auto& get,PrefixFacts&
     if (a.lo>b.hi || b.hi-a.lo<delta) return false;
     if (a.hi>b.hi-delta) a.upper={};
     if (b.lo<a.lo+delta) b.lower={};
-    a.hi=std::min(a.hi,b.hi-delta);
-    b.lo=std::max(b.lo,a.lo+delta);
+    if (!a.intersect({0,b.hi-delta}) || !b.intersect({a.lo+delta,UINT64_MAX})) return false;
     out[x]=a;
     out[y]=b;
     return true;
@@ -1170,16 +1265,18 @@ bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const auto& defs
     for (const auto& [r,range]:changes) pending.push_back(r);
     std::unordered_set<Reg> expanded;
     auto read=[&](Reg r){return changes.contains(r)?changes.at(r):get(r);};
-    auto narrow=[&](Reg r,std::uint64_t lo,std::uint64_t hi) {
+    auto restrict_range=[&](Reg r,const PrefixRange& allowed) {
         auto v=read(r);
-        lo=std::max(lo,v.lo);
-        hi=std::min(hi,v.hi);
-        if (lo>hi) return false;
-        if (lo!=v.lo || hi!=v.hi) {
-            changes[r]={lo,hi,v.path};
+        if (!v.intersect(allowed)) return false;
+        if (v!=read(r)) {
+            v.lower=v.upper={};
+            changes[r]=std::move(v);
             pending.push_back(r);
         }
         return true;
+    };
+    auto narrow=[&](Reg r,std::uint64_t lo,std::uint64_t hi) {
+        return lo<=hi && restrict_range(r,{lo,hi});
     };
     auto minus=[](std::uint64_t a,std::uint64_t b){return a>b?a-b:0;};
     auto plus=[](std::uint64_t a,std::uint64_t b){return a>UINT64_MAX-b?UINT64_MAX:a+b;};
@@ -1199,7 +1296,7 @@ bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const auto& defs
             for (const auto& [arg,bound]:refined) {
                 auto source=origin(arg);
                 auto prior=read(source);
-                if (!narrow(source,bound.lo,bound.hi)) return false;
+                if (!restrict_range(source,bound)) return false;
                 if (bound.lo>prior.lo) changes.at(source).lower.alternative=bound.lower.alternative;
                 if (bound.hi<prior.hi) changes.at(source).upper.alternative=bound.upper.alternative;
             }
@@ -1209,40 +1306,67 @@ bool project_bounds(BlobAnalysis* analysis,PrefixFacts& changes,const auto& defs
         if (inst.op!=Op::Add && inst.op!=Op::Sub && inst.op!=Op::Mul && inst.op!=Op::FloorDiv) continue;
         const auto x=origin(inst.operands[0]),y=origin(inst.operands[1]);
         const auto a=read(x),b=read(y),z=read(r);
-        auto factor=[&](Reg arg,const PrefixRange& other) {
-            if (!other.hi) return z.lo==0;
-            // ceil(lo / hi) without forming lo + hi - 1. A zero factor
-            // puts no upper bound on the other operand if zero is allowed.
-            auto lo=z.lo/other.hi+(z.lo%other.hi!=0);
-            auto hi=other.lo?z.hi/other.lo:(z.lo?z.hi:UINT64_MAX);
-            return narrow(arg,lo,hi);
-        };
-        switch (inst.op) {
-        case Op::Add:
-            if (x==y) {
-                if (!factor(x,{2,2})) return false;
-            } else if (z.hi<b.lo || z.hi<a.lo ||
-                       !narrow(x,minus(z.lo,b.hi),z.hi-b.lo) ||
-                       !narrow(y,minus(z.lo,a.hi),z.hi-a.lo)) return false;
-            break;
-        case Op::Sub:
-            if (z.lo>UINT64_MAX-b.lo || a.hi<z.lo ||
-                !narrow(x,z.lo+b.lo,plus(z.hi,b.hi)) ||
-                !narrow(y,minus(a.lo,z.hi),a.hi-z.lo)) return false;
-            break;
-        case Op::Mul:
-            if (!factor(x,b) || !factor(y,a)) return false;
-            break;
-        case Op::FloorDiv:
-            if (b.single() && b.lo) {
-                const auto d=b.lo;
-                if (z.lo>UINT64_MAX/d) return false;
-                const auto hi=z.hi>=UINT64_MAX/d?UINT64_MAX:z.hi*d+(d-1);
-                if (!narrow(x,z.lo*d,hi)) return false;
+        auto project=[&](const PrefixRange& z,const auto& narrow) {
+            auto factor=[&](Reg arg,const PrefixRange& other) {
+                if (!other.hi) return z.lo==0;
+                // ceil(lo / hi) without forming lo + hi - 1. A zero factor
+                // puts no upper bound on the other operand if zero is allowed.
+                auto lo=z.lo/other.hi+(z.lo%other.hi!=0);
+                auto hi=other.lo?z.hi/other.lo:(z.lo?z.hi:UINT64_MAX);
+                return narrow(arg,lo,hi);
+            };
+            switch (inst.op) {
+            case Op::Add:
+                if (x==y) {
+                    if (!factor(x,{2,2})) return false;
+                } else if (z.hi<b.lo || z.hi<a.lo ||
+                           !narrow(x,minus(z.lo,b.hi),z.hi-b.lo) ||
+                           !narrow(y,minus(z.lo,a.hi),z.hi-a.lo)) return false;
+                break;
+            case Op::Sub:
+                if (z.lo>UINT64_MAX-b.lo || a.hi<z.lo ||
+                    !narrow(x,z.lo+b.lo,plus(z.hi,b.hi)) ||
+                    !narrow(y,minus(a.lo,z.hi),a.hi-z.lo)) return false;
+                break;
+            case Op::Mul:
+                if (!factor(x,b) || !factor(y,a)) return false;
+                break;
+            case Op::FloorDiv:
+                if (b.single() && b.lo) {
+                    const auto d=b.lo;
+                    if (z.lo>UINT64_MAX/d) return false;
+                    const auto hi=z.hi>=UINT64_MAX/d?UINT64_MAX:z.hi*d+(d-1);
+                    if (!narrow(x,z.lo*d,hi)) return false;
+                }
+                break;
+            default:break;
             }
-            break;
-        default:break;
+            return true;
+        };
+        if (z.parts.empty()) {
+            if (!project(z,narrow)) return false;
+            continue;
         }
+        // Each result interval is an alternative, not a simultaneous
+        // constraint. Only publish after considering every feasible part.
+        PrefixRange left,right;
+        bool found=false;
+        for (auto [lo,hi]:z.parts) {
+            auto u=a,v=b;
+            auto clip=[&](Reg arg,std::uint64_t low,std::uint64_t high) {
+                return low<=high && (arg==x?u:v).intersect({low,high});
+            };
+            if (!project({lo,hi},clip)) continue;
+            if (found) {
+                left.include(u);
+                right.include(v);
+            } else {
+                left=std::move(u);
+                right=std::move(v);
+                found=true;
+            }
+        }
+        if (!found || !restrict_range(x,left) || (x!=y && !restrict_range(y,right))) return false;
     }
     return true;
 }
@@ -1370,7 +1494,7 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 } else if (inst.op==Op::ArrayToBytes || inst.op==Op::WriteBE || inst.op==Op::WriteLE) {
                     const auto capacity=conversion_capacity(inst,types);
                     auto count=args.size()==2?get(args[1]):PrefixRange{capacity,capacity};
-                    if (count.lo<=capacity) local.emplace(r,BlobSize{{count.lo,std::min(count.hi,capacity)}});
+                    if (count.intersect({0,capacity})) local.emplace(r,BlobSize{{count.lo,count.hi}});
                 } else if (auto size=blob_result(inst,local)) local.emplace(r,*size);
             }
             if (calls && calls->needs(inst)) {
@@ -1504,8 +1628,15 @@ PrefixSummary prefix_sizes(const Function& fn,const RegisterTypes& types,const P
                 auto& prev=it->second;
                 // Widen growing loop inputs, retaining invariant bounds.
                 const bool widen=(edge.target<=id && target.visits) || target.visits>=8;
-                if (next.lo<prev.lo) {prev.lo=widen?0:next.lo;changed=true;}
-                if (next.hi>prev.hi) {prev.hi=widen?UINT64_MAX:next.hi;changed=true;}
+                if (widen) {
+                    if (!prev.parts.empty()) {prev.parts.clear();changed=true;}
+                    if (next.lo<prev.lo) {prev.lo=0;changed=true;}
+                    if (next.hi>prev.hi) {prev.hi=UINT64_MAX;changed=true;}
+                } else {
+                    auto before=prev;
+                    prev.include(next);
+                    if (prev!=before) changed=true;
+                }
             }
             if (changed && !target.queued) {
                 pending.push_back(edge.target);
@@ -1535,6 +1666,11 @@ struct Conversion {
     std::uint64_t capacity;
     PrefixRange range;
     bool exact() const { return range.single() && range.hi<=capacity; }
+    PrefixRange on_success() const {
+        auto result=range;
+        if (result.lo<=capacity) result.intersect({0,capacity});
+        return result;
+    }
 };
 using Conversions=std::unordered_map<Reg,Conversion>;
 Conversions conversion_sizes(const Function& fn,const PrefixFacts& numbers={},const BlobFacts& blobs={},
@@ -1780,15 +1916,10 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
         auto [it,fresh]=ranges.emplace(r,bound);
         if (fresh) return true;
         auto& current=it->second;
-        if (current.lo>bound.hi || current.hi<bound.lo) return false;
-        if (bound.lo>current.lo) {
-            current.lo=bound.lo;
-            current.lower=bound.lower;
-        }
-        if (bound.hi<current.hi) {
-            current.hi=bound.hi;
-            current.upper=bound.upper;
-        }
+        auto lo=current.lo,hi=current.hi;
+        if (!current.intersect(bound)) return false;
+        if (current.lo>lo) current.lower=bound.lower;
+        if (current.hi<hi) current.upper=bound.upper;
         return true;
     };
     PrefixFacts joined;
@@ -1890,11 +2021,11 @@ bool BlobAnalysis::assume(const Instruction& call,PrefixRange expected,const Pre
                 for (const auto& [r,values]:excluded) {
                     auto& range=path.ranges.at(r);
                     while (!range.single() && values.contains(range.lo)) {
-                        ++range.lo;
+                        if (!range.exclude(range.lo)) {feasible=false;break;}
                         range.lower={};
                     }
                     while (!range.single() && values.contains(range.hi)) {
-                        --range.hi;
+                        if (!range.exclude(range.hi)) {feasible=false;break;}
                         range.upper={};
                     }
                     if (range.single() && values.contains(range.lo)) feasible=false;
@@ -2059,7 +2190,8 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
             if (auto it=conversions.find(inst.result.id);it!=conversions.end()) {
                 const auto& conversion=it->second;
                 if (conversion.range.lo>conversion.capacity) continue;
-                size=BlobSize{{conversion.range.lo,std::min(conversion.range.hi,conversion.capacity)}};
+                auto count=conversion.on_success();
+                size=BlobSize{{count.lo,count.hi}};
                 if (notes && inst.operands.size()==2)
                     size->path=length_step(inst,conversion.range.path);
                 if (notes) size->source=&inst;
@@ -2274,12 +2406,13 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
     // A while loop may have no provable trip count. A conversion inside
     // it still has a per-execution bound, never a whole-loop estimate.
     for (const auto& [r,conversion]:conversions) {
-        auto lo=conversion.range.lo,hi=conversion.range.hi;
-        if (notes && limit && lo<=conversion.capacity && std::min(hi,conversion.capacity)>*limit) {
+        auto count=conversion.on_success();
+        auto lo=count.lo,hi=count.hi;
+        if (notes && limit && lo<=conversion.capacity && hi>*limit) {
             const auto& range=conversion.range;
             explain_length(*notes,r,range.path);
             if (lo>*limit) explain_bound(*notes,r,range.lower,true,range.path);
-            else if (hi<=conversion.capacity) explain_bound(*notes,r,range.upper,false,range.path);
+            else if (range.hi<=conversion.capacity) explain_bound(*notes,r,range.upper,false,range.path);
         }
         if (reports.contains(r)) continue;
         if (conversion.exact()) {
@@ -2288,7 +2421,6 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
             auto length=std::string("E_INDEX if reached: prefix length ")+(lo==hi?"":"at least ");
             reports.emplace(r,length+std::to_string(lo)+" exceeds array length "+std::to_string(conversion.capacity));
         } else {
-            hi=std::min(hi,conversion.capacity);
             auto note=std::string("dynamic prefix: ")+(lo?std::to_string(lo)+" to ":"at most ")+
                       std::to_string(hi)+" bytes on success";
             if (limit && lo>*limit)
@@ -2296,6 +2428,15 @@ BlobPlan BlobAnalysis::run(const Function& fn,const ListWorkPlan& plan,std::opti
                       " bytes, limit "+std::to_string(*limit);
             else if (limit && hi>*limit)
                 note+=" | may exceed --blob-bytes limit "+std::to_string(*limit);
+            if (!count.parts.empty()) {
+                note+=" | size ranges: ";
+                for (auto [a,b]:count.parts) {
+                    if (a!=lo) note+=" or ";
+                    note+=std::to_string(a);
+                    if (a!=b) note+=".."+std::to_string(b);
+                }
+                note+=" bytes";
+            }
             reports.emplace(r,std::move(note));
         }
     }

@@ -2449,7 +2449,7 @@ assert pack(block, 3).byte_length() == 7
         for expr, bounds in [("n >= 2 and n <= 3", "5 to 7"),
                              ("n == 1 or n == 7", "3 to 15"),
                              ("not (3 < n)", "1 to 7"),
-                             ("n < 4 or n == 20", "1 to 32"),
+                             ("n < 4 or n == 20", "1 to 7"),
                              ("n != 0 and n < 6", "3 to 11")]:
             plan = plan_for(short.replace("n <= 3", expr) + packet, "--blob-bytes", "7")
             assert f"dynamic prefix: {bounds} bytes" in plan, plan
@@ -2679,6 +2679,8 @@ assert pack(block, 11).byte_length() == 11
         assert "at most 11 bytes" in report and "return 7" in report and "return 8" not in report, report
         tighter = packet.replace("    return block", "    assert n <= 6\n    return block")
         report = plan_for(length + tighter.replace("11", "3"), "--blob-bytes", "4")
+        assert "at most 3 bytes" in report and "may exceed" not in report and label not in report, report
+        report = plan_for(length + tighter.replace("11", "3"), "--blob-bytes", "2")
         assert "assert n <= 6" in report and label not in report, report
 
         helper = """function size(flag: Bool) -> UInt[64]:
@@ -2716,6 +2718,64 @@ ignore pack(block, false)
             assert label in report and f"main.lsyn:{line}:9" in report, report
 
     check_branch_sources()
+
+    def check_disjoint_prefixes():
+        condition = "n <= 3 or n == 11"
+        helper = f"""function fits(n: UInt[64]) -> Bool:
+    return {condition}
+
+"""
+        packet = """function pack(borrow block: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
+    requires fits(n)
+    return block.to_bytes(n)
+
+val block = array.fill(65 as UInt[8], 32)
+ignore pack(block, 3)
+"""
+        for code in (helper + packet, packet.replace("fits(n)", condition)):
+            plan = plan_for(code, "--blob-bytes", "3")
+            assert "size ranges: 0..3 or 11 bytes" in plan and "may exceed" in plan, plan
+            for check in ("n < 11", "n != 11", "n <= 6", "n + 1 <= 7"):
+                filtered = code.replace("    return block", f"    assert {check}\n    return block")
+                plan = plan_for(filtered, "--blob-bytes", "3", "--optimize-data")
+                assert "at most 3 bytes" in plan and "exceed" not in plan and "size ranges:" not in plan, plan
+                run("start", source)
+            high = code.replace("    return block", "    assert n >= 4\n    return block")
+            plan = plan_for(high.replace("pack(block, 3)", "pack(block, 11)"))
+            assert "payload copied: 11 bytes" in plan, plan
+            run("start-jit", source)
+
+        for test, expr, expected in [
+                ("fits(n + 1)", "n", "0..2 or 10"),
+                ("fits(n)", "1 + n * 2", "1..7 or 23"),
+                ("fits(n)", "12 - n", "1 or 9..12"),
+                ("fits(n)", "n // 3", "0..1 or 3"),
+                ("fits(n)\n    assert n != 1", "n", "0 or 2..3 or 11")]:
+            code = packet.replace("fits(n)", test).replace("to_bytes(n)", f"to_bytes({expr})")
+            plan = plan_for(helper + code)
+            assert f"size ranges: {expected} bytes" in plan, plan
+
+        # Out-of-capacity alternatives fail at runtime. They do not fill
+        # the gap between the last successful prefix and the array capacity.
+        outside = helper.replace("== 11", "== 40") + packet.replace("pack(block, 3)", "pack(block, 40)")
+        plan = plan_for(outside, "--blob-bytes", "3")
+        assert "at most 3 bytes" in plan and "may exceed" not in plan, plan
+        for mode in ("start", "start-jit"):
+            run(mode, source, error="E_INDEX")
+        overflow = helper.replace(condition, "n == 0 or n == 18446744073709551615")
+        code = packet.replace("to_bytes(n)", "to_bytes(n + 1)").replace("pack(block, 3)", "pack(block, 18446744073709551615)")
+        assert "payload copied: 1 bytes" in plan_for(overflow + code)
+        for mode in ("start", "start-jit"):
+            run(mode, source, error="E_OVERFLOW")
+
+        # A fifth disjoint part must widen, never discard a valid input.
+        many = helper.replace(condition, "n == 1 or n == 4 or n == 7 or n == 10 or n == 13")
+        for n in (1, 4, 7, 10, 13):
+            plan = plan_for(many + packet.replace("pack(block, 3)", f"pack(block, {n})"))
+            assert "1 to 13 bytes" in plan and "size ranges:" not in plan, plan
+            run("start", source)
+
+    check_disjoint_prefixes()
     # Path-specific prefix bounds are per execution. Joining branches must
     # preserve both outcomes, even if the first edge carries a constant.
     branches = """function write(borrow a: Array[UInt[8], 32], n: UInt[64]) -> Bytes:
