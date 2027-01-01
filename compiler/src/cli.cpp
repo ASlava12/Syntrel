@@ -26,6 +26,7 @@
 #include "source_project.hpp"
 #include "release.hpp"
 #include "test_runner.hpp"
+#include "direct_calls.hpp"
 #include "shrink.hpp"
 #include "package.hpp"
 #include "repl_editor.hpp"
@@ -2385,6 +2386,95 @@ std::vector<std::string> test_sources(std::span<char*> inputs,const PackageGraph
     return paths;
 }
 
+// A query hit may refer to a specialization dormant for several rounds.
+// Require residency in the immediately preceding successful round as well.
+struct TestBaseline {
+    DirectCalls::Names retained,passed;
+
+    DirectCalls::Names select(const Compilation& checked,const SourceProject& project) const {
+        if (passed.empty()) return {};
+        DirectCalls graph(checked.module);
+        // An unrelated imported callback does not make the test graph open.
+        if (!graph.indirect.empty()) {
+            auto open=graph.affected(std::move(graph.indirect));
+            for (const auto& test:project.tests())
+                if (open.contains(project.name_for_command(test))) return {};
+        }
+        DirectCalls::Names stable,changed;
+        for (const auto& query:checked.report.functions)
+            if (query.reason==QueryReason::Reused && retained.contains(query.function))
+                stable.insert(query.function);
+        for (const auto& fn:checked.module.get().functions)
+            if (!stable.contains(fn.name)) changed.insert(fn.name);
+        auto affected=graph.affected(std::move(changed));
+        auto reusable=passed;
+        for (const auto& name:affected) reusable.erase(name);
+        return reusable;
+    }
+};
+
+int test_session(const char* path,std::size_t budget,const std::string& manifest,
+                 PackageGraph::Lock lock_mode,ExecutionLimits limits,TestMode mode) {
+    const auto input=frontend::local_input;
+    CompilerSession compiler(SessionLimits{{input.numeric,input.nesting},budget});
+    TestBaseline baseline;
+    bool failed=false;
+    if (terminal_input()) std::cout<<"Press Enter to test changes, :reset to run all, :quit to exit.\n";
+    for (;;) {
+        bool ok=false;
+        {
+            SourceProject project;
+            try {
+                std::optional<PackageGraph> packages;
+                if (!manifest.empty()) packages.emplace(manifest,lock_mode);
+                auto checked=compiler.compile(project.load(path,input,packages?&*packages:nullptr));
+                if (project.tests().empty()) throw Diagnostic("E_TEST","no @test functions in '"+std::string(path)+"'");
+                auto reusable=baseline.select(checked,project);
+                TestBaseline next;
+                for (const auto& query:checked.report.functions)
+                    if (query.retained) next.retained.insert(query.function);
+                std::size_t ran=0,errors=0;
+                for (const auto& name:project.tests()) {
+                    auto symbol=project.name_for_command(name);
+                    if (!reusable.contains(symbol)) {
+                        try {
+                            run_test(project,checked.module,name,limits,mode);
+                            ++ran;
+                            std::cout<<"PASS "<<path<<" "<<name<<'\n';
+                        } catch (const Diagnostic& d) {
+                            ++errors;
+                            std::cerr<<"FAIL "<<path<<" "<<name<<'\n';
+                            show_project_diagnostic(d,project,limits.trace_calls);
+                            continue;
+                        }
+                    }
+                    if (next.retained.contains(symbol)) next.passed.insert(symbol);
+                }
+                std::cout<<ran<<" passed, "<<errors<<" failed, "<<project.tests().size()-ran-errors<<" reused\n";
+                ok=!errors;
+                if (ok) baseline=std::move(next);
+            } catch (const Diagnostic& d) {
+                std::cerr<<"ERROR "<<path<<'\n';
+                show_project_diagnostic(d,project,limits.trace_calls);
+            }
+        }
+        if (!ok) {
+            failed=true;
+            compiler.clear_cache();
+            baseline={};
+            std::cout<<"Test baseline cleared.\n";
+        }
+        std::cout.flush();
+        for (;;) {
+            auto line=read_line(64);
+            if (line.eof || (!line.overflow && line.command()==":quit")) return failed?1:0;
+            if (!line.overflow && line.command().empty()) break;
+            if (!line.overflow && line.command()==":reset") {compiler.clear_cache();baseline={};break;}
+            std::cerr<<"Use Enter to test changes, :reset or :quit.\n";
+        }
+    }
+}
+
 int run_tests(std::span<char*> files,const PackageGraph* packages,ExecutionLimits limits,TestMode mode) {
     std::size_t passed=0,failed=0,invalid=0;
     for (const auto& path:test_sources(files,packages)) {
@@ -2913,6 +3003,7 @@ void help(std::ostream& out,bool full=false) {
              <<"  Source commands accept --package <manifest> [--locked] immediately after the command (except check-api)\n"
              <<"  syntrel check-release <old-manifest> <new-manifest> [--client <module> <file>]...\n"
              <<"  syntrel check-api <old-module> <new-module> [--client <file>]...\n"
+             <<"  syntrel test --session [--jit | --both] [--cache-bytes N] [--steps N] [--trace] <file>\n"
              <<"  syntrel test [--jit | --both | --aot [--wall-ms N]] [--steps N] [--trace] [file|directory]...\n"
              <<"  syntrel check --no-list-copy <function> [file|directory]  Check copying or shifting old list slots\n"
              <<"  syntrel check --no-list-buffer <function> [file|directory]  Check list slot allocation\n"
@@ -3314,7 +3405,7 @@ int main(int argc,char** argv) {
                     execution.wall_ms=wall_limit(argv[++first]);
                 } else if (command!="prove" && (command!="check" || option=="--trace" || option=="--data-cost" ||
                            (option.starts_with("--") && memory_option(option.substr(2)))) && read_budget(first)) continue;
-                else if (option=="--session" && (command=="build" || command=="check" || command=="prove") && !session) session=true;
+                else if (option=="--session" && (command=="test" || command=="build" || command=="check" || command=="prove") && !session) session=true;
                 else if (option=="--") {
                     if (optional_entry && first+1==argc) {usage(); return 2;}
                     ++first;
@@ -3358,10 +3449,15 @@ int main(int argc,char** argv) {
         if (data_cost && command=="build") process_options.process_limits.trace_calls=true;
         if (optimization) process_options.optimization=*optimization;
         if (cache_budget && !session)
-            throw Diagnostic("E_ARGUMENT","--cache-bytes requires check --session, prove --session or build --session");
+            throw Diagnostic("E_ARGUMENT","--cache-bytes requires test --session, check --session, prove --session or build --session");
         if (session) {
             if (data_cost && command=="check") throw Diagnostic("E_ARGUMENT","--data-cost requires a single check without --session");
             auto budget=cache_budget.value_or(SessionLimits{}.cache_bytes);
+            if (command=="test") {
+                if (argc!=3 || test_mode==TestMode::Aot || execution.wall_ms)
+                    throw Diagnostic("E_ARGUMENT","test --session expects one file without --aot or --wall-ms");
+                return test_session(argv[2],budget,manifest,lock_mode,execution,test_mode);
+            }
             if (command=="prove" && argc==4) return proof_session(argv[2],argv[3],budget,manifest,lock_mode);
             if (command=="check" && argc<=3) return project_session(argc==3?argv[2]:nullptr,budget,manifest,lock_mode,{},process_options,false,false,optimize_lengths);
             if (command=="build" && argc==4) return project_session(argv[2],budget,manifest,lock_mode,argv[3],process_options,elide,data_cost,optimize_lengths);

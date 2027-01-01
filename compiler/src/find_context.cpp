@@ -1,3 +1,4 @@
+#include "direct_calls.hpp"
 #include "find_context.hpp"
 #include "find.hpp"
 #include "data_cost.hpp"
@@ -23,24 +24,14 @@ json::Array strings(const std::set<std::string>& names) {
     return result;
 }
 
-struct Graph {
+struct Graph : DirectCalls {
     const VerifiedModule& module;
     std::map<std::string,const Function*> functions;
-    std::map<std::string,std::set<std::string>> callers,callees;
     std::set<std::string> tests;
-    bool indirect{};
 
-    Graph(const SourceProject& project,const VerifiedModule& input):module(input) {
+    Graph(const SourceProject& project,const VerifiedModule& input):DirectCalls(input),module(input) {
         for (const auto& test:project.tests()) tests.insert(project.name_for_command(test));
-        for (const auto& fn:input.get().functions) {
-            functions.emplace(dotted(fn.name),&fn);
-            for (const auto& block:fn.blocks) for (const auto& inst:block.instructions) {
-                if (inst.op==Op::CallIndirect) indirect=true;
-                if (inst.op!=Op::Call) continue;
-                callers[inst.callee].insert(fn.name);
-                callees[fn.name].insert(inst.callee);
-            }
-        }
+        for (const auto& fn:input.get().functions) functions.emplace(dotted(fn.name),&fn);
     }
 
     json::Object analyze(const Function& fn,const std::set<std::string>& exports) const {
@@ -53,16 +44,8 @@ struct Graph {
         if (auto it=callees.find(fn.name);it!=callees.end())
             for (const auto& name:it->second)
                 if (exports.contains(dotted(name))) related.insert(dotted(name));
-        std::set<std::string> seen{fn.name};
-        std::vector<std::string> pending{fn.name};
-        while (!pending.empty()) {
-            auto current=std::move(pending.back());
-            pending.pop_back();
+        for (const auto& current:affected({fn.name}))
             if (tests.contains(current)) covering.insert(dotted(current));
-            if (auto it=callers.find(current);it!=callers.end())
-                for (const auto& parent:it->second)
-                    if (seen.insert(parent).second) pending.push_back(parent);
-        }
         // Use the same transitive guarantees as check --no-*. A failed
         // proof is not evidence that a particular execution will copy.
         json::Object costs;
@@ -102,7 +85,7 @@ void find_json(std::ostream& out,const std::vector<std::string>& terms,SourcePro
         graph.emplace(project,*module);
         response["source"]=path;
         response["graph"]="direct_calls";
-        response["has_indirect_calls"]=graph->indirect;
+        response["has_indirect_calls"]=!graph->indirect.empty();
         std::map<std::string,std::vector<Span>> sites;
         for (const auto& def:program.functions)
             if (!def.span.file.empty() && def.span.file.front()!='<' && !def.name.starts_with('<'))

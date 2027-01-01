@@ -131,6 +131,10 @@ syntrel start . -3 0 4 -1
 syntrel test
 syntrel build . weather-app
 ./weather-app -3 0 4 -1
+
+При правках запустите `syntrel test --session weather_test.lsyn`.
+Нажмите Enter, чтобы проверить затронутые тесты, или введите `:reset`
+для полного прогона. Для выхода введите `:quit`.
 ```
 
 ## Как найти готовую реализацию
